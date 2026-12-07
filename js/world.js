@@ -1,0 +1,121 @@
+// js/world.js
+// World geometry: ~3200x2400, canyon walls, dirt road loop, desert town.
+// Terrain affects handling: dirt road = grip and speed; open sand = slow/slidey.
+
+const WORLD = {
+  width: 3200,
+  height: 2400,
+  wall: 150,
+};
+
+// Dirt road ring (rectangular loop around town).
+// Top/bottom extend across the full width of the side bands so the four
+// corners overlap and the loop is continuous to drive and to render.
+const ROAD = {
+  top:    { x: 300, y: 350,  w: 2700, h: 100 },
+  bottom: { x: 300, y: 1750, w: 2700, h: 100 },
+  left:   { x: 300, y: 350,  w: 100,  h: 1400 },
+  right:  { x: 2900, y: 350, w: 100,  h: 1400 },
+};
+
+// Dirt drives that link the loop to the gas pump and mechanic bay
+const DRIVEWAYS = [
+  { x: 1265, y: 450,  w: 70,  h: 350 }, // top road -> gas pump
+  { x: 1250, y: 780,  w: 100, h: 90 },  // gas pump pad
+  { x: 1250, y: 1560, w: 100, h: 200 }, // mechanic bay -> bottom road
+];
+
+function roadBands() {
+  return [ROAD.top, ROAD.bottom, ROAD.left, ROAD.right].concat(DRIVEWAYS);
+}
+
+// 0,0 is centred on each building's texture.
+const BUILDINGS = [
+  { key: 'gas_station',   x: 1300, y: 880,  w: 96, h: 64, label: 'GAS STATION',   refuel: true },
+  { key: 'mechanic_shop', x: 1300, y: 1500, w: 96, h: 64, label: 'MECHANIC SHOP', repair: true },
+  { key: 'diner',         x: 900,  y: 1200, w: 80, h: 48, label: 'DINER' },
+  { key: 'motel',         x: 2000, y: 1200, w: 80, h: 48, label: 'MOTEL' },
+  { key: 'water_tower',   x: 1800, y: 900,  w: 48, h: 48, label: 'WATER TOWER' },
+  { key: 'shop',          x: 1000, y: 1000, w: 64, h: 48, label: 'SHOPS' },
+  { key: 'shop',          x: 1700, y: 1000, w: 64, h: 48, label: 'SHOPS' },
+];
+
+// Interaction points (pump / service bay)
+const INTERACT = {
+  gas:      { x: 1300, y: 806,  r: 64, label: 'GAS STATION' },
+  mechanic: { x: 1300, y: 1592, r: 68, label: 'MECHANIC SHOP' },
+};
+
+const PARKED_CARS = [
+  // showroom row outside the garage: all four drivable models on display
+  { x: 1148, y: 1600, rotation: 0, key: 'car_comet' },
+  { x: 1216, y: 1600, rotation: 0, key: 'car_boulder' },
+  { x: 1384, y: 1600, rotation: 0, key: 'car_mosey' },
+  { x: 1452, y: 1600, rotation: 0, key: 'car_ridge' },
+  { x: 1180, y: 850,  rotation: 0,    key: 'parked_car' },
+  { x: 1420, y: 850,  rotation: 0,    key: 'parked_car' },
+  { x: 960,  y: 1250, rotation: 1.57, key: 'parked_car' },
+  { x: 2010, y: 1250, rotation: 1.57, key: 'parked_car' },
+];
+
+const DESERT_PROPS = [
+  { key: 'cactus', x: 400,  y: 300 },
+  { key: 'rock',   x: 500,  y: 300 },
+  { key: 'cactus', x: 2700, y: 300 },
+  { key: 'rock',   x: 2800, y: 300 },
+  { key: 'cactus', x: 400,  y: 2100 },
+  { key: 'rock',   x: 500,  y: 2100 },
+  { key: 'cactus', x: 2700, y: 2100 },
+  { key: 'rock',   x: 2800, y: 2100 },
+  { key: 'cactus', x: 1600, y: 600 },
+  { key: 'rock',   x: 2000, y: 600 },
+  { key: 'cactus', x: 1200, y: 1700 },
+  { key: 'rock',   x: 2200, y: 1700 },
+  { key: 'cactus', x: 700,  y: 900 },
+  { key: 'rock',   x: 2400, y: 1450 },
+  { key: 'cactus', x: 1500, y: 1950 },
+  { key: 'rock',   x: 2300, y: 800 },
+  { key: 'cactus', x: 700,  y: 1450 },
+  { key: 'rock',   x: 850,  y: 700 },
+  { key: 'cactus', x: 2450, y: 950 },
+  { key: 'rock',   x: 1500, y: 1050 },
+  { key: 'cactus', x: 2100, y: 1600 },
+  { key: 'rock',   x: 620,  y: 1900 },
+  { key: 'cactus', x: 2600, y: 1450 },
+  { key: 'rock',   x: 1050, y: 1650 },
+];
+
+// AI traffic loop (road centres)
+const AI_WAYPOINTS = [
+  { x: 350,  y: 400 },
+  { x: 2950, y: 400 },
+  { x: 2950, y: 1800 },
+  { x: 350,  y: 1800 },
+];
+
+const AI_SPAWN = [
+  { x: 900,  y: 400,  heading: Math.PI / 2,  key: 'ai_comet',   name: 'Comet',   cruise: 175, wp: 1 },
+  { x: 2950, y: 700,  heading: Math.PI,      key: 'ai_boulder', name: 'Boulder', cruise: 115, wp: 2 },
+  { x: 2500, y: 1800, heading: -Math.PI / 2, key: 'ai_mosey',   name: 'Mosey',   cruise: 140, wp: 3 },
+  { x: 350,  y: 1200, heading: 0,            key: 'ai_ridge',   name: 'Ridge',   cruise: 150, wp: 0 },
+];
+
+// Terrain sampling: 'wall' | 'road' | 'sand'
+function terrainAt(x, y) {
+  const w = WORLD.wall;
+  if (x < w || y < w || x > WORLD.width - w || y > WORLD.height - w) return 'wall';
+  for (const band of roadBands()) {
+    if (x >= band.x && x <= band.x + band.w && y >= band.y && y <= band.y + band.h) {
+      return 'road';
+    }
+  }
+  return 'sand';
+}
+
+function world() {
+  return {
+    WORLD, ROAD, DRIVEWAYS, BUILDINGS, INTERACT,
+    PARKED_CARS, DESERT_PROPS, AI_WAYPOINTS, AI_SPAWN,
+    terrainAt, roadBands,
+  };
+}
