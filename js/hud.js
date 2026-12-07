@@ -21,6 +21,11 @@ function createHud(scene) {
   hud.fuelText = text(112, 302, 9, '#c8b48a');
   hud.dmgText = text(112, 334, 9, '#c8b48a');
 
+  hud.onlineText = text(8, 10, 8, '#c8b48a').setText('OFFLINE')
+    .setBackgroundColor('rgba(26,20,16,0.62)')
+    .setPadding(4, 2, 4, 2);
+  hud.soundText = text(8, 27, 7, '#7faa6a');
+
   hud.speedText = scene.add.text(58, 324, '0', {
     fontFamily: 'monospace', fontSize: '14px', color: '#f0e2c0', align: 'center',
   }).setOrigin(0.5).setScrollFactor(0).setDepth(101);
@@ -55,7 +60,7 @@ function createHud(scene) {
   hud.objects = [
     hud.gfx, hud.carText, hud.fuelText, hud.dmgText,
     hud.speedText, hud.mphText, hud.promptText, hud.popupText,
-    hud.mapGasText, hud.mapGarageText,
+    hud.mapGasText, hud.mapGarageText, hud.onlineText, hud.soundText,
   ];
   return hud;
 }
@@ -69,7 +74,7 @@ function showHudPopup(hud, msg) {
   hud.popupTimer = 2.4;
 }
 
-function updateHud(hud, state, player, traffic, dt) {
+function updateHud(hud, state, player, traffic, dt, remotes, netInfo) {
   const car = state.roster[state.current];
   const g = hud.gfx;
   g.clear();
@@ -158,9 +163,19 @@ function updateHud(hud, state, player, traffic, dt) {
   }
 
   if (traffic) {
+    const aiDots = remotes && remotes.aiCount
+      ? remotes.aiDots()
+      : traffic.map((car) => ({ x: car.container.x, y: car.container.y }));
     g.fillStyle(0xd87a3a, 0.9);
-    for (const ai of traffic) {
-      g.fillCircle(mx + ai.container.x * sx, my + ai.container.y * sy, 1.5);
+    for (const dot of aiDots) {
+      g.fillCircle(mx + dot.x * sx, my + dot.y * sy, 1.5);
+    }
+  }
+
+  if (remotes) {
+    g.fillStyle(0x7fe0f0, 1);
+    for (const dot of remotes.playerDots()) {
+      g.fillCircle(mx + dot.x * sx, my + dot.y * sy, 1.7);
     }
   }
 
@@ -186,6 +201,26 @@ function updateHud(hud, state, player, traffic, dt) {
 
   hud.promptText.setText(hud.prompt || '');
   hud.promptText.setVisible(!!hud.prompt);
+
+  if (netInfo) {
+    if (netInfo.connected) {
+      hud.onlineText.setText('ONLINE ' + netInfo.online + '/' + netInfo.max);
+      hud.onlineText.setColor('#7fe0f0');
+    } else {
+      hud.onlineText.setText('RECONNECTING...');
+      hud.onlineText.setColor('#e07a5a');
+    }
+  } else {
+    hud.onlineText.setText('OFFLINE');
+    hud.onlineText.setColor('#c8b48a');
+  }
+
+  if (window.DustAudio) {
+    hud.soundText.setText(DustAudio.muted
+      ? 'SOUND OFF · M'
+      : 'SOUND ' + Math.round(DustAudio.volume * 100) + '% · M');
+    hud.soundText.setColor(DustAudio.muted ? '#8a7a62' : '#7faa6a');
+  }
 
   if (hud.popupTimer > 0) {
     hud.popupTimer -= dt;

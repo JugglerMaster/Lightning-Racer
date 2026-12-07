@@ -9,15 +9,124 @@
     html, body { margin: 0; padding: 0; background: #14100b; height: 100%; overflow: hidden; }
     #game { position: fixed; inset: 0; }
     canvas { display: block; }
+
+    #join {
+      position: fixed; inset: 0; z-index: 20;
+      display: flex; align-items: center; justify-content: center;
+      background: radial-gradient(circle at 50% 38%, rgba(80,50,24,0.55), rgba(12,9,6,0.9));
+      font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+      color: #e8e2d4;
+      -webkit-user-select: none; user-select: none;
+    }
+    #join.hidden { display: none; }
+    #join .panel {
+      width: min(340px, 88vw);
+      padding: 24px 26px 20px;
+      text-align: center;
+      background: #1a1410;
+      border: 2px solid #c8b48a;
+      box-shadow: 0 0 0 4px #1a1410, 0 0 0 6px #6d4b37, 0 14px 40px rgba(0,0,0,0.6);
+    }
+    #join h1 {
+      margin: 0 0 2px;
+      font-size: 30px;
+      line-height: 1;
+      letter-spacing: 5px;
+      color: #f0b060;
+      text-shadow: 3px 3px 0 #6d4320;
+    }
+    #join .sub {
+      margin: 0 0 20px;
+      font-size: 9px;
+      letter-spacing: 2px;
+      color: #a89070;
+    }
+    #join label {
+      display: block;
+      margin-bottom: 6px;
+      font-size: 9px;
+      letter-spacing: 2px;
+      color: #c8b48a;
+      text-align: left;
+    }
+    #join input {
+      width: 100%;
+      box-sizing: border-box;
+      padding: 10px 12px;
+      margin-bottom: 14px;
+      font-family: inherit;
+      font-size: 15px;
+      letter-spacing: 1px;
+      color: #f5dfa0;
+      background: #0f0c09;
+      border: 1px solid #6d4b37;
+      outline: none;
+    }
+    #join input:focus { border-color: #f0b060; box-shadow: 0 0 0 1px #f0b060 inset; }
+    #join button {
+      width: 100%;
+      padding: 11px 12px;
+      font-family: inherit;
+      font-size: 12px;
+      letter-spacing: 2px;
+      color: #1a1410;
+      background: #e0b060;
+      border: 0;
+      border-bottom: 3px solid #8a5a28;
+      cursor: pointer;
+    }
+    #join button:hover { background: #f0c070; }
+    #join button:active { transform: translateY(1px); border-bottom-width: 2px; }
+    #join button:disabled { opacity: 0.5; cursor: wait; }
+    #join .offline {
+      width: auto;
+      margin-top: 14px;
+      padding: 3px 6px;
+      font-size: 9px;
+      letter-spacing: 1px;
+      color: #8a7a62;
+      background: transparent;
+      border: 0;
+      border-bottom: 0;
+      text-decoration: underline dotted;
+    }
+    #join .offline:hover { color: #c8b48a; background: transparent; }
+    #joinStatus {
+      min-height: 15px;
+      margin-top: 12px;
+      font-size: 9px;
+      line-height: 1.5;
+      letter-spacing: 1px;
+      color: #c8b48a;
+    }
+    #joinStatus.error { color: #e07a5a; }
+    #join .max { margin-top: 4px; font-size: 8px; letter-spacing: 1px; color: #8a7a62; }
   </style>
 </head>
 <body>
   <div id="game"></div>
+
+  <div id="join">
+    <form class="panel" id="joinForm" autocomplete="off">
+      <h1>DUST VALLEY</h1>
+      <p class="sub">DESERT FREE-ROAM &middot; MULTIPLAYER</p>
+      <label for="nameInput">DRIVER NAME</label>
+      <input id="nameInput" name="name" maxlength="16" spellcheck="false" placeholder="Driver" autocomplete="off">
+      <button id="joinBtn" type="submit">JOIN THE DESERT</button>
+      <div id="joinStatus">ENTER A NAME TO JOIN</div>
+      <div class="max">UP TO 10 DRIVERS &middot; SAME WORLD</div>
+      <button id="offlineBtn" class="offline" type="button">play offline instead</button>
+    </form>
+  </div>
+
   <script src="https://cdnjs.cloudflare.com/ajax/libs/phaser/3.90.0/phaser.min.js"></script>
   <script src="js/textures.js"></script>
   <script src="js/world.js"></script>
+  <script src="js/audio.js"></script>
   <script src="js/cars.js"></script>
   <script src="js/hud.js"></script>
+  <script src="js/net.js"></script>
+  <script src="js/remote.js"></script>
   <script src="js/main.js"></script>
 </body>
 </html>

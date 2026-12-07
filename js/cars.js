@@ -44,6 +44,8 @@ function createGameState() {
     lastLocation: null,
     garageHintShown: false,
     elapsed: 0,
+    multiplayer: false,
+    netJoinedOnce: false,
   };
 }
 
@@ -105,6 +107,7 @@ function switchCar(scene, player, state, index) {
   drawScratches(player, car.damage);
   player.outOfFuelShown = false;
   player.towTimer = 0;
+  if (window.DustAudio) DustAudio.setCar(car.key);
   return true;
 }
 
@@ -128,6 +131,7 @@ function updatePlayer(scene, player, state, dt, keys) {
   // the last 10% of the damage bar costs an extra 20% of top speed
   const critical = Phaser.Math.Clamp((dmg - 0.9) / 0.1, 0, 1);
   maxSpeed *= 1 - critical * 0.20;
+  player.effectiveMaxSpeed = maxSpeed;
   grip *= 1 - dmg * 0.28;
 
   const fx = Math.sin(player.heading);
@@ -267,6 +271,7 @@ function crash(scene, state, player, impact, ix, iy) {
   if (player.crashCooldown > 0) return;
   player.crashCooldown = 0.45;
   const car = state.roster[state.current];
+  if (window.DustAudio) DustAudio.crash(impact, { carKey: car.key });
   const dmg = Math.min(0.22, (impact / 2000) * car.damageMult);
   if (dmg < 0.005) return;
   car.damage = Math.min(1, car.damage + dmg);
@@ -323,7 +328,7 @@ function collideCars(scene, player, state) {
     if (pSpeed > 100) crash(scene, state, player, pSpeed, p.x + ux * p.radius, p.y + uy * p.radius);
   }
 
-  for (const ai of scene.traffic) {
+  for (const ai of (state.multiplayer ? [] : scene.traffic)) {
     const dx = player.container.x - ai.container.x;
     const dy = player.container.y - ai.container.y;
     const d = Math.hypot(dx, dy);
@@ -472,12 +477,22 @@ function updateTraffic(scene, traffic, player, dt) {
         // hard AI-vs-AI contact damages both cars
         const rel = Math.hypot(a.vx - b.vx, a.vy - b.vy);
         if (rel > 100 && (a.crashCooldown <= 0 || b.crashCooldown <= 0)) {
+          const cx = (a.container.x + b.container.x) / 2;
+          const cy = (a.container.y + b.container.y) / 2;
           if (scene.crashBurst) {
-            scene.crashBurst.emitParticleAt(
-              (a.container.x + b.container.x) / 2,
-              (a.container.y + b.container.y) / 2,
-              10
-            );
+            scene.crashBurst.emitParticleAt(cx, cy, 10);
+          }
+          if (window.DustAudio && scene.player) {
+            const dx = cx - scene.player.container.x;
+            const dy = cy - scene.player.container.y;
+            const dist = Math.hypot(dx, dy);
+            if (dist < 700) {
+              DustAudio.crash(rel, {
+                carKey: a.key,
+                volume: Math.max(0.08, Math.pow(1 - dist / 700, 1.5)),
+                pan: Phaser.Math.Clamp(dx / 380, -1, 1),
+              });
+            }
           }
           for (const hit of [a, b]) {
             if (hit.crashCooldown > 0) continue;
