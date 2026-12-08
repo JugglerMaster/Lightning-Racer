@@ -1,0 +1,324 @@
+# Dust Valley — Feature Plan
+
+Working plan for the next features. Decisions below marked ✅ are already
+confirmed; everything else is the proposed design.
+
+**Status legend:** `[ ]` planned · `[~]` designed, awaiting build · `[x]` done
+
+---
+
+## 0. Already designed / pending
+
+### 0.1 Burger Dog + boost `[x]`
+Built and verified — browser physics probes plus the user's own driving test.
+
+- **Burger Dog building** with an interact point; hold **E / Num 0** to eat
+  (same interaction style as refueling). Eating fills the **boost meter**
+  and adds a **little fuel** ✅.
+- **Boost:** hold **SPACE** to activate; car is **40% faster** (top speed
+  **and acceleration**) while held; drains the meter only while boosting ✅.
+  Meter **recharges over time** ✅ (eating tops it up) — but only while SPACE
+  is released, so holding it can't trickle-boost forever.
+- **Key conflict resolved ✅:** SPACE = boost, **handbrake moves to Left
+  Shift** (`js/cars.js`, title hint in `js/textures.js`).
+- **Audio:** synthesized afterburner voice in `js/audio.js` while boosting.
+- **HUD:** boost bar + minimap marker in `js/hud.js`.
+
+Test-driven fixes (all verified): boost scales **acceleration** too — without
+it, sand drag ate the speed bonus and boost only worked on road (sand top
+speed now ratios exactly 1.40); holding SPACE with no accelerate input
+**forces the throttle forward** so the meter can't drain while coasting;
+engine tone keys off the *unboosted* max speed so the pitch doesn't sag the
+instant boost engages (0→150 px/s: 0.70 s normal vs 0.48 s boosted).
+
+### 0.2 Map expansion `[ ]` (deferred)
+- Dirt access roads from the loop to buildings.
+- Double the map to **6400×4800** (`WORLD` in `js/world.js`, `WORLD_W/H` in
+  `server.py`, AI waypoints/spawns).
+- Several new buildings incl. Burger Dog (which 0.1 will place early so boost
+  is testable before the expansion lands).
+- Design questions about look/layout still open before implementing.
+
+### 0.3 Engine sound overhaul + boost FX `[x]`
+Built and verified (pixel probes + exception-free boost toggling); final
+listen-check pending on the user's next drive.
+
+- **Rev/pitch consistency (`js/audio.js`):**
+  - Revs today blend speed (~90%) + throttle (~10%):
+    `rev = ratio^0.72 * 0.9 + load * 0.1`. Cut the throttle influence to
+    ~3–5% so easing off the gas doesn't visibly change the note; cruising
+    should read as steady RPMs.
+  - Shrink the throttle term in the gain (`gainThrottle`) so volume doesn't
+    collapse when lifting off. Keep the existing quiet-coast fade below
+    ~10 MPH (that's a feature, not the problem).
+  - Add a slow random pitch wander (±1–2% — extra low-rate LFO or per-frame
+    jitter) so the engine doesn't sound like a pure synthesized tone.
+  - Boost: pitch ×~1.15 (today 1.1) — "a little higher when boosting".
+- **Boost sound effect:** the afterburner layer exists but is too subtle
+  (bandpass noise at gain 0.05). Make it clearly audible:
+  - Rising **whoosh on engage**: fast filter sweep ~600 → 4000 Hz over
+    ~150 ms.
+  - Louder sustain while held (~0.09 gain), quick fade on release.
+  - Optional: a subtle sawtooth whine layered under the noise for character.
+- **Thruster particles (`js/main.js` emitter + gate in `js/cars.js`):**
+  - New additive-blend emitter anchored behind the car (~16 px back along
+    heading), firing **only while `player.boostActive`**.
+  - Orange/red palette (0xffa03a → 0xd43f2f), ~250 ms lifespan, shrinking
+    scale, rearward velocity + lateral jitter, 1–2 particles per frame.
+  - Depth just under the car sprite so flames trail behind the body.
+- **Verification:** `node --check`; browser probes — emitter idle when not
+  boosting, pixel-probe flame pixels behind the car while boosting; user
+  listen-check for the engage whoosh and steadier cruise note.
+
+---
+
+## 1. Key remapping `[x]`
+
+Built and verified (rebind → swap → persistence → reset → one-shot presses,
+all browser-tested). Shipped as **`js/keys.js`** (polling design, not Phaser
+`Key` objects — see notes). Seat 2 defaults deferred to §2 split-screen.
+
+Let any player rebind controls, persisted per device. Foundation for
+split-screen (each seat gets its own binding set).
+
+### Design
+- **New `js/bindings.js`**
+  - Action list: `up, down, left, right, boost, handbrake, interact,
+    pause, mute, vol_up, vol_down, switch_1..4`.
+    (`interact` keeps Num 0 as a built-in alias.)
+  - Bindings stored as physical `KeyboardEvent.code` values
+    (`"KeyW"`, `"ArrowUp"`, `"Space"`, `"ShiftLeft"` …) so remapping is
+    layout-independent.
+  - Persistence: `localStorage.dv_bindings_1` / `dv_bindings_2` (per seat);
+    seat 1 defaults = today's keys (arrows + SPACE/E), seat 2 defaults =
+    WASD + Shift/E (classic 2-player split).
+  - Conflict handling: if a key is already bound to another action, swap the
+    two bindings.
+- **`js/main.js`**
+  - Replace the static `addKeys('UP,DOWN,LEFT,RIGHT,SPACE,E')` (line ~387)
+    with `buildKeymap(seat)` that creates Phaser `Key` objects from the
+    binding codes. Store as `scene.keymaps = [km1, km2?]`.
+  - `updatePlayer()` already takes a `keys` argument — pass the right keymap
+    per seat. `handleInteractions()` and the pause/mute/volume listeners get
+    routed through bindings too.
+- **Rebind UI:** DOM overlay (same styling as the join panel) opened from the
+  pause menu → "CONTROLS". Click an action → "PRESS A KEY" → capture the next
+  `keydown`, assign, save, rebuild the keymap live. "Reset to defaults"
+  button.
+- Update the static control hints on the title screen to the new defaults
+  (incl. SPACE boost / SHIFT handbrake once 0.1 lands).
+
+### Dependencies
+- Build **0.1 (boost) first** so `boost`/`handbrake` are real actions before
+  freezing the binding list.
+
+### As-built notes (differences from the design above)
+- **Polling, not Phaser Key objects**: game code calls `player.input.down(action)`
+  / `pressed(action)` every frame; `DustKeys` (capture-phase window listeners)
+  owns all keyboard state. No `JustDown` anywhere — one-shot semantics come
+  from a press queue drained by `consumePress()`. This is what makes gamepad
+  and touch (§3) drop-in later: they just feed the same action names.
+- **Per-player bind sets** (`DustKeys.playerBinds[]`) already exist; split-screen
+  just adds seat 1 + a second `makeInput(1)` call site.
+- **Conflict handling**: rebinding a key another action holds **swaps** the two
+  (no action ends up unbound). Escape cancels a pending capture.
+- **Volume stays on Numpad +/−** (fixed, noted in the panel); mute is rebindable.
+- **HUD prompts are dynamic**: they print the currently bound key names
+  (e.g. "HOLD B — REFUEL") instead of hard-coded E/SPACE.
+- Entry points: "controls / key bindings" link on the join screen + a CONTROLS
+  button on the pause screen. Binds persist in `localStorage.dustValleyBinds`.
+
+---
+
+## 2. Split-screen — 2 players per PC `[x]` — done, browser-verified
+
+> **As-built notes** (deviations + details):
+> - **PLAYERS toggle lives on the join panel**, not the title screen: the
+>   connections are established at join time, so the seat count has to be
+>   known there. Persisted in `localStorage.dv_local_players` (`DustLocal`).
+> - **Join flow:** P1/P2 name fields pre-fill from cookies `dv_name`/`dv_name2`
+>   on boot and save back on join/offline; `applyLocalPlayers(count)` runs on
+>   form submit and creates seat 2 lazily (`scene.setLocalPlayers(2)`).
+>   2 → 1 requires a page reload (no teardown path).
+> - **Net:** `createClient(seat)` factory; `window.DustNet`/`DustNet2` both
+>   exist; per-seat welcome/snapshot/online/bump/hit/crash/offline events;
+>   only seat 1 feeds the shared `remote.js` snapshot stream;
+>   `remotes.setSelfIds([id0, id1])` keeps both local cars out of the proxy set.
+> - **Local state:** `scene.locals[]` (roster/fuel/damage/current/input/net per
+>   seat); `scene.state` keeps mode/elapsed/multiplayer only.
+> - **Rendering:** dual 320×400 viewports (`cam2` added on demand, follows seat
+>   2); each camera `ignore()`s the other seat's HUD **and** the other seat's
+>   overlay image copy (scrollFactor-0 objects are viewport-relative, so the
+>   title/pause overlays get per-camera A/B image pairs at (160, 200) scaled
+>   ⅔ in 2P — pixel-verified symmetric). Local car sprites render in both
+>   cameras by design.
+> - **HUD:** compact 2P layout (gauge R34 @ 44,330, no minimap, "P1"/"P2" tag
+>   top-right); rebuilt on the 1P↔2P switch; prompts use per-seat bound key
+>   names ("HOLD E" vs "HOLD F" verified).
+> - **Input:** per-seat press queues in `DustKeys`; P2 default WASD, boost Q,
+>   handbrake C, interact F/R; rebind panel gains PLAYER 1/2 seat tabs.
+> - **Collision:** `collideLocals()` pushes both cars symmetrically; crash
+>   damage applies to both seats once (0.45 s local cooldown absorbs the
+>   server's bump/hit relay — verified equal damage, no double-hit).
+> - **Audio:** voice pool (`getVoice(seat)`), `configure(2)` ducks each voice
+>   to 0.6; `startEngine(seat)` per seat runs before `configure` in startGame.
+> - **Pause:** one shared overlay; both engines restart on resume.
+> - AI traffic stays shared, updated once, yields to all locals.
+
+Both local seats join the **online shared world** as their own player slot
+(✅ confirmed). Server needs **no changes**: it already accepts multiple
+connections and auto-dedupes names (`unique_name`, `server.py:94`), so two
+seats on one PC are just 2 of the 10 slots.
+
+### Design
+- **Seat count setting:** "PLAYERS: 1 / 2" toggle on the title screen,
+  persisted in `localStorage.dv_local_players`.
+- **Join flow (2P):** the join panel shows **two name fields** (P1 prefilled
+  from cookie `dv_name`, P2 from `dv_name2`); both join → two WebSocket
+  connections from the page.
+- **`js/net.js` refactor (riskiest part):** DustNet is a singleton today.
+  Convert to a factory `createNetClient(seat)` with per-seat socket, events,
+  cookie slot and desired car; keep `window.DustNet` pointing at seat 1 for
+  compatibility. `remote.js` merges snapshots from **both** clients into the
+  one remote-car set; `sendState` runs per seat.
+- **Player state refactor:** `scene.state` currently holds the roster/fuel/
+  damage of the single local car. Split into `scene.locals = [local1,
+  local2?]` (roster, current car, fuel, damage, boost per seat) while
+  `scene.state` keeps shared stuff (mode, elapsed, traffic, remotes).
+  Touches `main.js`, `cars.js`, `hud.js`, `net.js`.
+- **Rendering:** side-by-side viewports (320×400 each at 640×400):
+  - P1 = existing `cameras.main` resized via `setViewport(0, 0, W/2, H)`.
+  - P2 = `scene.cameras.add(W/2, 0, W/2, H)`.
+  - Each camera `startFollow()` its own car and clamps to world bounds.
+- **HUD:** `createHud(scene, seat)` instantiated twice — compact per-seat
+  bars (speed, fuel, damage, boost; no minimap in 2P to save space). Each
+  HUD's objects are hidden from the other camera via `camera.ignore()`.
+  Per-seat interaction prompts.
+- **Input:** per-seat keymaps from feature 1 (P1 arrows, P2 WASD by default).
+- **Collisions:** `collideCars()` extended so the two local cars collide with
+  each other (not just traffic/remotes).
+- **Audio:** `DustAudio` grows a second engine voice (voice pool); both
+  engines play at ~60% gain in 2P. Crash sounds already positional.
+- **Pause:** one shared overlay pauses both seats.
+
+### Risks / notes
+- DustNet singleton → factory is the biggest refactor; do it behind the
+  existing event API so `main.js`/`remote.js` churn stays small.
+- Physical keyboard ghosting with two players on one keyboard is a hardware
+  limit — not fixable in software.
+- AI traffic stays shared and updates once.
+
+---
+
+## 3. Touch support — iPhone / iPad `[ ]`
+
+**Phone runs the game** (✅ confirmed): open the LAN URL
+(`http://<pc-ip>:8092`) in Safari, the game runs on the phone with on-screen
+controls, and the phone joins the shared world as its own player. No
+controller protocol needed.
+
+### Design
+- **Touch detection:** `matchMedia('(pointer: coarse)')` or `ontouchstart`;
+  `?touch=1` URL param to force it on any device for testing.
+- **Orientation:** landscape-only. In portrait, show a "rotate your device"
+  overlay. Tighten the viewport meta
+  (`user-scalable=no, maximum-scale=1`) and add `touch-action: none` on
+  body/canvas to kill double-tap zoom and scroll-bounce.
+- **Virtual controls (DOM overlay, multi-touch safe via Pointer Events):**
+  - Left cluster: ◀ ▶ steer.
+  - Right cluster: GAS ▲ / BRAKE ▼.
+  - Top row: E (interact), BOOST, HAND (handbrake), PAUSE.
+  - Buttons set flags on a **virtual keymap** that merges with the bindings
+    keymap from feature 1 — so `updatePlayer()` doesn't care whether input
+    came from keys or touch.
+- **HUD on phones:** the FIT-scaled 640×400 canvas makes HUD text tiny; in
+  touch mode render the HUD larger (or scale the canvas container) so bars
+  and prompts are readable.
+- **Join flow:** the existing DOM join panel is already responsive
+  (`min(340px, 88vw)`); works as-is on mobile. Name persists per device
+  cookie, so the phone keeps its own identity.
+- **Audio:** iOS requires a user gesture — `DustAudio.unlock()` already runs
+  on the join/start click, so the afterburner/engine will start fine.
+- **Server:** no changes; the phone is just player N of 10.
+
+### Optional later (not v1)
+- Tilt steering via `DeviceOrientation`.
+- Haptics (`navigator.vibrate`) on crash.
+
+---
+
+## 4. Steering slider, AI driver modes, obstacle avoidance `[x]`
+
+Built and browser-verified (UI cycle button, badges, assist/assist-service
+probes, 60 s kid-mode autonomous run, avoidance unit probes, reload
+persistence).
+
+- **Steering sensitivity slider** (25–200 %, per seat) in the CONTROLS →
+  HANDLING panel; multiplies `car.turn` — verified linear (1.66°/6.63°/
+  13.26° per frame at 25/100/200 %). High-speed steering dulls from 90 px/s
+  to a 0.35× floor; holding a steer direction charges the turn up to a 1.25 s
+  cap so slow-speed manoeuvring isn't twitchy.
+- **Drive modes** — `localStorage.dv_handling` per seat, now
+  `{steer, drive}` with `drive ∈ 'manual' | 'assist' | 'kid'`; the old
+  boolean `kid` migrates on load. API: `DustHandling.setMode / cycleMode /
+  mode / assist / kid` (`setKid` is gone; `kid`/`assist` are derived). UI:
+  one cycle button — MANUAL → ASSISTANT DRIVER → KID AUTOPILOT.
+- **Kid mode autopilot** (`js/autopilot.js`): full AI driver. Patrols a
+  directed clockwise waypoint graph (BFS over `AI_EDGES`, never against
+  traffic flow) and self-services: fuel < 0.22 → gas, damage > 0.30 →
+  garage, dry tank → calls the free tow. **Committed-priority routing**
+  fixes the old circling bug: fuel < 0.10 locks the GAS goal; the damage
+  diversion only applies while fuel ≥ 0.10 (the previous independent
+  switches oscillated between GAS and MECH every frame and U-turned forever
+  when both were critical). Stuck detection backs out and re-plans (kid
+  mode only); an 8 s waypoint dwell skips missed corners.
+- **Assistant driver**: the same state machine, but the AI supplies steering
+  only — the player keeps gas, brakes, handbrake and boost. During the
+  automatic service errand (refuel / repair / tow) the AI briefly takes the
+  pedals as well (`local.aiFull`) so the car can stop at the pump even while
+  the player holds the gas; the moment the errand ends, the pedals go back to
+  the player. Boost is never AI-controlled in either mode (the burger is the
+  only refill).
+- **Obstacle avoidance** (`aiAvoid`, both modes): 220 px forward scan against
+  buildings (closest point on the AABB), parked cars and traffic → urgency-
+  scaled steering push-away; kid mode additionally brakes for dead-ahead
+  obstacles at closing speed (same-direction traffic cancels out). Obstacles
+  within 150 px of the current aim point are ignored so deliberate pump /
+  garage approaches are never fought.
+- **AI steering gain** is divided by the seat's sensitivity slider so the
+  human-feel slider doesn't make the AI a worse driver.
+- **HUD badge**: "ASSISTANT DRIVER — AI STEERING" / "AUTOPILOT — KID MODE"
+  (compact 2P: "ASSIST" / "AUTO"); hidden in manual. Engine audio follows the
+  AI's commands only while the AI has the pedals (kid mode, or an assist
+  service errand).
+- **Pause menu EXIT TO MENU** = `location.reload()` — the only safe teardown
+  (sockets, cameras and HUDs all rebuild from scratch).
+- Test-found bug fixed: the GAS service stop node sat 36 px from the pump's
+  interact point, so with the 34 px stop tolerance the car could park 70 px
+  out — outside the 64 px refuel radius — and hold interact forever while
+  fuel idled away. Node moved to 18 px from the pump, matching MECH.
+- Testing gotcha: fuel/damage live on `local.roster[local.current]` (physics,
+  AI and HUD all read that); `local.player.fuel/damage` are unused legacy
+  fields — probes must seed the roster entry.
+
+---
+
+## Build order
+
+1. ~~**0.1 boost**~~ — done (verified: browser probes + user driving test)
+2. ~~**0.3 engine sound + boost FX**~~ — done (pixel-probe verified flames;
+   listen-check on next drive)
+3. ~~**1 key remapping**~~ — done (verified: rebind/swap/persistence/reset/
+   one-shot presses via browser probes)
+4. ~~**2 split-screen**~~ — done (verified: dual viewports, per-seat HUDs/
+   input/audio, shared-world seats)
+5. ~~**4 steering slider + AI driver modes + avoidance**~~ — done (verified
+   as above)
+6. **3 touch** ← next (independent of 4; only needs 3's keymap abstraction)
+7. **0.2 map expansion** (whenever; Burger Dog already exists by then)
+
+## Verification checklist (per feature)
+
+- `node --check` all touched `js/*.js`; `ast.parse` `server.py` if touched.
+- Browser test tab: join flow, physics probes, pixel probes where visual.
+- Split-screen/touch: two real clients (second tab / phone) in the same world.

@@ -45,12 +45,10 @@ function drawSand(ctx, w, h) {
   speckles(ctx, w, h, ['#c99a5e', '#e0bd86', '#c98f58', '#b88a4a'], 60, 2);
 }
 
-// ---- dirt road tile ----
+// ---- dirt road tile (plain dirt; guide lines are drawn by the scene) ----
 function drawRoad(ctx, w, h) {
   fill(ctx, 0, 0, w, h, '#a07850');
   speckles(ctx, w, h, ['#8e6c45', '#b08a6a', '#a07850', '#7f5d3d'], 70, 2);
-  // center strip of compacted dirt
-  fill(ctx, w / 2 - 6, 0, 12, h, '#b08a6a');
 }
 
 // ---- canyon wall tile (top/bottom edges) ----
@@ -323,6 +321,34 @@ function drawShop(ctx, w, h) {
   fill(ctx, w / 2 - 7, h - 10, 14, 7, '#5d4030');
 }
 
+function drawBurgerDog(ctx, w, h) {
+  // kiosk walls
+  fill(ctx, 0, 0, w, h, '#e8e2d4');
+  fill(ctx, 0, h - 4, w, 4, '#b8a888');
+  // red roof band + sign
+  fill(ctx, 0, 0, w, 12, '#d43f2f');
+  fill(ctx, 0, 12, w, 2, '#2b1e18');
+  ctx.fillStyle = '#f5dfa0';
+  ctx.font = 'bold 8px monospace';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('BURGER DOG', w / 2, 7);
+  // service window + counter
+  fill(ctx, 8, 16, w - 16, 10, '#3d5d6b');
+  fill(ctx, 8, 16, w - 16, 2, '#c8b48a');
+  fill(ctx, 6, 27, w - 12, 4, '#5d4030');
+  // door on the right
+  fill(ctx, w - 16, 33, 9, 15, '#5d4030');
+  fill(ctx, w - 15, 34, 7, 13, '#3d2c22');
+  // giant burger emblem on the left wall
+  const bx = 18, by = 38;
+  fill(ctx, bx - 7, by - 5, 14, 3, '#d8a45a'); // top bun
+  fill(ctx, bx - 6, by - 6, 12, 1, '#e8c47a'); // bun highlight
+  fill(ctx, bx - 8, by - 2, 16, 2, '#7faa3a'); // lettuce
+  fill(ctx, bx - 7, by, 14, 3, '#5d4030');     // patty
+  fill(ctx, bx - 7, by + 3, 14, 3, '#d8a45a'); // bottom bun
+}
+
 // ---- gas pump ----
 function drawPump(ctx, w, h) {
   fill(ctx, 0, 0, w, h, 'transparent');
@@ -405,8 +431,8 @@ function drawTitle(ctx, w, h) {
   ctx.fillStyle = '#d4a56a';
   ctx.font = '12px monospace';
   ctx.fillText('↑ accelerate    ↓ brake / reverse', w / 2, h / 2 + 34);
-  ctx.fillText('← → steer    SPACE handbrake', w / 2, h / 2 + 52);
-  ctx.fillText('E refuel / repair    Esc pause', w / 2, h / 2 + 70);
+  ctx.fillText('← → steer    SPACE boost    SHIFT handbrake', w / 2, h / 2 + 52);
+  ctx.fillText('E eat / refuel / repair    Esc pause', w / 2, h / 2 + 70);
   ctx.fillStyle = '#d4a56a';
   ctx.fillText('GARAGE: stop at the MECHANIC SHOP, press 1-4', w / 2, h / 2 + 90);
   ctx.fillStyle = '#8a7a5a';
@@ -562,6 +588,7 @@ function generateTextures(game) {
   drawBuilding(game, 'motel', drawMotel, 80, 48);
   drawBuilding(game, 'water_tower', drawWaterTower, 48, 48);
   drawBuilding(game, 'shop', drawShop, 64, 48);
+  drawBuilding(game, 'burger_dog', drawBurgerDog, 80, 48);
   drawBuilding(game, 'garage_sign', drawGarageSign, 140, 28);
 
   // HUD / title

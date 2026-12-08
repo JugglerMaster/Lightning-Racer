@@ -18,11 +18,12 @@ const ROAD = {
   right:  { x: 2900, y: 350, w: 100,  h: 1400 },
 };
 
-// Dirt drives that link the loop to the gas pump and mechanic bay
+// Dirt drives that link the loop to the gas pump, mechanic bay and Burger Dog
 const DRIVEWAYS = [
   { x: 1265, y: 450,  w: 70,  h: 350 }, // top road -> gas pump
-  { x: 1250, y: 780,  w: 100, h: 90 },  // gas pump pad
+  { x: 1250, y: 780,  w: 100, h: 90, pad: true }, // gas pump apron
   { x: 1250, y: 1560, w: 100, h: 200 }, // mechanic bay -> bottom road
+  { x: 2165, y: 450,  w: 70,  h: 430 }, // top road -> Burger Dog counter
 ];
 
 function roadBands() {
@@ -38,12 +39,14 @@ const BUILDINGS = [
   { key: 'water_tower',   x: 1800, y: 900,  w: 48, h: 48, label: 'WATER TOWER' },
   { key: 'shop',          x: 1000, y: 1000, w: 64, h: 48, label: 'SHOPS' },
   { key: 'shop',          x: 1700, y: 1000, w: 64, h: 48, label: 'SHOPS' },
+  { key: 'burger_dog',    x: 2200, y: 880,  w: 80, h: 48, label: 'BURGER DOG', food: true },
 ];
 
 // Interaction points (pump / service bay)
 const INTERACT = {
   gas:      { x: 1300, y: 806,  r: 64, label: 'GAS STATION' },
   mechanic: { x: 1300, y: 1592, r: 68, label: 'MECHANIC SHOP' },
+  burger:   { x: 2200, y: 812,  r: 64, label: 'BURGER DOG' },
 };
 
 const PARKED_CARS = [

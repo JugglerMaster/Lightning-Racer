@@ -2,6 +2,11 @@
 // Player car, AI traffic, parked cars, fuel/damage state.
 // Heading: 0 = pointing up (screen -y), positive turns clockwise.
 // Speeds are pixels/second.
+//
+// Split-screen: each local seat owns a "local" bundle — its own roster (fuel
+// and damage are per-player), its current car, one-shot hints, its car and
+// its input. The shared game state only holds what's true for the whole
+// scene (mode, clock, multiplayer flag).
 
 const ROSTER = [
   {
@@ -30,8 +35,20 @@ const ROSTER = [
   },
 ];
 
+// Shared game state: scene-wide facts, not per-seat
 function createGameState() {
   return {
+    mode: 'title',
+    elapsed: 0,
+    multiplayer: false,
+  };
+}
+
+// Per-seat local state. Seat 1 is created with the scene; seat 2 is added
+// when the join panel switches to 2 players.
+function createLocal(scene, seat) {
+  return {
+    seat,
     roster: ROSTER.map((c) => ({
       key: c.key, name: c.name, color: c.color, blurb: c.blurb,
       maxSpeed: c.maxSpeed, accel: c.accel, grip: c.grip, turn: c.turn,
@@ -40,20 +57,23 @@ function createGameState() {
       fuel: 1.0, damage: 0,
     })),
     current: 0,
-    mode: 'title',
+    netJoinedOnce: false,
     lastLocation: null,
     garageHintShown: false,
-    elapsed: 0,
-    multiplayer: false,
-    netJoinedOnce: false,
+    player: null,
+    input: null,
+    net: null,
   };
 }
 
 // ---------------------------------------------------------------- player car
 
-function createPlayer(scene, state) {
-  const car = state.roster[state.current];
-  const container = scene.add.container(500, 400).setDepth(10);
+function createPlayer(scene, local) {
+  const car = local.roster[local.current];
+  // the two seats spawn side by side so their cars never start on top of
+  // each other
+  const x = local.seat === 0 ? 500 : 560;
+  const container = scene.add.container(x, 400).setDepth(10);
   const shadow = scene.add.ellipse(1, 3, 24, 34, 0x000000, 0.20);
   const sprite = scene.add.sprite(0, 0, car.key).setOrigin(0.5, 0.5);
   const scratches = scene.add.graphics();
@@ -69,8 +89,13 @@ function createPlayer(scene, state) {
     outOfFuelShown: false,
     towTimer: 0,
     drifting: false, terrain: 'road',
+    boost: 0,           // 0..1 boost meter, filled by eating at the Burger Dog
+    boostActive: false, // true this frame while SPACE is feeding the meter
+    steerHold: 0,       // seconds the current steer direction has been held
+    lastSteer: 0,       // steer direction of the current hold (-1/0/1)
   };
   drawScratches(player, 0);
+  local.player = player;
   return player;
 }
 
@@ -97,30 +122,56 @@ function drawScratches(player, damage) {
   }
 }
 
-function switchCar(scene, player, state, index) {
-  if (index === state.current || index < 0 || index >= state.roster.length) return false;
-  state.current = index;
-  const car = state.roster[index];
+function switchCar(scene, local, index) {
+  if (index === local.current || index < 0 || index >= local.roster.length) return false;
+  local.current = index;
+  const car = local.roster[index];
+  const player = local.player;
   player.sprite.setTexture(car.key);
   player.sprite.clearTint();
   player.scratchLevel = -1;
   drawScratches(player, car.damage);
   player.outOfFuelShown = false;
   player.towTimer = 0;
-  if (window.DustAudio) DustAudio.setCar(car.key);
+  if (window.DustAudio) DustAudio.setCar(car.key, local.seat);
   return true;
 }
 
-function updatePlayer(scene, player, state, dt, keys) {
-  const car = state.roster[state.current];
+function updatePlayer(scene, local, dt) {
+  const player = local.player;
+  const car = local.roster[local.current];
   const terrain = terrainAt(player.container.x, player.container.y);
   const noFuel = car.fuel <= 0;
+  const inp = local.input;
+  // AI driver (main.js sets local.aiCmd each frame while an AI mode is on):
+  //   'kid'    — DustAutopilot drives this seat; its commands replace the
+  //              keyboard's entirely
+  //   'assist' — assistant driver: the AI supplies steering only; the player
+  //              keeps gas, brakes, handbrake and boost
+  const ai = local.aiCmd;
+  // aiFull is set by the autopilot each frame: true in kid mode, and in
+  // assistant driver mode only during the automatic service errand (the AI
+  // takes the pedals to stop at the pump / garage); false otherwise, so the
+  // player keeps gas, brakes and handbrake
+  const aiFull = !!ai && local.aiFull;
 
-  const throttle = (keys.UP.isDown ? 1 : 0) + (keys.DOWN.isDown ? -1 : 0);
-  const steer = (keys.RIGHT.isDown ? 1 : 0) + (keys.LEFT.isDown ? -1 : 0);
-  const handbrake = keys.SPACE.isDown;
+  let throttle = aiFull ? ai.throttle : (inp.down('up') ? 1 : 0) + (inp.down('down') ? -1 : 0);
+  const steer = ai ? ai.steer : (inp.down('right') ? 1 : 0) + (inp.down('left') ? -1 : 0);
+  const handbrake = aiFull ? ai.handbrake : inp.down('handbrake');
+
+  // boost: hold SPACE with fuel in the tank and charge in the meter — 40%
+  // faster top speed AND acceleration until the meter runs out. The meter
+  // only recharges while SPACE is released, so holding it down can't
+  // trickle-boost forever. (Kid mode suppresses it — the AI is in control;
+  // assistant driver leaves it with the player.)
+  const boostHeld = aiFull ? false : inp.down('boost');
+  const wantBoost = boostHeld && player.boost > 0 && !noFuel;
+  // boost forces the car forward: without this, holding SPACE while coasting
+  // just drains the meter while the car slows to a stop
+  if (wantBoost && throttle === 0) throttle = 1;
 
   let maxSpeed = car.maxSpeed;
+  let accel = car.accel;
   let grip = car.grip;
   if (terrain === 'sand') {
     maxSpeed *= car.sandSpeed;
@@ -131,7 +182,19 @@ function updatePlayer(scene, player, state, dt, keys) {
   // the last 10% of the damage bar costs an extra 20% of top speed
   const critical = Phaser.Math.Clamp((dmg - 0.9) / 0.1, 0, 1);
   maxSpeed *= 1 - critical * 0.20;
+
+  // engine tone scales against the unboosted top speed, so the pitch doesn't
+  // drop the instant boost engages (revs peg at redline while boosting)
   player.effectiveMaxSpeed = maxSpeed;
+
+  if (wantBoost) {
+    maxSpeed *= 1.4;
+    accel *= 1.4;
+    player.boost = Math.max(0, player.boost - dt / 4);   // ~4s per full meter
+  } else if (!boostHeld) {
+    player.boost = Math.min(1, player.boost + dt / 25);  // full recharge ~25s
+  }
+  player.boostActive = wantBoost;
   grip *= 1 - dmg * 0.28;
 
   const fx = Math.sin(player.heading);
@@ -143,19 +206,31 @@ function updatePlayer(scene, player, state, dt, keys) {
   let lat = player.vx * rx + player.vy * ry;
 
   if (!noFuel && throttle > 0) {
-    fwd += car.accel * (1 - dmg * 0.35) * dt;
+    fwd += accel * (1 - dmg * 0.35) * dt;
   } else if (!noFuel && throttle < 0) {
     if (fwd > 15) fwd -= car.accel * 1.6 * dt;
     else fwd -= car.accel * 0.55 * dt;
   }
 
   // rolling drag (harsher in sand, light drag on the handbrake so drifts carry)
-  let drag = handbrake ? 1.2 : terrain === 'sand' ? 1.0 : 0.55;
+  let drag = handbrake ? 1.2 : terrain === 'sand' ? 1.0 : 0.44;
+  // coasting above ~10 MPH: the car glides instead of bogging down
+  if (throttle === 0 && !handbrake && Math.abs(fwd) > 28.6) drag *= 0.4;
   if (noFuel) drag += 1.6;
   fwd *= Math.exp(-drag * dt);
   if (fwd > maxSpeed) fwd = maxSpeed;
   if (fwd < -maxSpeed * 0.45) fwd = -maxSpeed * 0.45;
   if (noFuel && Math.abs(fwd) < 5) fwd = 0;
+
+  // engine braking while coasting: below ~10 MPH the car slows quickly
+  // and eases to a full stop in about a second instead of creeping along
+  if (throttle === 0 && Math.abs(fwd) < 28.6) {
+    const t = 1 - Math.abs(fwd) / 28.6;
+    fwd *= Math.exp(-(0.5 + 2.5 * t) * dt);
+    const pull = 16 * t * dt;
+    if (fwd > 0) fwd = Math.max(0, fwd - pull);
+    else if (fwd < 0) fwd = Math.min(0, fwd + pull);
+  }
 
   // lateral grip: low grip = slide
   const gripUse = handbrake ? grip * 0.10 : grip;
@@ -164,7 +239,29 @@ function updatePlayer(scene, player, state, dt, keys) {
   const speedAbs = Math.abs(fwd);
   if (speedAbs > 3) {
     const dir = fwd >= 0 ? 1 : -1;
-    player.heading += steer * car.turn * Math.min(1, speedAbs / 90) * dir * dt;
+    // the seat's steering-sensitivity slider (HANDLING panel) scales turn
+    // authority — 25% for very gentle steering, 200% for razor sharp
+    const sens = window.DustHandling ? DustHandling.steer(local.seat) : 1;
+    // speed dulls quick steering: above ~90 px/s the turn authority falls to
+    // about a third at top speed, so flicking the wheel at speed barely
+    // nudges the car
+    const speedDull = 1 - 0.65 * Phaser.Math.Clamp((speedAbs - 90) / 240, 0, 1);
+    // ...but holding one direction charges a grip bonus: it starts ramping
+    // after ~0.25s and is full after ~1s, restoring full turn rate —
+    // a sustained hold still carves a sharp corner even at speed. Release or
+    // flip direction and the charge drops instantly.
+    if (steer !== 0 && steer === player.lastSteer) {
+      player.steerHold = Math.min(1.25, player.steerHold + dt);
+    } else {
+      player.steerHold = 0;
+    }
+    player.lastSteer = steer;
+    const charge = Phaser.Math.Clamp((player.steerHold - 0.25) / 0.75, 0, 1);
+    // lerp from the dulled rate to 1.0 (never sharper than the old constant)
+    const turnMul = speedDull + charge * (1 - speedDull);
+    player.heading += steer * car.turn * sens * Math.min(1, speedAbs / 90) * turnMul * dir * dt;
+  } else {
+    player.steerHold = 0;
   }
 
   // recompose velocity along the (slightly) updated heading basis
@@ -186,16 +283,16 @@ function updatePlayer(scene, player, state, dt, keys) {
   }
   if (car.fuel <= 0 && !player.outOfFuelShown) {
     player.outOfFuelShown = true;
-    if (scene.showPopup) scene.showPopup('OUT OF FUEL — coast to the gas station');
-    scene.cameras.main.shake(140, 0.003);
+    if (scene.showPopup) scene.showPopup('OUT OF FUEL — coast to the gas station', local.seat);
+    scene.cameraFor(local.seat).shake(140, 0.003);
   }
   if (car.fuel > 0.02) player.outOfFuelShown = false;
 
   if (player.crashCooldown > 0) player.crashCooldown -= dt;
 
-  collideBuildings(scene, player, state);
-  collideCars(scene, player, state);
-  clampToWorld(scene, player, state);
+  collideBuildings(scene, local, player);
+  collideCars(scene, local);
+  clampToWorld(scene, local, player);
 
   player.speed = Math.hypot(player.vx, player.vy);
   player.terrain = terrain;
@@ -246,6 +343,17 @@ function carEffects(scene, player, car, terrain, handbrake, dt) {
     scene.dust.emitParticleAt(player.container.x + bx * 15, player.container.y + by * 15, 1);
   }
 
+  // boost thruster flames: orange/red burst trailing behind the car
+  if (player.boostActive && scene.flames) {
+    const fb = -Math.sin(player.heading);
+    const fby = Math.cos(player.heading);
+    scene.flames.emitParticleAt(
+      player.container.x + fb * 17,
+      player.container.y + fby * 17,
+      speed > 180 ? 2 : 1
+    );
+  }
+
   const outOfFuel = car.fuel <= 0 && speed > 8;
   const heavilyDamaged = car.damage > 0.65 && speed > 15;
   if (outOfFuel || heavilyDamaged) {
@@ -267,10 +375,10 @@ function carEffects(scene, player, car, terrain, handbrake, dt) {
 
 // ---------------------------------------------------------------- collisions
 
-function crash(scene, state, player, impact, ix, iy) {
+function crash(scene, local, player, impact, ix, iy) {
   if (player.crashCooldown > 0) return;
   player.crashCooldown = 0.45;
-  const car = state.roster[state.current];
+  const car = local.roster[local.current];
   if (window.DustAudio) DustAudio.crash(impact, { carKey: car.key });
   const dmg = Math.min(0.22, (impact / 2000) * car.damageMult);
   if (dmg < 0.005) return;
@@ -279,11 +387,11 @@ function crash(scene, state, player, impact, ix, iy) {
   const cx = ix === undefined ? player.container.x : ix;
   const cy = iy === undefined ? player.container.y : iy;
   if (scene.crashBurst) scene.crashBurst.emitParticleAt(cx, cy, 10);
-  scene.cameras.main.shake(90, Math.min(0.008, 0.002 + dmg * 0.03));
-  if (dmg > 0.05 && scene.showPopup) scene.showPopup('CRUNCH!');
+  scene.cameraFor(local.seat).shake(90, Math.min(0.008, 0.002 + dmg * 0.03));
+  if (dmg > 0.05 && scene.showPopup) scene.showPopup('CRUNCH!', local.seat);
 }
 
-function collideBuildings(scene, player, state) {
+function collideBuildings(scene, local, player) {
   for (const b of BUILDINGS) {
     const left = b.x - b.w / 2;
     const top = b.y - b.h / 2;
@@ -304,11 +412,12 @@ function collideBuildings(scene, player, state) {
       player.vx -= dot * ux * 1.3;
       player.vy -= dot * uy * 1.3;
     }
-    if (impact > 90) crash(scene, state, player, impact * 0.9, nx, ny);
+    if (impact > 90) crash(scene, local, player, impact * 0.9, nx, ny);
   }
 }
 
-function collideCars(scene, player, state) {
+function collideCars(scene, local) {
+  const player = local.player;
   const pSpeed = Math.hypot(player.vx, player.vy);
 
   for (const p of scene.parked) {
@@ -325,10 +434,10 @@ function collideCars(scene, player, state) {
       player.vx -= dot * ux * 1.3;
       player.vy -= dot * uy * 1.3;
     }
-    if (pSpeed > 100) crash(scene, state, player, pSpeed, p.x + ux * p.radius, p.y + uy * p.radius);
+    if (pSpeed > 100) crash(scene, local, player, pSpeed, p.x + ux * p.radius, p.y + uy * p.radius);
   }
 
-  for (const ai of (state.multiplayer ? [] : scene.traffic)) {
+  for (const ai of (scene.state.multiplayer ? [] : scene.traffic)) {
     const dx = player.container.x - ai.container.x;
     const dy = player.container.y - ai.container.y;
     const d = Math.hypot(dx, dy);
@@ -342,18 +451,46 @@ function collideCars(scene, player, state) {
     ai.container.y -= uy * push;
 
     const rel = Math.hypot(player.vx - (ai.vx || 0), player.vy - (ai.vy || 0));
-    if (rel > 80) crash(scene, state, player, rel, ai.container.x + ux * 14, ai.container.y + uy * 14);
+    if (rel > 80) crash(scene, local, player, rel, ai.container.x + ux * 14, ai.container.y + uy * 14);
     if (ai.crashCooldown <= 0 && rel > 60) {
       ai.crashCooldown = 0.6;
       ai.damage = Math.min(1, ai.damage + Math.min(0.25, rel / 2500));
       ai.cruise = Math.max(45, ai.baseCruise * (1 - ai.damage * 0.35));
       ai.sprite.setTint(ai.damage > 0.6 ? 0xb0a090 : 0xd8c8b8);
-      if (scene.showPopup) scene.showPopup('TRAFFIC HIT');
+      if (scene.showPopup) scene.showPopup('TRAFFIC HIT', local.seat);
     }
   }
 }
 
-function clampToWorld(scene, player, state) {
+// local-vs-local bump: both seats are real players, so they push each other
+// apart immediately (the server's bump/hit relay lands on top, but the 0.45s
+// crash cooldown keeps damage from double-counting)
+function collideLocals(scene, locals) {
+  if (locals.length < 2) return;
+  const a = locals[0].player;
+  const b = locals[1].player;
+  const dx = b.container.x - a.container.x;
+  const dy = b.container.y - a.container.y;
+  const d = Math.hypot(dx, dy);
+  const rr = a.radius + b.radius;
+  if (d >= rr || d === 0) return;
+  const ux = dx / d, uy = dy / d;
+  const push = (rr - d) / 2;
+  a.container.x -= ux * push;
+  a.container.y -= uy * push;
+  b.container.x += ux * push;
+  b.container.y += uy * push;
+
+  const rel = Math.hypot(a.vx - b.vx, a.vy - b.vy);
+  if (rel > 80) {
+    const ix = a.container.x + ux * a.radius;
+    const iy = a.container.y + uy * a.radius;
+    crash(scene, locals[0], a, rel, ix, iy);
+    crash(scene, locals[1], b, rel, ix, iy);
+  }
+}
+
+function clampToWorld(scene, local, player) {
   const min = WORLD.wall + 14;
   const maxX = WORLD.width - WORLD.wall - 14;
   const maxY = WORLD.height - WORLD.wall - 14;
@@ -378,7 +515,7 @@ function clampToWorld(scene, player, state) {
     if (player.vy > 0) player.vy = 0;
   }
 
-  if (impact > 120) crash(scene, state, player, impact, player.container.x, player.container.y);
+  if (impact > 120) crash(scene, local, player, impact, player.container.x, player.container.y);
 }
 
 // ---------------------------------------------------------------- AI traffic
@@ -412,7 +549,7 @@ function wrapAngle(a) {
   return a;
 }
 
-function updateTraffic(scene, traffic, player, dt) {
+function updateTraffic(scene, traffic, locals, dt) {
   for (let i = 0; i < traffic.length; i++) {
     const ai = traffic[i];
     const wp = AI_WAYPOINTS[ai.wpIndex];
@@ -440,7 +577,10 @@ function updateTraffic(scene, traffic, player, dt) {
       slow = Math.min(slow, 0.45 + dist / 120);
     };
 
-    check(player.container.x, player.container.y);
+    // AI yields to every local seat's car, not just one
+    for (const local of locals) {
+      check(local.player.container.x, local.player.container.y);
+    }
     for (let j = 0; j < traffic.length; j++) {
       if (j !== i) check(traffic[j].container.x, traffic[j].container.y);
     }
@@ -482,15 +622,21 @@ function updateTraffic(scene, traffic, player, dt) {
           if (scene.crashBurst) {
             scene.crashBurst.emitParticleAt(cx, cy, 10);
           }
-          if (window.DustAudio && scene.player) {
-            const dx = cx - scene.player.container.x;
-            const dy = cy - scene.player.container.y;
-            const dist = Math.hypot(dx, dy);
-            if (dist < 700) {
+          // the crash is audible to whichever local seat is nearest
+          if (window.DustAudio && locals.length) {
+            let nearest = null;
+            let nd = Infinity;
+            for (const local of locals) {
+              const dd = Math.hypot(cx - local.player.container.x, cy - local.player.container.y);
+              if (dd < nd) { nd = dd; nearest = local; }
+            }
+            if (nearest && nd < 700) {
+              const px = cx - nearest.player.container.x;
+              const py = cy - nearest.player.container.y;
               DustAudio.crash(rel, {
                 carKey: a.key,
-                volume: Math.max(0.08, Math.pow(1 - dist / 700, 1.5)),
-                pan: Phaser.Math.Clamp(dx / 380, -1, 1),
+                volume: Math.max(0.08, Math.pow(1 - nd / 700, 1.5)),
+                pan: Phaser.Math.Clamp(px / 380, -1, 1),
               });
             }
           }

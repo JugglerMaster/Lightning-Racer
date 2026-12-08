@@ -21,6 +21,129 @@ function buildWorld(scene) {
       .setOrigin(0, 0).setDepth(-29).setTilePosition(band.x, band.y);
   }
 
+  // whitish guide lines along the sides of the roads, with rounded loop
+  // corners: the outer line curves inside the dirt rim, the inner line
+  // follows the dirt rim with filleted corners, and the rim breaks at the
+  // driveway mouths so nothing crosses a driveway. Dirt spandrels fill the
+  // inner fillets and sand patches cut back the outer corners so the lines
+  // always sit on the dirt/sand boundary.
+  const eg = scene.add.graphics().setDepth(-28.9);
+  const ix0 = ROAD.left.x + ROAD.left.w;   // inner rim left   (400)
+  const iy0 = ROAD.top.y + ROAD.top.h;     // inner rim top    (450)
+  const ix1 = ROAD.right.x;                // inner rim right  (2900)
+  const iy1 = ROAD.bottom.y;               // inner rim bottom (1750)
+  const FIL = 50;                          // corner fillet radius
+  const HALF = Math.PI / 2;
+
+  // Dirt spandrels at the four inner corners: fill between the sharp hole
+  // corner and the guide-line arc (same arc call as the line below) so the
+  // line sits exactly on the dirt/sand boundary and no dirt bulges into it.
+  const spandrels = [
+    // corner, tangent point, fillet centre, arc angles
+    [ix0, iy0, ix0, iy0 + FIL, ix0 + FIL, iy0 + FIL, Math.PI, Math.PI * 1.5],
+    [ix1, iy0, ix1 - FIL, iy0, ix1 - FIL, iy0 + FIL, -Math.PI / 2, 0],
+    [ix1, iy1, ix1, iy1 - FIL, ix1 - FIL, iy1 - FIL, 0, HALF],
+    [ix0, iy1, ix0 + FIL, iy1, ix0 + FIL, iy1 - FIL, HALF, Math.PI],
+  ];
+  for (const [cx, cy, ax, ay, fx, fy, a0, a1] of spandrels) {
+    eg.fillStyle(0xa07850, 1);
+    eg.beginPath();
+    eg.moveTo(cx, cy);
+    eg.lineTo(ax, ay);
+    eg.arc(fx, fy, FIL, a0, a1, false);
+    eg.closePath();
+    eg.fillPath();
+    // speckles to blend with the road tile
+    eg.fillStyle(0x8e6c45, 1);
+    const sx = Math.sign(fx - cx), sy = Math.sign(fy - cy);
+    for (let i = 0; i < 10; i++) {
+      const px = cx + sx * FIL * (((i * 37) % 17) / 17);
+      const py = cy + sy * FIL * (((i * 53) % 13) / 13);
+      const dx = px - fx, dy = py - fy;
+      if (dx * dx + dy * dy >= (FIL + 2) * (FIL + 2)) {
+        eg.fillRect(px - 1, py - 1, 2, 2);
+      }
+    }
+  }
+
+  // Outer corners: the dirt bands make a sharp 90° corner that pokes out
+  // past the rounded guide line — cut it back with sand so the road surface
+  // follows the curve (arc = line path radius 90 + half line width 1.5).
+  const R = 91.5;
+  const cuts = [
+    // corner, lineTo offset, centre offset, arc angles, anticlockwise
+    [ROAD.top.x, ROAD.top.y, R, 0, R, R, Math.PI * 1.5, Math.PI, true],
+    [ROAD.top.x + ROAD.top.w, ROAD.top.y, -R, 0, -R, R, -Math.PI / 2, 0, false],
+    [ROAD.top.x + ROAD.top.w, ROAD.bottom.y + ROAD.bottom.h, 0, -R, -R, -R, 0, HALF, false],
+    [ROAD.left.x, ROAD.bottom.y + ROAD.bottom.h, R, 0, R, -R, HALF, Math.PI, false],
+  ];
+  const sandSpeck = [0xc99a5e, 0xe0bd86, 0xc98f58, 0xb88a4a];
+  for (const [cx, cy, dx, dy, ox, oy, a0, a1, ccw] of cuts) {
+    eg.fillStyle(0xd4a56a, 1);
+    eg.beginPath();
+    eg.moveTo(cx, cy);
+    eg.lineTo(cx + dx, cy + dy);
+    eg.arc(cx + ox, cy + oy, R, a0, a1, ccw);
+    eg.closePath();
+    eg.fillPath();
+    // sand speckles (only where the patch reaches, i.e. outside the arc)
+    const sx = Math.sign(ox), sy = Math.sign(oy);
+    for (let i = 0; i < 16; i++) {
+      const u = ((i * 41) % 17) / 17, v = ((i * 67) % 13) / 13;
+      const px = cx + sx * R * u, py = cy + sy * R * v;
+      const ex = px - (cx + ox), ey = py - (cy + oy);
+      if (ex * ex + ey * ey >= R * R) {
+        eg.fillStyle(sandSpeck[i % 4], 1);
+        eg.fillRect(px - 1, py - 1, 2, 2);
+      }
+    }
+  }
+
+  eg.lineStyle(3, 0xe6dab8, 1);
+  // outer edge: rounded rectangle just inside the dirt rim
+  eg.strokeRoundedRect(ROAD.top.x + 1.5, ROAD.top.y + 1.5, ROAD.top.w - 3,
+    ROAD.bottom.y + ROAD.bottom.h - ROAD.top.y - 3, 90);
+  // inner edge: rim of the loop hole, corners filleted. The rim is broken
+  // where the driveways open onto the road, so no line crosses a driveway
+  // mouth (path ends back at its start point, so no closePath is needed).
+  const topDrives = DRIVEWAYS
+    .filter((d) => !d.pad && d.y === iy0)
+    .sort((a, b) => a.x - b.x);
+  const mechDriveway = DRIVEWAYS.find((d) => !d.pad && d.y + d.h > iy1);
+  eg.beginPath();
+  eg.moveTo(ix0 + FIL, iy0);
+  for (const d of topDrives) {
+    eg.lineTo(d.x, iy0);
+    eg.moveTo(d.x + d.w, iy0);
+  }
+  eg.lineTo(ix1 - FIL, iy0);
+  eg.arc(ix1 - FIL, iy0 + FIL, FIL, -Math.PI / 2, 0, false);
+  eg.lineTo(ix1, iy1 - FIL);
+  eg.arc(ix1 - FIL, iy1 - FIL, FIL, 0, HALF, false);
+  eg.lineTo(mechDriveway.x + mechDriveway.w, iy1);
+  eg.moveTo(mechDriveway.x, iy1);
+  eg.lineTo(ix0 + FIL, iy1);
+  eg.arc(ix0 + FIL, iy1 - FIL, FIL, HALF, Math.PI, false);
+  eg.lineTo(ix0, iy0 + FIL);
+  eg.arc(ix0 + FIL, iy0 + FIL, FIL, Math.PI, Math.PI * 1.5, false);
+  eg.strokePath();
+  // driveway sides (the pump apron pad gets none). Ends are clamped to the
+  // road rim and to any pad the drive runs into, so lines never overshoot.
+  for (const d of DRIVEWAYS) {
+    if (d.pad) continue;
+    let y0 = d.y, y1 = d.y + d.h;
+    if (d.y < iy0 && d.y + d.h > iy0) y0 = iy0;
+    if (d.y < iy1 && d.y + d.h > iy1) y1 = iy1;
+    for (const p of DRIVEWAYS) {
+      if (p.pad && p.x < d.x + d.w && p.x + p.w > d.x &&
+          p.y < y1 && p.y + p.h > d.y) {
+        y1 = Math.min(y1, p.y);
+      }
+    }
+    eg.lineBetween(d.x + 1.5, y0, d.x + 1.5, y1);
+    eg.lineBetween(d.x + d.w - 1.5, y0, d.x + d.w - 1.5, y1);
+  }
+
   // canyon walls
   const W = WORLD.wall;
   scene.add.tileSprite(0, 0, WORLD.width, W, 'wall').setOrigin(0, 0).setDepth(-28);
@@ -61,47 +184,78 @@ function buildWorld(scene) {
   scene.add.image(INTERACT.gas.x, INTERACT.gas.y, 'pump').setDepth(3);
 }
 
-function handleInteractions(scene, dt) {
-  const state = scene.state;
-  const player = scene.player;
-  const keys = scene.keys;
-  const car = state.roster[state.current];
+function handleInteractions(scene, local, dt) {
+  const player = local.player;
+  const inp = local.input;
+  const car = local.roster[local.current];
+  const hud = scene.huds[local.seat];
   const px = player.container.x;
   const py = player.container.y;
   const speed = player.speed || 0;
-  const interact = keys.E.isDown || (keys.NUMPAD_ZERO && keys.NUMPAD_ZERO.isDown);
+  const interact = inp.down('interact') || inp.down('interactAlt')
+    || !!(local.aiCmd && local.aiCmd.interact); // AI driver holds it at service stops
 
   const dGas = Math.hypot(px - INTERACT.gas.x, py - INTERACT.gas.y);
   const dMech = Math.hypot(px - INTERACT.mechanic.x, py - INTERACT.mechanic.y);
+  const dBurger = Math.hypot(px - INTERACT.burger.x, py - INTERACT.burger.y);
   const nearGas = dGas < INTERACT.gas.r;
   const nearMech = dMech < INTERACT.mechanic.r;
+  const nearBurger = dBurger < INTERACT.burger.r;
 
-  scene.hud.prompt = '';
+  const binds = DustKeys.bindsFor(local.seat);
+  const interactName = prettyKeyName(binds.interact.code);
+  const boostName = prettyKeyName(binds.boost.code);
 
-  const numberKeys = ['ONE', 'TWO', 'THREE', 'FOUR'];
+  hud.prompt = '';
+
+  const carKeys = ['car1', 'car2', 'car3', 'car4'];
   const canSwitch = nearMech && speed <= 45;
   if (!canSwitch) {
-    // discard stale presses so arriving at the shop never auto-switches a car
-    for (const name of numberKeys) Phaser.Input.Keyboard.JustDown(keys[name]);
+    // drain presses so arriving at the shop never auto-switches a car
+    for (const name of carKeys) inp.pressed(name);
   }
 
   if (nearGas) {
     if (speed > 45) {
-      scene.hud.prompt = 'STOP AT THE PUMP';
+      hud.prompt = 'STOP AT THE PUMP';
     } else if (car.fuel >= 0.999) {
-      scene.hud.prompt = 'TANK IS FULL';
+      hud.prompt = 'TANK IS FULL';
     } else if (interact) {
       car.fuel = Math.min(1, car.fuel + 0.55 * dt);
-      scene.hud.prompt = 'REFUELING...';
+      hud.prompt = 'REFUELING...';
     } else {
-      scene.hud.prompt = 'HOLD E / NUM 0 — REFUEL (free)';
+      hud.prompt = 'HOLD ' + interactName + ' — REFUEL (free)';
     }
     return;
   }
 
+  // empty tank away from the pump: free tow back to the gas station
+  // (soft-fail recovery). Checked before the shop/burger branches so a car
+  // that ran dry while parked at a building can still call the tow.
+  if (car.fuel <= 0 && speed < 10) {
+    if (interact) {
+      player.towTimer += dt;
+      const pct = Math.min(100, Math.round((player.towTimer / 2) * 100));
+      hud.prompt = 'CALLING TOW... ' + pct + '%';
+      if (player.towTimer >= 2) {
+        player.towTimer = 0;
+        player.container.x = INTERACT.gas.x;
+        player.container.y = INTERACT.gas.y - 34;
+        player.vx = 0;
+        player.vy = 0;
+        player.heading = Math.PI;
+        player.crashCooldown = 0.5;
+        if (scene.showPopup) scene.showPopup('TOWED TO THE GAS STATION', local.seat);
+      }
+    } else {
+      player.towTimer = 0;
+      hud.prompt = 'OUT OF FUEL — HOLD ' + interactName + ' FOR A FREE TOW';
+    }
+  }
+
   if (nearMech) {
     if (speed > 45) {
-      scene.hud.prompt = 'STOP AT THE SHOP';
+      hud.prompt = 'STOP AT THE SHOP';
       return;
     }
 
@@ -111,57 +265,60 @@ function handleInteractions(scene, dt) {
       car.damage = Math.max(0, car.damage - 0.55 * dt);
       drawScratches(player, car.damage);
       repairing = true;
-      scene.hud.prompt = 'REPAIRING...';
+      hud.prompt = 'REPAIRING...';
     }
 
-    // free car switch: 1-4
-    for (let i = 0; i < numberKeys.length; i++) {
-      if (Phaser.Input.Keyboard.JustDown(keys[numberKeys[i]])) {
-        if (switchCar(scene, player, state, i)) {
-          DustNet.setCar(state.roster[i].key);
+    // free car switch: 1-4 (or whatever they're rebound to)
+    for (let i = 0; i < carKeys.length; i++) {
+      if (inp.pressed(carKeys[i])) {
+        if (switchCar(scene, local, i)) {
+          if (local.net) local.net.setCar(local.roster[i].key);
           if (scene.showPopup) {
-            scene.showPopup('NOW DRIVING ' + state.roster[i].name.toUpperCase());
+            scene.showPopup('NOW DRIVING ' + local.roster[i].name.toUpperCase(), local.seat);
           }
         }
       }
     }
 
     if (!repairing) {
-      const roster = state.roster
-        .map((c, i) => (i === state.current ? '[' + (i + 1) + ' ' + c.name.toUpperCase() + ']' : (i + 1) + ' ' + c.name.toUpperCase()))
+      const roster = local.roster
+        .map((c, i) => (i === local.current ? '[' + (i + 1) + ' ' + c.name.toUpperCase() + ']' : (i + 1) + ' ' + c.name.toUpperCase()))
         .join(' · ');
-      scene.hud.prompt = car.damage > 0.01
-        ? 'HOLD E / NUM 0 — REPAIR\nPRESS 1-4 TO SWAP CARS\n' + roster
-        : 'PRESS 1-4 TO SWAP CARS\n' + roster;
+      const swapKeys = carKeys.map((a) => prettyKeyName(binds[a].code)).join(' / ');
+      hud.prompt = car.damage > 0.01
+        ? 'HOLD ' + interactName + ' — REPAIR\nPRESS ' + swapKeys + ' TO SWAP CARS\n' + roster
+        : 'PRESS ' + swapKeys + ' TO SWAP CARS\n' + roster;
     }
     return;
   }
 
-  // empty tank away from the pump: free tow back to the gas station (soft-fail recovery)
-  if (car.fuel <= 0 && speed < 10) {
-    if (interact) {
-      player.towTimer += dt;
-      const pct = Math.min(100, Math.round((player.towTimer / 2) * 100));
-      scene.hud.prompt = 'CALLING TOW... ' + pct + '%';
-      if (player.towTimer >= 2) {
-        player.towTimer = 0;
-        player.container.x = INTERACT.gas.x;
-        player.container.y = INTERACT.gas.y - 34;
-        player.vx = 0;
-        player.vy = 0;
-        player.heading = Math.PI;
-        player.crashCooldown = 0.5;
-        if (scene.showPopup) scene.showPopup('TOWED TO THE GAS STATION');
+  // Burger Dog: hold E to eat — fills the boost meter and adds a little fuel
+  if (nearBurger) {
+    if (speed > 45) {
+      hud.prompt = 'STOP AT THE COUNTER';
+    } else if (interact) {
+      const wasFull = player.boost >= 1;
+      player.boost = Math.min(1, player.boost + 0.45 * dt);
+      car.fuel = Math.min(1, car.fuel + 0.10 * dt);
+      if (!wasFull && player.boost >= 1 && scene.showPopup) {
+        scene.showPopup('BURGER CONSUMED — HOLD ' + boostName + ' TO BOOST', local.seat);
       }
+      hud.prompt = player.boost >= 1
+        ? 'BOOST READY — HOLD ' + boostName
+        : 'EATING... BOOST ' + Math.round(player.boost * 100) + '%';
+    } else if (player.boost >= 1) {
+      hud.prompt = 'BOOST READY — HOLD ' + boostName;
     } else {
-      player.towTimer = 0;
-      scene.hud.prompt = 'OUT OF FUEL — HOLD E / NUM 0 FOR A FREE TOW';
+      hud.prompt = 'HOLD ' + interactName + ' — EAT (FILLS BOOST)';
     }
+    return;
   }
+
 }
 
-function updateProximity(scene) {
-  const p = scene.player.container;
+function updateProximity(scene, local) {
+  const hud = scene.huds[local.seat];
+  const p = local.player.container;
   let closest = null;
   let best = 240;
   for (const b of BUILDINGS) {
@@ -172,15 +329,15 @@ function updateProximity(scene) {
     }
   }
   const label = closest ? closest.label : null;
-  if (label && scene.state.lastLocation !== label) {
-    scene.state.lastLocation = label;
-    showHudPopup(scene.hud, label);
+  if (label && local.lastLocation !== label) {
+    local.lastLocation = label;
+    showHudPopup(hud, label);
   } else if (!label) {
-    scene.state.lastLocation = null;
+    local.lastLocation = null;
   }
-  if (closest && closest.repair && !scene.state.garageHintShown) {
-    scene.state.garageHintShown = true;
-    showHudPopup(scene.hud, 'GARAGE — STOP, THEN PRESS 1-4 TO SWAP CARS');
+  if (closest && closest.repair && !local.garageHintShown) {
+    local.garageHintShown = true;
+    showHudPopup(hud, 'GARAGE — STOP, THEN PRESS 1-4 TO SWAP CARS');
   }
 }
 
@@ -226,6 +383,19 @@ class DustValleyScene extends Phaser.Scene {
       frequency: -1,
     }).setDepth(9);
 
+    // boost thrusters: orange/red flame burst trailing behind the car
+    this.flames = this.add.particles(0, 0, 'dust', {
+      lifespan: 260,
+      speed: { min: 25, max: 75 },
+      angle: { min: 0, max: 360 },
+      scale: { start: 1.1, end: 0 },
+      alpha: { start: 0.95, end: 0 },
+      tint: [0xffa03a, 0xff6a2a, 0xd43f2f],
+      blendMode: 'ADD',
+      quantity: 1,
+      frequency: -1,
+    }).setDepth(9);
+
     // heavy damage: five times the smoke, blown out in all directions
     this.damageSmoke = this.add.particles(0, 0, 'dust', {
       lifespan: 750,
@@ -252,34 +422,28 @@ class DustValleyScene extends Phaser.Scene {
 
     this.traffic = createTraffic(this);
     this.parked = createParkedCars(this);
-    this.player = createPlayer(this, this.state);
     this.remotes = createRemoteManager(this);
     this.multiplayer = false;
-    this.onlineInfo = null;
-    this.bindNetwork();
+    this.onlineInfo = [null, null]; // per-seat connection info
+    this.locals = [];
+    this.huds = [];
+    this.cam2 = null;
+    this.splitMode = false;
 
-    this.cameras.main.startFollow(this.player.container, true, 0.12, 0.12);
+    // seat 1 always exists; seat 2 is added when the join panel picks 2 players
+    this.enableSeat(0);
+    this.cameras.main.startFollow(this.locals[0].player.container, true, 0.12, 0.12);
 
-    this.hud = createHud(this);
-    setHudVisible(this.hud, false);
-    this.showPopup = (msg) => showHudPopup(this.hud, msg);
-    if (window.DustAudio) DustAudio.setCar(this.state.roster[this.state.current].key);
+    this.showPopup = (msg, seat) => {
+      const hud = this.huds[seat || 0];
+      if (hud) showHudPopup(hud, msg);
+    };
+    this.cameraFor = (seat) => (seat === 1 && this.cam2 ? this.cam2 : this.cameras.main);
 
-    this.keys = this.input.keyboard.addKeys(
-      'UP,DOWN,LEFT,RIGHT,SPACE,E'
-    );
-    // Keep number keys out of the capture list so digits still type in the
-    // name field; they only need polling while driving.
-    Object.assign(this.keys, this.input.keyboard.addKeys('ONE,TWO,THREE,FOUR', false));
-    // Numpad 0 doubles as the E interact button; don't capture it either.
-    this.keys.NUMPAD_ZERO = this.input.keyboard.addKey(96, false, false);
-
-    this.input.keyboard.on('keydown-M', () => {
-      const active = document.activeElement;
-      if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA')) return;
+    DustKeys.onEdge('mute', () => {
       if (!window.DustAudio) return;
       const muted = DustAudio.toggleMute();
-      if (this.showPopup) this.showPopup(muted ? 'SOUND OFF (M)' : 'SOUND ON (M)');
+      this.showPopup(muted ? 'SOUND OFF' : 'SOUND ON', 0);
     });
 
     this.input.keyboard.on('keydown', (event) => {
@@ -295,17 +459,26 @@ class DustValleyScene extends Phaser.Scene {
     });
 
     // ---- title overlay ----
+    // scrollFactor-0 objects render viewport-relative, so in 2P each camera
+    // gets its own scaled copy (A = seat 1, B = seat 2) centered in its
+    // 320-wide viewport; the other camera ignores it. The dim rect spans the
+    // full canvas width, so it covers both viewports as-is.
     this.titleDim = this.add.rectangle(320, 200, GAME_WIDTH, GAME_HEIGHT, 0x0e0b08, 0.35)
       .setScrollFactor(0).setDepth(400);
-    this.titleImg = this.add.image(320, 200, 'title')
+    this.titleImgA = this.add.image(320, 200, 'title')
       .setScrollFactor(0).setDepth(401);
-    this.titleObjects = [this.titleDim, this.titleImg];
+    this.titleImgB = this.add.image(160, 200, 'title')
+      .setScrollFactor(0).setDepth(401).setVisible(false);
+    this.titleObjects = [this.titleDim, this.titleImgA, this.titleImgB];
 
     // ---- pause overlay ----
     this.pauseDim = this.add.rectangle(320, 200, GAME_WIDTH, GAME_HEIGHT, 0x0e0b08, 0.6)
       .setScrollFactor(0).setDepth(410).setVisible(false);
-    this.pauseImg = this.add.image(320, 200, 'pause')
+    this.pauseImgA = this.add.image(320, 200, 'pause')
       .setScrollFactor(0).setDepth(411).setVisible(false);
+    this.pauseImgB = this.add.image(160, 200, 'pause')
+      .setScrollFactor(0).setDepth(411).setVisible(false);
+    this.pauseObjects = [this.pauseDim, this.pauseImgA, this.pauseImgB];
 
     this.input.keyboard.on('keydown-ENTER', () => {
       if (this.state.mode === 'title' && !joinOverlayOpen()) this.startGame();
@@ -316,80 +489,167 @@ class DustValleyScene extends Phaser.Scene {
     this.input.keyboard.on('keydown-ESC', () => this.togglePause());
   }
 
-  bindNetwork() {
-    DustNet.on('welcome', (msg) => this.onNetWelcome(msg));
-    DustNet.on('snapshot', (msg) => this.remotes.applySnapshot(msg));
-    DustNet.on('online', (info) => {
-      this.onlineInfo = info && info.connected
+  bindNetwork(seat) {
+    const net = seat === 0 ? window.DustNet : window.DustNet2;
+    net.on('welcome', (msg) => this.onNetWelcome(seat, msg));
+    // one shared remote manager: only seat 1's connection feeds snapshots,
+    // so the world isn't applied twice in split-screen
+    if (seat === 0) net.on('snapshot', (msg) => this.remotes.applySnapshot(msg));
+    net.on('online', (info) => {
+      this.onlineInfo[seat] = info && info.connected
         ? { online: info.online, max: info.max, connected: true }
-        : (this.multiplayer ? { online: 0, max: info ? info.max : DustNet.max, connected: false } : null);
+        : (this.multiplayer ? { online: 0, max: info ? info.max : 10, connected: false } : null);
     });
-    DustNet.on('bump', (msg) => this.onNetBump(msg));
-    DustNet.on('hit', (msg) => this.onNetHit(msg));
-    DustNet.on('crash', (msg) => this.onNetCrash(msg));
-    DustNet.on('offline', () => this.onNetOffline());
-    DustNet.on('offline-mode', () => this.enterOfflineMode());
+    net.on('bump', (msg) => this.onNetBump(seat, msg));
+    net.on('hit', (msg) => this.onNetHit(seat, msg));
+    net.on('crash', (msg) => this.onNetCrash(seat, msg));
+    net.on('offline', () => this.onNetOffline(seat));
+    if (seat === 0) net.on('offline-mode', () => this.enterOfflineMode());
   }
 
-  applyCarTexture(index) {
-    const car = this.state.roster[index];
-    this.player.sprite.setTexture(car.key);
-    this.player.sprite.clearTint();
-    this.player.scratchLevel = -1;
-    drawScratches(this.player, car.damage);
-    this.player.outOfFuelShown = false;
-    this.player.towTimer = 0;
-    if (window.DustAudio) DustAudio.setCar(car.key);
+  // add local seat 2 (split-screen). Called by the join panel before it
+  // connects; 2 -> 1 needs a page reload, so downgrades are ignored.
+  setLocalPlayers(count) {
+    if (count >= 2) {
+      if (this.locals.length >= 2) return;
+      this.enableSeat(1);
+    } else if (this.locals.length >= 2) {
+      return;
+    }
+    this.layoutSplit();
   }
 
-  onNetWelcome(msg) {
-    const state = this.state;
+  enableSeat(seat) {
+    const local = createLocal(this, seat);
+    local.net = seat === 0 ? window.DustNet : window.DustNet2;
+    this.locals.push(local);
+    createPlayer(this, local);
+    // input goes through the keybind manager: actions are polled every frame
+    // (local.input.down/pressed), so rebinding, split-screen and touch can
+    // all reuse the same call sites
+    local.input = DustKeys.makeInput(seat);
+    const hud = createHud(this, seat, this.locals.length >= 2);
+    this.huds[seat] = hud;
+    setHudVisible(hud, false);
+    this.bindNetwork(seat);
+    return local;
+  }
+
+  // 2P layout: side-by-side 320x400 viewports, compact HUDs, cross-ignored
+  // overlay copies. Runs once, when seat 2 comes online.
+  layoutSplit() {
+    const two = this.locals.length >= 2;
+    const main = this.cameras.main;
+    const half = GAME_WIDTH / 2;
+
+    if (two) {
+      main.setViewport(0, 0, half, GAME_HEIGHT);
+      if (!this.cam2) {
+        this.cam2 = this.cameras.add(half, 0, half, GAME_HEIGHT);
+        this.cam2.name = 'seat-2';
+      } else {
+        this.cam2.setViewport(half, 0, half, GAME_HEIGHT);
+      }
+      this.cam2.setBounds(0, 0, WORLD.width, WORLD.height);
+      this.cam2.setBackgroundColor('#d4a56a');
+      this.cam2.setRoundPixels(true);
+      if (!this._cam2Followed) {
+        this.cam2.startFollow(this.locals[1].player.container, true, 0.12, 0.12);
+        this._cam2Followed = true;
+      }
+    } else {
+      main.setViewport(0, 0, GAME_WIDTH, GAME_HEIGHT);
+    }
+
+    // rebuild the HUDs once the seat count changes (1P HUD has a minimap,
+    // 2P HUDs are compact)
+    if (two !== this.splitMode || !this.huds[0]) {
+      for (const hud of this.huds) {
+        if (!hud) continue;
+        for (const o of hud.objects) o.destroy();
+      }
+      this.huds = [];
+      for (const local of this.locals) {
+        const hud = createHud(this, local.seat, two);
+        this.huds[local.seat] = hud;
+      }
+      this.splitMode = two;
+    }
+
+    if (!two) return;
+
+    // cross-hiding: each camera ignores the other seat's HUD and overlay copy
+    main.ignore(this.huds[1].objects);
+    this.cam2.ignore(this.huds[0].objects);
+
+    const overlayScale = half / 480;
+    for (const img of [this.titleImgA, this.titleImgB, this.pauseImgA, this.pauseImgB]) {
+      img.setPosition(half / 2, 200).setScale(overlayScale);
+    }
+    this.titleImgB.setVisible(true);
+    main.ignore([this.titleImgB, this.pauseImgB]);
+    this.cam2.ignore([this.titleImgA, this.pauseImgA]);
+  }
+
+  onNetWelcome(seat, msg) {
+    const local = this.locals[seat];
+    if (!local) return;
     const wasMultiplayer = this.multiplayer;
     this.multiplayer = true;
-    state.multiplayer = true;
+    this.state.multiplayer = true;
 
-    const firstJoin = !state.netJoinedOnce;
-    state.netJoinedOnce = true;
+    const firstJoin = !local.netJoinedOnce;
+    local.netJoinedOnce = true;
 
-    let index = state.roster.findIndex((car) => car.key === msg.car);
+    let index = local.roster.findIndex((car) => car.key === msg.car);
     if (index < 0) index = 0;
-    state.current = index;
 
     // fresh tanks and straight panels on the first join of this page load
     if (firstJoin) {
-      for (const car of state.roster) {
+      for (const car of local.roster) {
         car.fuel = 1;
         car.damage = 0;
       }
     }
-    this.applyCarTexture(index);
-    if (firstJoin) DustNet.setCar(state.roster[index].key);
+    switchCar(this, local, index);
+    if (firstJoin && local.net) local.net.setCar(local.roster[index].key);
 
-    const spawn = msg.spawn || { x: 500, y: 400, heading: Math.PI / 2 };
-    this.player.container.x = spawn.x;
-    this.player.container.y = spawn.y;
-    this.player.heading = spawn.heading;
-    this.player.container.rotation = spawn.heading;
-    this.player.vx = 0;
-    this.player.vy = 0;
-    this.player.speed = 0;
-    this.player.crashCooldown = 0.6;
-    this.player.towTimer = 0;
+    const spawn = msg.spawn || { x: seat === 0 ? 500 : 560, y: 400, heading: Math.PI / 2 };
+    const player = local.player;
+    player.container.x = spawn.x;
+    player.container.y = spawn.y;
+    player.heading = spawn.heading;
+    player.container.rotation = spawn.heading;
+    player.vx = 0;
+    player.vy = 0;
+    player.speed = 0;
+    player.crashCooldown = 0.6;
+    player.towTimer = 0;
 
     // the server drives AI in multiplayer; hide the local set
     for (const ai of this.traffic) ai.container.setVisible(false);
 
+    // both local seats are real players now: their ids never render as proxies
+    this.refreshSelfIds();
     this.remotes.applyWelcome(msg);
-    this.onlineInfo = { online: msg.online || 1, max: msg.max || 10, connected: true };
+    this.onlineInfo[seat] = { online: msg.online || 1, max: msg.max || 10, connected: true };
 
-    if (this.showPopup) {
-      this.showPopup((wasMultiplayer ? 'BACK ONLINE — ' : 'ONLINE — ') + String(msg.name || '').toUpperCase());
-    }
+    this.showPopup((wasMultiplayer ? 'BACK ONLINE — ' : 'ONLINE — ') + String(msg.name || '').toUpperCase(), seat);
   }
 
-  onNetBump(msg) {
+  refreshSelfIds() {
+    const ids = [];
+    for (const local of this.locals) {
+      if (local.net && local.net.playerId) ids.push(local.net.playerId);
+    }
+    this.remotes.setSelfIds(ids);
+  }
+
+  onNetBump(seat, msg) {
     if (!this.multiplayer || !msg || typeof msg.x !== 'number') return;
-    const player = this.player;
+    const local = this.locals[seat];
+    if (!local) return;
+    const player = local.player;
     const dx = msg.x - player.container.x;
     const dy = msg.y - player.container.y;
     // ignore stale corrections that would teleport the car
@@ -401,16 +661,20 @@ class DustValleyScene extends Phaser.Scene {
     if (typeof msg.vy === 'number') player.vy = msg.vy;
   }
 
-  onNetHit(msg) {
+  onNetHit(seat, msg) {
     if (!this.multiplayer || !msg) return;
-    crash(this, this.state, this.player, msg.impact || 120, msg.x, msg.y);
+    const local = this.locals[seat];
+    if (!local) return;
+    crash(this, local, local.player, msg.impact || 120, msg.x, msg.y);
   }
 
-  onNetCrash(msg) {
+  onNetCrash(seat, msg) {
     if (!msg || typeof msg.x !== 'number' || typeof msg.y !== 'number') return;
     if (!window.DustAudio) return;
-    const dx = msg.x - this.player.container.x;
-    const dy = msg.y - this.player.container.y;
+    const local = this.locals[seat];
+    if (!local) return;
+    const dx = msg.x - local.player.container.x;
+    const dy = msg.y - local.player.container.y;
     const radius = 700;
     const distance = Math.hypot(dx, dy);
     if (distance > radius) return;
@@ -419,10 +683,11 @@ class DustValleyScene extends Phaser.Scene {
     DustAudio.crash(msg.impact || 120, { carKey: msg.car, volume, pan });
   }
 
-  onNetOffline() {
+  onNetOffline(seat) {
     if (this.multiplayer) {
-      this.onlineInfo = { online: 0, max: DustNet.max || 10, connected: false };
-      if (this.showPopup) this.showPopup('CONNECTION LOST — RECONNECTING...');
+      const net = seat === 0 ? window.DustNet : window.DustNet2;
+      this.onlineInfo[seat] = { online: 0, max: net.max || 10, connected: false };
+      this.showPopup('CONNECTION LOST — RECONNECTING...', seat);
     }
   }
 
@@ -430,70 +695,110 @@ class DustValleyScene extends Phaser.Scene {
     this.multiplayer = false;
     this.state.multiplayer = false;
     this.remotes.clear();
+    this.remotes.setSelfIds([]);
     for (const ai of this.traffic) ai.container.setVisible(true);
-    this.onlineInfo = null;
-    if (this.state.mode === 'playing' && this.showPopup) this.showPopup('OFFLINE MODE');
+    this.onlineInfo = [null, null];
+    if (this.state.mode === 'playing' && this.showPopup) this.showPopup('OFFLINE MODE', 0);
   }
 
   startGame() {
     this.state.mode = 'playing';
     for (const o of this.titleObjects) o.setVisible(false);
-    setHudVisible(this.hud, true);
-    showHudPopup(this.hud, 'DUST VALLEY — FREE ROAM');
+    for (const hud of this.huds) setHudVisible(hud, true);
+    showHudPopup(this.huds[0], 'DUST VALLEY — FREE ROAM');
     if (window.DustAudio) {
       DustAudio.unlock();
-      DustAudio.setCar(this.state.roster[this.state.current].key);
-      DustAudio.startEngine();
+      for (const local of this.locals) {
+        DustAudio.setCar(local.roster[local.current].key, local.seat);
+        DustAudio.startEngine(local.seat);
+      }
+      // duck each voice once both exist (2P) so the pair doesn't clip
+      DustAudio.configure(this.locals.length);
     }
   }
 
   togglePause() {
+    const pauseBtns = document.getElementById('pauseButtons');
     if (this.state.mode === 'playing') {
       this.state.mode = 'paused';
       this.pauseDim.setVisible(true);
-      this.pauseImg.setVisible(true);
+      this.pauseImgA.setVisible(true);
+      if (this.cam2) this.pauseImgB.setVisible(true);
+      if (pauseBtns) pauseBtns.classList.remove('hidden');
       if (window.DustAudio) DustAudio.stopEngine();
     } else if (this.state.mode === 'paused') {
       this.state.mode = 'playing';
       this.pauseDim.setVisible(false);
-      this.pauseImg.setVisible(false);
-      if (window.DustAudio) DustAudio.startEngine();
+      this.pauseImgA.setVisible(false);
+      if (this.cam2) this.pauseImgB.setVisible(false);
+      if (pauseBtns) pauseBtns.classList.add('hidden');
+      if (window.DustAudio) {
+        for (const local of this.locals) DustAudio.startEngine(local.seat);
+      }
     }
   }
 
   update(time, delta) {
     const dt = Math.min(delta / 1000, 0.05);
 
-    if (this.state.mode === 'paused') return;
+    if (this.state.mode === 'paused') {
+      DustKeys.clearPresses();
+      return;
+    }
 
     if (this.remotes) this.remotes.update(dt);
-    DustNet.sendState(this.player, this.state.roster[this.state.current].key);
+    for (const local of this.locals) {
+      if (local.net) local.net.sendState(local.player, local.roster[local.current].key);
+    }
 
     if (this.state.mode === 'title') {
-      if (!this.multiplayer) updateTraffic(this, this.traffic, this.player, dt);
+      DustKeys.clearPresses();
+      if (!this.multiplayer) updateTraffic(this, this.traffic, this.locals, dt);
       return;
     }
 
     this.state.elapsed += dt;
-    updatePlayer(this, this.player, this.state, dt, this.keys);
-    if (!this.multiplayer) updateTraffic(this, this.traffic, this.player, dt);
-    handleInteractions(this, dt);
-    updateProximity(this);
-
-    if (window.DustAudio) {
-      const car = this.state.roster[this.state.current];
-      DustAudio.updateEngine({
-        carKey: car.key,
-        speed: this.player.speed,
-        maxSpeed: this.player.effectiveMaxSpeed || car.maxSpeed,
-        throttle: (this.keys.UP.isDown ? 1 : 0) - (this.keys.DOWN.isDown ? 1 : 0),
-        damage: car.damage,
-        fuel: car.fuel,
-        terrain: this.player.terrain,
-      });
+    for (const local of this.locals) {
+      // AI driver (kid / assist mode): the autopilot writes local.aiCmd,
+      // which updatePlayer reads — fully in kid mode, steering-only in
+      // assistant driver mode
+      if (window.DustAutopilot && DustAutopilot.enabled(local.seat)) {
+        DustAutopilot.update(this, local, dt);
+      } else if (local.aiCmd) {
+        local.aiCmd = null;
+        local.ai = null;
+        local.aiFull = false;
+      }
+      updatePlayer(this, local, dt);
     }
+    collideLocals(this, this.locals);
+    if (!this.multiplayer) updateTraffic(this, this.traffic, this.locals, dt);
 
-    updateHud(this.hud, this.state, this.player, this.traffic, dt, this.remotes, this.onlineInfo);
+    for (const local of this.locals) {
+      handleInteractions(this, local, dt);
+      updateProximity(this, local);
+
+      if (window.DustAudio) {
+        const car = local.roster[local.current];
+        DustAudio.updateEngine(local.seat, {
+          carKey: car.key,
+          speed: local.player.speed,
+          maxSpeed: local.player.effectiveMaxSpeed || car.maxSpeed,
+          // engine load follows the AI's commands whenever it has the pedals
+          // (kid mode, or an assistant-driver service errand); otherwise the
+          // player's own gas/brake pedals drive the tone
+          throttle: (local.aiCmd && local.aiFull)
+            ? local.aiCmd.throttle
+            : (local.input.down('up') ? 1 : 0) - (local.input.down('down') ? 1 : 0),
+          damage: car.damage,
+          fuel: car.fuel,
+          terrain: local.player.terrain,
+          boost: local.player.boostActive,
+        });
+      }
+
+      updateHud(this.huds[local.seat], local, this.traffic, dt, this.remotes, this.onlineInfo[local.seat]);
+    }
   }
 }
 

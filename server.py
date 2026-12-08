@@ -483,6 +483,16 @@ class Game:
 
 # ---------------------------------------------------------------- web handlers
 
+@web.middleware
+async def no_cache_js(request, handler):
+    """Always revalidate JS and the page shell so dev changes land on the
+    next page load on every client (phones included)."""
+    response = await handler(request)
+    if request.path.startswith("/js/") or request.path in ("/", "/index.html"):
+        response.headers["Cache-Control"] = "no-cache"
+    return response
+
+
 async def index(request):
     return web.FileResponse(BASE / "index.html")
 
@@ -564,7 +574,7 @@ async def stop_background(app):
 
 
 def create_app():
-    app = web.Application()
+    app = web.Application(middlewares=[no_cache_js])
     app.router.add_get("/", index)
     app.router.add_get("/ws", websocket_handler)
     app.router.add_static("/js/", BASE / "js")

@@ -68,9 +68,9 @@ const DustAudio = (() => {
   let master = null;
   let sfxBus = null;
   let engineBus = null;
-  let engine = null;
+  const voices = []; // one engine voice per local seat; seat 2 built on demand
+  const carKeys = ['car_comet'];
   let noiseBuffer = null;
-  let currentCar = 'car_comet';
   let muted = false;
   let volumeLevel = 1;
   let engineWanted = false;
@@ -174,23 +174,23 @@ const DustAudio = (() => {
     param.setTargetAtTime(value, ctx.currentTime, timeConstant || 0.07);
   }
 
-  function applyProfile(key) {
-    if (!engine) return;
+  function applyProfile(voice, key) {
+    if (!voice) return;
     const profile = PROFILES[key] || PROFILES.car_comet;
-    if (engine.profileKey === key) return;
-    engine.profileKey = key;
-    engine.profile = profile;
-    engine.oscA.type = profile.waveA;
-    engine.oscB.type = profile.waveB;
-    engine.oscB.detune.value = profile.detune;
-    engine.gainB.gain.value = profile.mixB;
-    engine.gainSub.gain.value = profile.mixSub;
-    engine.filter.Q.value = profile.filterQ;
-    engine.lfo.frequency.value = profile.lfoRate || 0.01;
-    engine.lfoDepth.gain.value = profile.lfoDepth;
+    if (voice.profileKey === key) return;
+    voice.profileKey = key;
+    voice.profile = profile;
+    voice.oscA.type = profile.waveA;
+    voice.oscB.type = profile.waveB;
+    voice.oscB.detune.value = profile.detune;
+    voice.gainB.gain.value = profile.mixB;
+    voice.gainSub.gain.value = profile.mixSub;
+    voice.filter.Q.value = profile.filterQ;
+    voice.lfo.frequency.value = profile.lfoRate || 0.01;
+    voice.lfoDepth.gain.value = profile.lfoDepth;
   }
 
-  function buildEngine(audio) {
+  function buildVoice(audio) {
     const oscA = audio.createOscillator();
     const oscB = audio.createOscillator();
     const oscSub = audio.createOscillator();
@@ -228,6 +228,13 @@ const DustAudio = (() => {
     const lfoDepth = audio.createGain();
     lfoDepth.gain.value = 0;
 
+    // per-seat output stage: everything this voice makes (engine, after-
+    // burner noise, whine) flows through here before hitting the shared bus,
+    // so 2P mode can duck each seat without touching the mix elsewhere
+    const out = audio.createGain();
+    out.gain.value = 1;
+    out.connect(engineBus);
+
     oscA.connect(gainA);
     gainA.connect(mix);
     oscB.connect(gainB);
@@ -236,7 +243,7 @@ const DustAudio = (() => {
     gainSub.connect(mix);
     mix.connect(filter);
     filter.connect(engineGain);
-    engineGain.connect(engineBus);
+    engineGain.connect(out);
 
     noiseSrc.connect(noiseFilter);
     noiseFilter.connect(noiseGain);
@@ -245,21 +252,66 @@ const DustAudio = (() => {
     lfo.connect(lfoDepth);
     lfoDepth.connect(engineGain.gain);
 
+    // afterburner: roaring noise layer for the boost, gated on its own gain
+    const abSrc = audio.createBufferSource();
+    abSrc.buffer = noiseBuffer || makeNoiseBuffer(audio, 1);
+    abSrc.loop = true;
+    const abFilter = audio.createBiquadFilter();
+    abFilter.type = 'bandpass';
+    abFilter.frequency.value = 2000;
+    abFilter.Q.value = 0.6;
+    const abGain = audio.createGain();
+    abGain.gain.value = 0;
+
+    abSrc.connect(abFilter);
+    abFilter.connect(abGain);
+    abGain.connect(out);
+
+    // rocket whine: a detuned sawtooth under the boost noise
+    const whineOsc = audio.createOscillator();
+    whineOsc.type = 'sawtooth';
+    whineOsc.frequency.value = 200;
+    const whineFilter = audio.createBiquadFilter();
+    whineFilter.type = 'bandpass';
+    whineFilter.frequency.value = 900;
+    whineFilter.Q.value = 1.2;
+    const whineGain = audio.createGain();
+    whineGain.gain.value = 0;
+
+    whineOsc.connect(whineFilter);
+    whineFilter.connect(whineGain);
+    whineGain.connect(out);
+
     oscA.start();
     oscB.start();
     oscSub.start();
     noiseSrc.start();
     lfo.start();
+    abSrc.start();
+    whineOsc.start();
 
-    engine = {
+    return {
       oscA, oscB, oscSub,
       gainA, gainB, gainSub,
       mix, filter, engineGain,
       noiseSrc, noiseFilter, noiseGain,
       lfo, lfoDepth,
+      abSrc, abFilter, abGain,
+      whineOsc, whineFilter, whineGain,
+      out,
+      abWhooshUntil: 0,
+      wasBoosting: false,
       profileKey: null,
       profile: null,
     };
+  }
+
+  function getVoice(seat) {
+    const audio = ensureContext();
+    if (!audio) return null;
+    const s = seat || 0;
+    while (voices.length <= s) voices.push(buildVoice(audio));
+    return voices[s];
   }
 
   function unlock() {
@@ -268,26 +320,38 @@ const DustAudio = (() => {
     if (audio.state === 'suspended') audio.resume().catch(() => {});
   }
 
-  function startEngine() {
-    const audio = ensureContext();
-    if (!audio) return;
+  function startEngine(seat) {
+    const voice = getVoice(seat);
+    if (!voice) return;
+    const audio = ctx;
     if (audio.state === 'suspended') audio.resume().catch(() => {});
-    if (!engine) buildEngine(audio);
     engineWanted = true;
-    applyProfile(currentCar);
+    applyProfile(voice, carKeys[seat || 0] || 'car_comet');
     glide(engineBus.gain, document.hidden ? 0 : 1, 0.14);
   }
 
   function stopEngine() {
     engineWanted = false;
-    if (engine) glide(engineBus.gain, 0, 0.11);
+    if (engineBus) glide(engineBus.gain, 0, 0.11);
   }
 
-  function setCar(key) {
+  // how many seats share the engine mix; 2P ducks each voice so the pair
+  // doesn't stack into clipping
+  function configure(seats) {
+    const n = seats === 2 ? 2 : 1;
+    const level = n === 2 ? 0.6 : 1;
+    for (const voice of voices) {
+      if (voice && voice.out) glide(voice.out.gain, level, 0.08);
+    }
+  }
+
+  function setCar(key, seat) {
     if (!key) return;
+    const s = seat || 0;
+    while (carKeys.length <= s) carKeys.push('car_comet');
     const normalized = normalizeKey(key);
-    currentCar = PROFILES[normalized] ? normalized : 'car_comet';
-    if (engine) applyProfile(currentCar);
+    carKeys[s] = PROFILES[normalized] ? normalized : 'car_comet';
+    if (voices[s]) applyProfile(voices[s], carKeys[s]);
   }
 
   function setMuted(value) {
@@ -312,16 +376,18 @@ const DustAudio = (() => {
     return setVolume(volumeLevel + (Number(delta) || 0));
   }
 
-  function updateEngine(opts) {
-    if (!engine || !ctx) {
-      if (opts && opts.active) startEngine();
+  function updateEngine(seat, opts) {
+    if (!ctx || !voices[seat || 0]) {
+      if (opts && opts.active) startEngine(seat);
       return;
     }
+    const voice = voices[seat || 0];
     const options = opts || {};
     const requested = normalizeKey(options.carKey);
-    const key = requested && PROFILES[requested] ? requested : currentCar;
-    if (key !== currentCar) currentCar = key;
-    applyProfile(key);
+    const fallback = carKeys[seat || 0] || 'car_comet';
+    const key = requested && PROFILES[requested] ? requested : fallback;
+    if (key !== carKeys[seat || 0]) carKeys[seat || 0] = key;
+    applyProfile(voice, key);
 
     const profile = PROFILES[key] || PROFILES.car_comet;
     const maxSpeed = Math.max(60, Number(options.maxSpeed) || 300);
@@ -330,10 +396,13 @@ const DustAudio = (() => {
     const throttle = Number(options.throttle) || 0;
     const forward = throttle > 0;
     const load = forward ? 1 : 0;
-    const rev = clamp(Math.pow(ratio, 0.72) * 0.9 + load * 0.1, 0, 1);
+    // revs are speed-dominated: the throttle barely moves the needle, so the
+    // engine note stays consistent when you ease off the gas
+    const rev = clamp(Math.pow(ratio, 0.72) * 0.96 + load * 0.04, 0, 1);
     const fuel = Number.isFinite(options.fuel) ? options.fuel : 1;
     const damage = clamp(Number(options.damage) || 0, 0, 1);
     const sand = options.terrain === 'sand';
+    const boost = !!options.boost;
 
     // Coasting (no forward input) keeps a quieter voice, fading out by ~10 MPH.
     // Game speed units map to MPH at 0.35, so 29 units is roughly 10 MPH.
@@ -341,37 +410,63 @@ const DustAudio = (() => {
     const COAST_FADE = 26;
     const coast = forward ? 0 : clamp((speed - COAST_FLOOR) / COAST_FADE, 0, 1);
 
-    const pitch = profile.idle + (profile.redline - profile.idle) * Math.pow(rev, 0.82);
     const now = ctx.currentTime;
+    // slow pitch wander so the engine doesn't sound like a pure tone
+    const wander = 1 + Math.sin(now * 0.9) * 0.011 + Math.sin(now * 2.3 + 1.7) * 0.006;
+    const pitch = (profile.idle + (profile.redline - profile.idle) * Math.pow(rev, 0.82))
+      * wander * (boost ? 1.15 : 1);
 
-    engine.oscA.frequency.setTargetAtTime(pitch, now, 0.055);
-    engine.oscB.frequency.setTargetAtTime(pitch * profile.ratioB, now, 0.055);
-    engine.oscSub.frequency.setTargetAtTime(pitch * profile.ratioSub, now, 0.06);
+    voice.oscA.frequency.setTargetAtTime(pitch, now, 0.055);
+    voice.oscB.frequency.setTargetAtTime(pitch * profile.ratioB, now, 0.055);
+    voice.oscSub.frequency.setTargetAtTime(pitch * profile.ratioSub, now, 0.06);
 
-    const driveLevel = profile.gainIdle + profile.gainRev * rev + profile.gainThrottle * load;
+    // throttle adds only a little volume — cruising should sound much the
+    // same whether the pedal is mashed or feathered
+    const driveLevel = profile.gainIdle + profile.gainRev * rev +
+      profile.gainThrottle * load * 0.45;
     const coastLevel = (profile.gainIdle * 0.5 + profile.gainRev * rev * 0.42) * coast;
     let level = forward ? driveLevel : coastLevel;
     if (fuel <= 0) level *= 0.35;
     if (sand) level *= 1.08;
-    engine.engineGain.gain.setTargetAtTime(level, now, forward ? 0.07 : 0.045);
+    if (boost) level *= 1.15;
+    voice.engineGain.gain.setTargetAtTime(level, now, forward ? 0.07 : 0.045);
 
     const cutoff = profile.filterMin + (profile.filterMax - profile.filterMin) * rev +
-      load * 160 + (sand ? 180 : 0);
-    engine.filter.frequency.setTargetAtTime(Math.max(120, cutoff), now, 0.07);
+      load * 70 + (sand ? 180 : 0);
+    voice.filter.frequency.setTargetAtTime(Math.max(120, cutoff), now, 0.07);
 
     const noise = profile.noiseIdle + (profile.noiseFull - profile.noiseIdle) * rev +
-      (sand ? 0.025 : 0) + damage * 0.02 + load * 0.01;
-    engine.noiseGain.gain.setTargetAtTime(Math.min(0.14, noise), now, 0.08);
+      (sand ? 0.025 : 0) + damage * 0.02 + load * 0.005;
+    voice.noiseGain.gain.setTargetAtTime(Math.min(0.14, noise), now, 0.08);
 
     const noiseCutoff = profile.noiseFilterMin +
       (profile.noiseFilterMax - profile.noiseFilterMin) * rev + (sand ? 260 : 0);
-    engine.noiseFilter.frequency.setTargetAtTime(noiseCutoff, now, 0.08);
+    voice.noiseFilter.frequency.setTargetAtTime(noiseCutoff, now, 0.08);
 
-    engine.lfoDepth.gain.setTargetAtTime(
+    voice.lfoDepth.gain.setTargetAtTime(
       forward ? profile.lfoDepth * (0.5 + rev * 0.9) : 0,
       now,
       0.05
     );
+
+    // afterburner: louder sustain plus a rising whoosh the instant the
+    // boost engages (fast sweep up, then settle back to the sustain band)
+    if (boost && !voice.wasBoosting) {
+      voice.abFilter.frequency.cancelScheduledValues(now);
+      voice.abFilter.frequency.setValueAtTime(650, now);
+      voice.abFilter.frequency.exponentialRampToValueAtTime(3800, now + 0.15);
+      voice.abFilter.frequency.setTargetAtTime(3000, now + 0.16, 0.25);
+      voice.abWhooshUntil = now + 0.4;
+    }
+    voice.wasBoosting = boost;
+    if (now >= voice.abWhooshUntil) {
+      voice.abFilter.frequency.setTargetAtTime(boost ? 3000 : 2000, now, 0.1);
+    }
+    voice.abGain.gain.setTargetAtTime(boost ? 0.09 : 0, now, boost ? 0.03 : 0.15);
+
+    voice.whineOsc.frequency.setTargetAtTime(pitch * 2.02, now, 0.06);
+    voice.whineFilter.frequency.setTargetAtTime(pitch * 3.4, now, 0.08);
+    voice.whineGain.gain.setTargetAtTime(boost ? 0.02 : 0, now, boost ? 0.04 : 0.12);
   }
 
   function crash(impact, opts) {
@@ -384,7 +479,8 @@ const DustAudio = (() => {
 
     const options = opts || {};
     const requested = normalizeKey(options.carKey);
-    const key = requested && PROFILES[requested] ? requested : currentCar;
+    const fallback = carKeys[0] || 'car_comet';
+    const key = requested && PROFILES[requested] ? requested : fallback;
     const profile = PROFILES[key] || PROFILES.car_comet;
     const strength = clamp((Number(impact) || 120) / 320, 0.18, 1.15);
     const volume = clamp(options.volume == null ? 1 : Number(options.volume), 0, 1);
@@ -461,7 +557,7 @@ const DustAudio = (() => {
     window.addEventListener('pointerdown', unlock, { passive: true });
     window.addEventListener('keydown', unlock);
     document.addEventListener('visibilitychange', () => {
-      if (!engine || !ctx) return;
+      if (!ctx || !voices.length) return;
       if (document.hidden) glide(engineBus.gain, 0, 0.08);
       else if (engineWanted) glide(engineBus.gain, 1, 0.2);
     });
@@ -479,6 +575,7 @@ const DustAudio = (() => {
     stopEngine,
     updateEngine,
     setCar,
+    configure,
     crash,
     setMuted,
     toggleMute,
@@ -488,20 +585,22 @@ const DustAudio = (() => {
     get volume() { return volumeLevel; },
     get ready() { return !!ctx && ctx.state === 'running'; },
     get contextState() { return ctx ? ctx.state : 'none'; },
-    get profile() { return currentCar; },
+    get profile() { return carKeys[0]; },
     get debug() {
-      if (!engine || !ctx) {
+      const voice = voices[0];
+      if (!voice || !ctx) {
         return { contextState: ctx ? ctx.state : 'none', engine: false };
       }
       return {
         contextState: ctx.state,
         engine: true,
         wanted: engineWanted,
-        profile: currentCar,
-        pitch: Math.round(engine.oscA.frequency.value),
-        level: Math.round(engine.engineGain.gain.value * 1000) / 1000,
-        noise: Math.round(engine.noiseGain.gain.value * 1000) / 1000,
-        cutoff: Math.round(engine.filter.frequency.value),
+        voices: voices.length,
+        profile: carKeys[0],
+        pitch: Math.round(voice.oscA.frequency.value),
+        level: Math.round(voice.engineGain.gain.value * 1000) / 1000,
+        noise: Math.round(voice.noiseGain.gain.value * 1000) / 1000,
+        cutoff: Math.round(voice.filter.frequency.value),
         bus: Math.round(engineBus.gain.value * 100) / 100,
       };
     },

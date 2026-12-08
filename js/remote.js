@@ -5,6 +5,9 @@
 function createRemoteManager(scene) {
   const players = new Map(); // id -> remote player entity
   const ai = new Map();      // id -> server AI entity
+  // ids that belong to a local seat on this PC (1P or 2P split-screen);
+  // those never render as proxies — the local car is drawn directly
+  const selfIds = new Set();
 
   const NAME_STYLE = {
     fontFamily: 'monospace',
@@ -20,8 +23,11 @@ function createRemoteManager(scene) {
     return a;
   }
 
-  function selfId() {
-    return window.DustNet ? DustNet.playerId : null;
+  function setSelfIds(ids) {
+    selfIds.clear();
+    for (const id of ids || []) {
+      if (id) selfIds.add(id);
+    }
   }
 
   // ---------------------------------------------------------------- entities
@@ -72,7 +78,7 @@ function createRemoteManager(scene) {
 
   // ---------------------------------------------------------------- snapshot
   function applyPlayer(info) {
-    if (!info || typeof info.id !== 'string' || info.id === selfId()) return;
+    if (!info || typeof info.id !== 'string' || selfIds.has(info.id)) return;
     const nx = Number(info.x);
     const ny = Number(info.y);
     if (!Number.isFinite(nx) || !Number.isFinite(ny)) return;
@@ -139,12 +145,14 @@ function createRemoteManager(scene) {
   function syncPlayers(list) {
     const seen = new Set();
     for (const info of list || []) {
-      if (!info || info.id === selfId()) continue;
+      if (!info || selfIds.has(info.id)) continue;
       seen.add(info.id);
       applyPlayer(info);
     }
+    // never destroy a local seat's proxy-free id here — the snapshot loop
+    // only removes ids it has actually seen in this pass
     for (const [id, entity] of players) {
-      if (!seen.has(id)) destroyPlayer(entity);
+      if (!seen.has(id) && !selfIds.has(id)) destroyPlayer(entity);
     }
   }
 
@@ -215,6 +223,7 @@ function createRemoteManager(scene) {
     update,
     applyWelcome,
     applySnapshot,
+    setSelfIds,
     playerDots,
     aiDots,
     clear,
