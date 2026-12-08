@@ -685,6 +685,13 @@ class DustValleyScene extends Phaser.Scene {
     const volume = Math.max(0.08, Math.pow(1 - distance / radius, 1.5));
     const pan = Phaser.Math.Clamp(dx / 380, -1, 1);
     DustAudio.crash(msg.impact || 120, { carKey: msg.car, volume, pan });
+    // bystanders see the crash too (§5 of PLAN.md): impact-scaled burst.
+    // The two parties are excluded by the server and already get their own
+    // burst via onNetHit -> crash(), so this never double-fires.
+    if (this.crashBurst) {
+      const count = Math.min(14, 6 + Math.round((msg.impact || 120) / 40));
+      this.crashBurst.emitParticleAt(msg.x, msg.y, count);
+    }
   }
 
   onNetOffline(seat) {
@@ -756,7 +763,7 @@ class DustValleyScene extends Phaser.Scene {
 
     if (this.remotes) this.remotes.update(dt);
     for (const local of this.locals) {
-      if (local.net) local.net.sendState(local.player, local.roster[local.current].key);
+      if (local.net) local.net.sendState(local.player, local.roster[local.current].key, local.roster[local.current]);
     }
 
     if (this.state.mode === 'title') {

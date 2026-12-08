@@ -118,7 +118,7 @@ def crash_car_key(car) -> str:
 class Player:
     __slots__ = (
         "id", "name", "car", "slot", "ws", "x", "y", "heading", "vx", "vy",
-        "joined", "bump_ready", "hit_ready",
+        "joined", "bump_ready", "hit_ready", "sk", "dmg",
     )
 
     def __init__(self, player_id: str, name: str, car: str, slot: int, ws):
@@ -133,6 +133,10 @@ class Player:
         self.joined = False
         self.bump_ready = 0.0
         self.hit_ready = 0.0
+        # client-relayed cosmetic state for network particles (PLAN.md §5):
+        # sk = drifting/handbrake-slipping flag, dmg = damage 0..1
+        self.sk = False
+        self.dmg = 0.0
 
     def public(self):
         return {
@@ -142,6 +146,8 @@ class Player:
             "x": round(self.x, 1),
             "y": round(self.y, 1),
             "heading": round(self.heading, 3),
+            "sk": 1 if self.sk else 0,
+            "dmg": round(self.dmg, 2),
         }
 
 
@@ -285,6 +291,8 @@ class Game:
         car = data.get("car")
         if car in VALID_CARS:
             player.car = car
+        player.sk = bool(data.get("sk"))
+        player.dmg = clamp(number(data.get("dmg"), player.dmg), 0.0, 1.0)
 
     # ------------------------------------------------------------- AI
 

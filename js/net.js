@@ -295,7 +295,7 @@ const DustNet = (() => {
       writeCookie(carCookie, key);
     }
 
-    function sendState(player, carKey) {
+    function sendState(player, carKey, rosterCar) {
       if (!net.joined || !net.ws || net.ws.readyState !== WebSocket.OPEN) return;
       const now = performance.now();
       if (now - net._lastSend < 48) return;
@@ -310,6 +310,11 @@ const DustNet = (() => {
         vx: Math.round(player.vx * 10) / 10,
         vy: Math.round(player.vy * 10) / 10,
         car,
+        // network particles (§5 of PLAN.md): skid flag + damage let other
+        // clients emit dust / skid marks / damage smoke for this car
+        sk: player.drifting ? 1 : 0,
+        dmg: rosterCar && Number.isFinite(rosterCar.damage)
+          ? Math.round(rosterCar.damage * 100) / 100 : 0,
       }));
     }
 

@@ -47,6 +47,10 @@ function createRemoteManager(scene) {
       tx: info.x, ty: info.y, th: info.heading || 0,
       name: info.name || 'DRIVER',
       car: info.car || 'car_comet',
+      // network particles (§5 of PLAN.md): relayed cosmetic state + emission
+      // timers; snapTimer suppresses effects right after a respawn teleport
+      sk: false, dmg: 0,
+      dustTimer: 0, skidTimer: 0, smokeTimer: 0, snapTimer: 0,
     };
   }
 
@@ -68,6 +72,7 @@ function createRemoteManager(scene) {
       tx: info.x, ty: info.y, th: info.heading || 0,
       key: info.key || 'ai_comet',
       damage: info.damage || 0,
+      smokeTimer: 0, snapTimer: 0,
     };
   }
 
@@ -104,10 +109,13 @@ function createRemoteManager(scene) {
       entity.x = nx;
       entity.y = ny;
       entity.heading = Number(info.heading) || 0;
+      entity.snapTimer = 0.3; // no effect plume at the spawn point
     }
     entity.tx = nx;
     entity.ty = ny;
     entity.th = Number(info.heading) || 0;
+    entity.sk = !!info.sk;
+    entity.dmg = Number(info.dmg) || 0;
   }
 
   function applyAi(info) {
@@ -131,6 +139,7 @@ function createRemoteManager(scene) {
       entity.x = nx;
       entity.y = ny;
       entity.heading = Number(info.heading) || 0;
+      entity.snapTimer = 0.3;
     }
     entity.tx = nx;
     entity.ty = ny;
@@ -168,6 +177,70 @@ function createRemoteManager(scene) {
     }
   }
 
+  // ---------------------------------------------------------------- effects
+
+  function rearOffset(entity) {
+    // 15 px behind the car — the same offsets carEffects() uses in cars.js
+    return [
+      entity.x - Math.sin(entity.heading) * 15,
+      entity.y + Math.cos(entity.heading) * 15,
+    ];
+  }
+
+  function playerEffects(entity, dt) {
+    if (entity.snapTimer > 0) return;
+    // skid: dust puffs + tyre marks, mirroring the local car's effects
+    if (entity.sk) {
+      entity.dustTimer -= dt;
+      if (entity.dustTimer <= 0 && scene.dust) {
+        entity.dustTimer = 0.05;
+        const [sx, sy] = rearOffset(entity);
+        scene.dust.emitParticleAt(sx, sy, 1);
+      }
+      entity.skidTimer -= dt;
+      if (entity.skidTimer <= 0) {
+        // half the local 0.035 s rate: the 260-mark cap is shared with
+        // local cars, and remote trails shouldn't evict their own marks
+        entity.skidTimer = 0.1;
+        const bx = -Math.sin(entity.heading);
+        const by = Math.cos(entity.heading);
+        const rx = Math.cos(entity.heading);
+        const ry = Math.sin(entity.heading);
+        for (const side of [-1, 1]) {
+          const mark = scene.add
+            .image(entity.x + bx * 12 + rx * 7 * side, entity.y + by * 12 + ry * 7 * side, 'skid')
+            .setDepth(1).setAlpha(0.5).setRotation(entity.heading);
+          scene.skids.push(mark);
+        }
+        while (scene.skids.length > 260) scene.skids.shift().destroy();
+      }
+    }
+    // heavy damage: the same 5-puff burst / 0.2 s cadence as the local car
+    if (entity.dmg > 0.65) {
+      entity.smokeTimer -= dt;
+      if (entity.smokeTimer <= 0 && scene.damageSmoke) {
+        entity.smokeTimer = 0.2;
+        const [sx, sy] = rearOffset(entity);
+        scene.damageSmoke.emitParticleAt(sx, sy, 5);
+      }
+    }
+  }
+
+  function aiEffects(entity, dt) {
+    if (entity.snapTimer > 0) return;
+    // traffic damage is server-authoritative and already tints the sprite;
+    // heavily damaged traffic smokes too (traffic always cruises, so no
+    // speed gate is needed)
+    if (entity.damage > 0.65) {
+      entity.smokeTimer -= dt;
+      if (entity.smokeTimer <= 0 && scene.damageSmoke) {
+        entity.smokeTimer = 0.2;
+        const [sx, sy] = rearOffset(entity);
+        scene.damageSmoke.emitParticleAt(sx, sy, 5);
+      }
+    }
+  }
+
   // ---------------------------------------------------------------- update
   function step(entity, k) {
     const dx = entity.tx - entity.x;
@@ -175,6 +248,7 @@ function createRemoteManager(scene) {
     if (Math.hypot(dx, dy) > 400) {
       entity.x = entity.tx;
       entity.y = entity.ty;
+      entity.snapTimer = 0.3;
     } else {
       entity.x += dx * k;
       entity.y += dy * k;
@@ -191,8 +265,14 @@ function createRemoteManager(scene) {
       step(entity, k);
       entity.tag.x = entity.x;
       entity.tag.y = entity.y - 26;
+      if (entity.snapTimer > 0) entity.snapTimer -= dt;
+      playerEffects(entity, dt);
     }
-    for (const entity of ai.values()) step(entity, k);
+    for (const entity of ai.values()) {
+      step(entity, k);
+      if (entity.snapTimer > 0) entity.snapTimer -= dt;
+      aiEffects(entity, dt);
+    }
   }
 
   // ---------------------------------------------------------------- queries
