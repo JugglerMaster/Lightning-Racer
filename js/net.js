@@ -355,6 +355,10 @@ const DustNet = (() => {
 
   function hideOverlay() {
     if (overlay) overlay.classList.add('hidden');
+    // give the keyboard back to the game: a focused name input swallows
+    // ENTER/SPACE (and types stray characters) instead of starting the drive
+    const ae = document.activeElement;
+    if (ae && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName)) ae.blur();
   }
 
   function setStatus(text, isError) {

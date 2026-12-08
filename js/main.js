@@ -634,6 +634,10 @@ class DustValleyScene extends Phaser.Scene {
     this.remotes.applyWelcome(msg);
     this.onlineInfo[seat] = { online: msg.online || 1, max: msg.max || 10, connected: true };
 
+    // joining online drops into the game too — same title-screen trap as
+    // offline mode (the ENTER/SPACE prompt never reaches a focused input)
+    if (this.state.mode === 'title') this.startGame();
+
     this.showPopup((wasMultiplayer ? 'BACK ONLINE — ' : 'ONLINE — ') + String(msg.name || '').toUpperCase(), seat);
   }
 
@@ -698,6 +702,10 @@ class DustValleyScene extends Phaser.Scene {
     this.remotes.setSelfIds([]);
     for (const ai of this.traffic) ai.container.setVisible(true);
     this.onlineInfo = [null, null];
+    // clicking "play offline instead" drops straight into the game — the old
+    // flow left the player staring at the title screen waiting for an
+    // ENTER/SPACE press that the focused name input could swallow
+    if (this.state.mode === 'title') this.startGame();
     if (this.state.mode === 'playing' && this.showPopup) this.showPopup('OFFLINE MODE', 0);
   }
 

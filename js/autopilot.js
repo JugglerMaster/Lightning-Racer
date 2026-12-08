@@ -12,10 +12,12 @@
 // a small waypoint graph (BFS, directed with the traffic flow so it never
 // drives against oncoming traffic) and services the car automatically —
 // stopping, holding interact, and leaving once the job is done. Out of fuel
-// it calls the tow truck (the game's own free tow) and refuels when it lands.
-// In kid mode, stuck detection backs the car out and re-plans if it wanders
-// off the route; in assist mode the player is responsible for their own
-// driving, so that recovery stays off.
+// anywhere except at the pump it calls the tow truck (the game's own free
+// tow) and refuels when it lands — including from mid-service-errand, which
+// the old refuel/repair exclusion used to deadlock. In kid mode, stuck
+// detection backs the car out and re-plans if it wanders off the route or
+// pins itself on the approach to a service stop; in assist mode the player
+// is responsible for their own driving, so that recovery stays off.
 //
 // Steering gain is divided by the seat's steering-sensitivity setting so the
 // tuning slider changes human feel without making the AI a bad driver.
@@ -175,8 +177,10 @@ function aiDrive(local, tx, ty, dist, speedCap) {
 // push is a steering correction (-1..1, positive = right), brake flags an
 // imminent collision. Obstacles close to the current aim point are ignored so
 // deliberate service approaches (pulling right up to a pump or garage) are
-// never fought by the avoidance.
-function aiAvoid(scene, local, cmd, aim) {
+// never fought by the avoidance; aimGuard tunes how close "close" is —
+// service approaches use a tighter guard so cars beside the garage (the
+// showroom row) are still dodged instead of being driven into.
+function aiAvoid(scene, local, cmd, aim, aimGuard = 150) {
   const p = local.player;
   const px = p.container.x, py = p.container.y;
   const fx = Math.sin(p.heading), fy = -Math.cos(p.heading);
@@ -191,7 +195,7 @@ function aiAvoid(scene, local, cmd, aim) {
     const ddx = ox - px, ddy = oy - py;
     const ahead = ddx * fx + ddy * fy;
     if (ahead < -rad || ahead > range) return; // behind us or out of range
-    if (aim && aiDist(ox, oy, aim.x, aim.y) < 150) return; // near the target: deliberate
+    if (aim && aiDist(ox, oy, aim.x, aim.y) < aimGuard) return; // near the target: deliberate
     const side = ddx * rx + ddy * ry;
     const corridor = rad + 34; // car radius 14 + margin
     if (Math.abs(side) > corridor) return; // well off to the side
@@ -252,10 +256,28 @@ const DustAutopilot = {
     const dGas = aiDist(x, y, INTERACT.gas.x, INTERACT.gas.y);
     const dMech = aiDist(x, y, INTERACT.mechanic.x, INTERACT.mechanic.y);
 
-    // ---- out of fuel: stop, call the tow (or walk into the pump if parked there)
-    if (car.fuel <= 0.004 && ai.mode !== 'refuel' && ai.mode !== 'repair') {
+    // distance to this mode's service stop point (null unless mid-errand);
+    // used to gate avoidance / stuck recovery on the approach leg
+    const stopNode = ai.mode === 'refuel' ? AI_NODES.GAS
+      : ai.mode === 'repair' ? AI_NODES.MECH : null;
+    const stopDist = stopNode ? aiDist(x, y, stopNode.x, stopNode.y) : 0;
+
+    // ---- out of fuel: call the tow, unless we're already at the pump.
+    // The old gate skipped refuel/repair mode entirely, which deadlocked a
+    // car that ran dry mid-service-approach: no tow (excluded), no avoidance
+    // or stuck recovery in service mode either — throttle pinned against
+    // whatever was ahead, forever. (Reproduced: parked south of the pump in
+    // refuel mode, moved 0px over a simulated minute.) The threshold must be
+    // exactly 0 to match the game's tow branch (`fuel <= 0`): a small margin
+    // here froze the car in the gap — AI waiting for a tow the game would
+    // never grant, coasting with no throttle and therefore no fuel burn.
+    if (car.fuel <= 0) {
       if (dGas < 100) {
-        ai.mode = 'refuel';
+        // at the pump: refuel in place (even if we were mid-repair errand)
+        if (ai.mode !== 'refuel') {
+          ai.mode = 'refuel';
+          ai.towFrom = null;
+        }
       } else if (ai.mode !== 'tow') {
         ai.mode = 'tow';
         ai.towFrom = { x, y };
@@ -402,15 +424,21 @@ const DustAutopilot = {
     }
 
     // ---- obstacle avoidance (both AI modes): steer around buildings,
-    // parked cars and traffic. Service/tow stops are deliberate close
-    // quarters maneuvers, so avoidance stays off there.
+    // parked cars and traffic. The final service creep (last 60px) and the
+    // tow stop are deliberate close quarters maneuvers, so avoidance stays
+    // off there — but the approach leg to a service stop gets it, with a
+    // tight aim guard, or the AI pins itself against the showroom row beside
+    // the garage instead of steering around.
     let avoided = false;
-    if (cmd && (ai.mode === 'patrol'
-        || (ai.mode === 'transit' && ai.route && ai.wp < ai.route.length))) {
-      const aim = ai.mode === 'patrol'
-        ? AI_NODES[AI_RING[ai.ringIdx % AI_RING.length]]
-        : ai.route[ai.wp];
-      const av = aiAvoid(scene, local, cmd, aim);
+    const mobile = ai.mode === 'patrol'
+      || (ai.mode === 'transit' && ai.route && ai.wp < ai.route.length);
+    if (cmd && (mobile || (stopNode && stopDist >= 60))) {
+      const aim = mobile
+        ? (ai.mode === 'patrol'
+            ? AI_NODES[AI_RING[ai.ringIdx % AI_RING.length]]
+            : ai.route[ai.wp])
+        : stopNode;
+      const av = aiAvoid(scene, local, cmd, aim, mobile ? 150 : 70);
       if (av.push !== 0) cmd.steer = Phaser.Math.Clamp(cmd.steer + av.push, -1, 1);
       // braking is the player's job in assistant driver mode — there the AI
       // can only steer around trouble
@@ -420,23 +448,28 @@ const DustAutopilot = {
       }
     }
 
-    // ---- stuck recovery (kid mode only, mobile modes — in assist mode the
-    // player is responsible for their own driving, and service stops are
-    // deliberate in both modes)
-    if (!assist && cmd && (ai.mode === 'patrol' || ai.mode === 'transit')) {
+    // ---- stuck recovery (kid mode only — in assist mode the player is
+    // responsible for their own driving). Covers patrol, transit and the
+    // approach leg of a service errand; the last 60px before the stop point
+    // is a deliberate creep (or an interact hold), so no recovery there.
+    if (!assist && cmd && (ai.mode === 'patrol' || ai.mode === 'transit'
+        || (stopNode && stopDist >= 60))) {
       if (avoided) ai.stuck = 0; // braking for an obstacle isn't being stuck
       if (ai.reverse > 0) {
         ai.reverse -= dt;
         const p2 = local.player;
-        const desired = Math.atan2(
-          (ai.route ? (ai.route[Math.min(ai.wp, ai.route.length - 1)].x) : AI_NODES[AI_RING[ai.ringIdx]].x) - p2.container.x,
-          -((ai.route ? (ai.route[Math.min(ai.wp, ai.route.length - 1)].y) : AI_NODES[AI_RING[ai.ringIdx]].y) - p2.container.y)
-        );
+        // back out toward whatever we're aiming at: the service stop point
+        // while mid-errand, else the current route waypoint / ring node
+        const tgt = stopNode
+          || (ai.route ? ai.route[Math.min(ai.wp, ai.route.length - 1)] : AI_NODES[AI_RING[ai.ringIdx]]);
+        const desired = Math.atan2(tgt.x - p2.container.x, -(tgt.y - p2.container.y));
         const err = aiWrap(desired - p2.heading);
         cmd = { throttle: -1, steer: -Math.sign(err) * 0.8, handbrake: false, interact: false };
         if (ai.reverse <= 0) {
-          // back out done: re-plan from wherever we ended up
-          if (ai.goal) Object.assign(ai, aiBuildRoute(local, x, y, ai.goal));
+          // back out done: re-plan from wherever we ended up (service modes
+          // just re-aim — the refuel/repair case targets the stop point every
+          // frame anyway, so a fresh route would be dead weight)
+          if (!stopNode && ai.goal) Object.assign(ai, aiBuildRoute(local, x, y, ai.goal));
           ai.stuck = 0;
         }
       } else {

@@ -420,6 +420,14 @@ function wireBindsPanel() {
   if (controls) controls.addEventListener('click', openBindsPanel);
   const pauseControls = document.getElementById('pauseControls');
   if (pauseControls) pauseControls.addEventListener('click', openBindsPanel);
+  // resume: the pause screen used to offer only CONTROLS / EXIT TO MENU, so a
+  // mouse-only player who pressed ESC had no way back into the game
+  const pauseResume = document.getElementById('pauseResume');
+  if (pauseResume) pauseResume.addEventListener('click', () => {
+    const scene = window.dustValley && window.dustValley.scene
+      ? window.dustValley.scene.getScene('dust-valley') : null;
+    if (scene && scene.togglePause) scene.togglePause();
+  });
   // exit to the main menu: a full reload is the only safe teardown — the
   // browser releases the multiplayer slot on unload, and names / seat count /
   // handling settings all persist, so the join panel comes back ready to go
