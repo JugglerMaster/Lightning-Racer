@@ -253,6 +253,13 @@ controller protocol needed.
 - `js/keys.js`: `DustKeys.setVirtual()/clearVirtual()` — per-seat virtual hold
   state merged into `isDown()`, rising edge queues one-shot presses exactly
   like the keyboard path; cleared on window blur.
+- Layout editing: a MOVE/DONE toggle in the top row; in edit mode every icon
+  gets a dashed outline and can be dragged anywhere (clamped into the
+  viewport, re-clamped after rotation/resize), RESET appears and drops the
+  arrangement. Positions persist per browser in
+  `localStorage.dustValleyTouchLayout`; held buttons are released when edits
+  start so a thumb resting on GAS can't drive mid-edit. Verified: drag +
+  persist across reload + reset, and no virtual input fires while editing.
 - `index.html`: zoom / scroll-bounce / tap-highlight lockdown
   (`touch-action: none`, `user-scalable=no`, `viewport-fit=cover`), overlay
   markup + CSS: top-left row, bottom-left steer, bottom-right pedals, plus a

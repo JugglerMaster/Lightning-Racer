@@ -46,6 +46,19 @@
     #tcTop button[data-touch="interact"],
     #tcTop button[data-touch="boost"],
     #tcTop button[data-touch="handbrake"] { width: 56px; }
+    #tcTop button[data-touch="move"] { width: 48px; }
+    #tcReset { display: none; width: 56px; }
+    /* edit mode: dashed outlines mark draggable icons, RESET appears */
+    #touchUI.editing #tcReset { display: block; }
+    #touchUI.editing [data-touch] {
+      outline: 2px dashed rgba(245, 223, 160, 0.8);
+      outline-offset: 2px;
+    }
+    #touchUI.editing [data-touch].dragging {
+      outline-style: solid;
+      background: rgba(240, 176, 96, 0.85);
+      color: #1a1410;
+    }
     /* short landscape screens (iPhone SE / 12 / 13 / 14): shrink everything a
        notch so the clusters leave the HUD gauge and bars room */
     @media (max-height: 400px) {
@@ -56,6 +69,8 @@
       #tcTop button[data-touch="handbrake"] { width: 48px; }
       #tcSteer button { width: 60px; height: 60px; font-size: 20px; }
       #tcPedals button { width: 64px; height: 60px; font-size: 9px; }
+      #tcTop button[data-touch="move"] { width: 40px; }
+      #tcReset { width: 48px; }
     }
     #rotate {
       display: none;
@@ -352,6 +367,8 @@
       <button type="button" data-touch="boost">BOOST</button>
       <button type="button" data-touch="handbrake">HAND</button>
       <button type="button" data-touch="pause">II</button>
+      <button type="button" data-touch="move" id="tcMove">MOVE</button>
+      <button type="button" data-touch="reset" id="tcReset">RESET</button>
     </div>
     <div id="tcSteer">
       <button type="button" data-touch="left">◀</button>
