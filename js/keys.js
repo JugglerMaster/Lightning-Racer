@@ -84,6 +84,9 @@ class KeybindManager {
   constructor() {
     this.playerBinds = [loadBinds(0), loadBinds(1)];
     this.keyState = Object.create(null); // event.code -> true while held
+    // virtual (on-screen / gamepad) state: action -> true while held, per seat.
+    // Merged into isDown() so game code can't tell keys from thumbs.
+    this.virtual = [Object.create(null), Object.create(null)];
     this.pressQueues = [new Set(), new Set()]; // actions pressed since last consume, per seat
     this.listening = null;               // {action, seat} awaiting a rebind
     this.panelOpen = false;
@@ -117,8 +120,28 @@ class KeybindManager {
   }
 
   isDown(playerIdx, action) {
+    if (this.virtual[playerIdx] && this.virtual[playerIdx][action]) return true;
     const bind = this.bindsFor(playerIdx)[action];
     return !!(bind && this.keyState[bind.code]);
+  }
+
+  // Virtual hold/press input (touch buttons, gamepads). Mirrors the keyboard
+  // path: rising edge on a non-edge action queues a one-shot press.
+  setVirtual(playerIdx, action, down) {
+    down = !!down;
+    const map = this.virtual[playerIdx] || (this.virtual[playerIdx] = Object.create(null));
+    const was = !!map[action];
+    map[action] = down;
+    if (down && !was) {
+      const def = KEYBOARD_ACTIONS.find((d) => d.action === action);
+      if (def && !def.edge) this.pressQueues[playerIdx].add(def.action);
+    }
+  }
+
+  clearVirtual() {
+    for (const map of this.virtual) {
+      for (const action of Object.keys(map)) map[action] = false;
+    }
   }
 
   consumePress(playerIdx, action) {
@@ -243,6 +266,7 @@ class KeybindManager {
 
   _handleBlur() {
     this.keyState = Object.create(null);
+    this.clearVirtual();
     this.clearPresses();
   }
 }

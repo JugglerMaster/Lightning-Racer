@@ -2,13 +2,70 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
   <title>Dust Valley</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' fill='%231a1410'/><circle cx='8' cy='6' r='3' fill='%23f0b060'/><rect y='11' width='16' height='5' fill='%23b5854a'/></svg>">
   <style>
     html, body { margin: 0; padding: 0; background: #14100b; height: 100%; overflow: hidden; }
     #game { position: fixed; inset: 0; }
     canvas { display: block; }
+
+    /* ---- touch mode (PLAN.md §3): kill zoom / scroll-bounce / tap highlights ---- */
+    html.touch-mode, html.touch-mode body {
+      touch-action: none;
+      overscroll-behavior: none;
+      -webkit-touch-callout: none;
+      -webkit-tap-highlight-color: transparent;
+    }
+    html.touch-mode canvas { touch-action: none; }
+    #touchUI {
+      display: none;
+      position: fixed; inset: 0; z-index: 15;
+      pointer-events: none;
+      font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+      -webkit-user-select: none; user-select: none;
+    }
+    #touchUI.on { display: block; }
+    #touchUI button {
+      pointer-events: auto;
+      touch-action: none;
+      font-family: inherit;
+      color: #f5dfa0;
+      background: rgba(26, 20, 16, 0.55);
+      border: 1px solid rgba(200, 180, 138, 0.7);
+      border-radius: 10px;
+    }
+    #touchUI button.on { background: rgba(240, 176, 96, 0.8); color: #1a1410; }
+    #tcSteer { position: fixed; left: 10px; bottom: 12px; display: flex; gap: 10px; }
+    #tcSteer button { width: 72px; height: 72px; font-size: 24px; }
+    #tcPedals { position: fixed; right: 10px; bottom: 12px; display: flex; gap: 10px; }
+    #tcPedals button { width: 78px; height: 72px; font-size: 10px; letter-spacing: 1px; }
+    /* top-left: the canvas minimap owns the top-right corner */
+    #tcTop { position: fixed; top: 8px; left: 10px; display: flex; gap: 6px; }
+    #tcTop button { width: 44px; height: 40px; font-size: 10px; letter-spacing: 1px; }
+    #tcTop button[data-touch="interact"],
+    #tcTop button[data-touch="boost"],
+    #tcTop button[data-touch="handbrake"] { width: 56px; }
+    /* short landscape screens (iPhone SE / 12 / 13 / 14): shrink everything a
+       notch so the clusters leave the HUD gauge and bars room */
+    @media (max-height: 400px) {
+      #tcTop { gap: 4px; }
+      #tcTop button { width: 38px; height: 34px; font-size: 9px; }
+      #tcTop button[data-touch="interact"],
+      #tcTop button[data-touch="boost"],
+      #tcTop button[data-touch="handbrake"] { width: 48px; }
+      #tcSteer button { width: 60px; height: 60px; font-size: 20px; }
+      #tcPedals button { width: 64px; height: 60px; font-size: 9px; }
+    }
+    #rotate {
+      display: none;
+      position: fixed; inset: 0; z-index: 40;
+      align-items: center; justify-content: center; text-align: center;
+      background: #14100b; color: #f0b060;
+      font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+      font-size: 15px; letter-spacing: 3px; line-height: 2.2;
+    }
+    #rotate.on { display: flex; }
 
     #join {
       position: fixed; inset: 0; z-index: 20;
@@ -285,6 +342,28 @@
     <button id="pauseMenu" type="button">EXIT TO MENU</button>
   </div>
 
+  <div id="touchUI">
+    <div id="tcTop">
+      <button type="button" data-touch="car1">1</button>
+      <button type="button" data-touch="car2">2</button>
+      <button type="button" data-touch="car3">3</button>
+      <button type="button" data-touch="car4">4</button>
+      <button type="button" data-touch="interact">E</button>
+      <button type="button" data-touch="boost">BOOST</button>
+      <button type="button" data-touch="handbrake">HAND</button>
+      <button type="button" data-touch="pause">II</button>
+    </div>
+    <div id="tcSteer">
+      <button type="button" data-touch="left">◀</button>
+      <button type="button" data-touch="right">▶</button>
+    </div>
+    <div id="tcPedals">
+      <button type="button" data-touch="down">BRAKE ▼</button>
+      <button type="button" data-touch="up">GAS ▲</button>
+    </div>
+  </div>
+  <div id="rotate">ROTATE YOUR DEVICE<br>— DUST VALLEY IS LANDSCAPE ONLY —</div>
+
   <script src="https://cdnjs.cloudflare.com/ajax/libs/phaser/3.90.0/phaser.min.js"></script>
   <script src="js/textures.js"></script>
   <script src="js/world.js"></script>
@@ -296,6 +375,7 @@
   <script src="js/handling.js"></script>
   <script src="js/autopilot.js"></script>
   <script src="js/keys.js"></script>
+  <script src="js/touch.js"></script>
   <script src="js/main.js"></script>
 </body>
 </html>

@@ -11,6 +11,10 @@ const MINIMAP = { x: 478, y: 12, w: 150, h: 104 };
 
 function createHud(scene, seat, twoPlayer) {
   const compact = !!twoPlayer;
+  // Touch mode (PLAN §3): the on-screen button row owns the top-left corner of
+  // the screen, so indicators move out of it, and phone-sized screens get
+  // bigger text (the FIT-scaled 640x400 canvas renders close to 1:1 there).
+  const touch = !compact && document.documentElement.classList.contains('touch-mode');
 
   const hud = {
     scene,
@@ -40,6 +44,11 @@ function createHud(scene, seat, twoPlayer) {
         promptX: 320, promptSize: 10,
         popupX: 320, popupSize: 12,
       };
+  if (touch) {
+    L.speedSize += 6; L.mphSize += 3;
+    L.carTextSize += 4; L.fuelTextSize += 3; L.dmgTextSize += 3; L.boostTextSize += 3;
+    L.promptSize += 4; L.popupSize += 4;
+  }
   hud.layout = L;
 
   const text = (x, y, size, color) => scene.add.text(x, y, '', {
@@ -66,7 +75,8 @@ function createHud(scene, seat, twoPlayer) {
     backgroundColor: 'rgba(26,20,16,0.72)', padding: { x: 5, y: 2 },
   }).setOrigin(0.5).setScrollFactor(0).setDepth(120);
 
-  hud.popupText = scene.add.text(L.popupX, 26, '', {
+  // touch: pushed below the top-left button row instead of the top-center
+  hud.popupText = scene.add.text(L.popupX, touch ? 64 : 26, '', {
     fontFamily: 'monospace', fontSize: L.popupSize + 'px', color: '#f5dfa0', align: 'center',
     backgroundColor: 'rgba(26,20,16,0.6)', padding: { x: 7, y: 3 },
   }).setOrigin(0.5).setScrollFactor(0).setDepth(120).setAlpha(0);
@@ -79,10 +89,10 @@ function createHud(scene, seat, twoPlayer) {
   // ---- AI driver badge (shown while an AI mode drives this seat) ----
   hud.autoText = scene.add.text(
     compact ? 312 : 8,
-    compact ? 24 : 44,
+    compact ? 24 : (touch ? 228 : 44),
     compact ? 'AUTO' : 'AUTOPILOT — KID MODE',
     {
-      fontFamily: 'monospace', fontSize: '8px',
+      fontFamily: 'monospace', fontSize: (touch ? 11 : 8) + 'px',
       color: '#7fe0f0',
       backgroundColor: 'rgba(26,20,16,0.62)', padding: { x: 4, y: 2 },
     }
@@ -100,10 +110,12 @@ function createHud(scene, seat, twoPlayer) {
 
   // ---- 1P + seat-1 HUD in 2P: online + sound indicators, minimap ----
   if (seat === 0) {
-    hud.onlineText = text(8, 10, 8, '#c8b48a').setText('OFFLINE')
+    // touch: bottom-left column above the gauge — the top-left corner belongs
+    // to the on-screen button row
+    hud.onlineText = text(8, touch ? 244 : 10, touch ? 12 : 8, '#c8b48a').setText('OFFLINE')
       .setBackgroundColor('rgba(26,20,16,0.62)')
       .setPadding(4, 2, 4, 2);
-    hud.soundText = text(8, 27, 7, '#7faa6a');
+    hud.soundText = text(8, touch ? 268 : 27, touch ? 10 : 7, '#7faa6a');
     hud.objects.push(hud.onlineText, hud.soundText);
 
     if (!compact) {
@@ -115,7 +127,7 @@ function createHud(scene, seat, twoPlayer) {
       const gasP = mapPoint(INTERACT.gas.x, INTERACT.gas.y);
       const mechP = mapPoint(INTERACT.mechanic.x, INTERACT.mechanic.y);
       const mapLabel = (x, y, txt, color) => scene.add.text(x, y, txt, {
-        fontFamily: 'monospace', fontSize: '6px', color,
+        fontFamily: 'monospace', fontSize: (touch ? 8 : 6) + 'px', color,
       }).setOrigin(0, 0.5).setScrollFactor(0).setDepth(102);
       hud.mapGasText = mapLabel(gasP.x + 5, gasP.y, 'GAS', '#ffe066');
       hud.mapGarageText = mapLabel(mechP.x + 5, mechP.y, 'GARAGE', '#7fe0f0');

@@ -210,7 +210,7 @@ seats on one PC are just 2 of the 10 slots.
 
 ---
 
-## 3. Touch support — iPhone / iPad `[ ]`
+## 3. Touch support — iPhone / iPad `[x]`
 
 **Phone runs the game** (✅ confirmed): open the LAN URL
 (`http://<pc-ip>:8092`) in Safari, the game runs on the phone with on-screen
@@ -240,6 +240,33 @@ controller protocol needed.
 - **Audio:** iOS requires a user gesture — `DustAudio.unlock()` already runs
   on the join/start click, so the afterburner/engine will start fine.
 - **Server:** no changes; the phone is just player N of 10.
+
+### As-built notes (verified, shipped)
+
+- `js/touch.js` (new): DOM overlay driven by Pointer Events with per-`pointerId`
+  capture — each button keeps receiving its own pointer's up/cancel when a
+  thumb slides off, and releases only when the last finger holding it lifts.
+  Hold buttons (◀ ▶ / GAS / BRAKE / E / BOOST / HAND) + tap buttons (car 1-4,
+  pause → `scene.togglePause()`). Auto-on for coarse pointers with touch
+  support; `?touch=1` forces it for testing. Portrait shows a rotate overlay;
+  the overlay hides while the join panel is up (MutationObserver on `#join`).
+- `js/keys.js`: `DustKeys.setVirtual()/clearVirtual()` — per-seat virtual hold
+  state merged into `isDown()`, rising edge queues one-shot presses exactly
+  like the keyboard path; cleared on window blur.
+- `index.html`: zoom / scroll-bounce / tap-highlight lockdown
+  (`touch-action: none`, `user-scalable=no`, `viewport-fit=cover`), overlay
+  markup + CSS: top-left row, bottom-left steer, bottom-right pedals, plus a
+  `max-height: 400px` media query shrinking buttons on short landscape phones.
+- `js/hud.js` touch mode: bigger text (speed 14→20, car/fuel/damage/boost,
+  prompts, popups), online/sound/autopilot badge moved out of the top-left
+  corner (the button row's turf) into a left column above the gauge, popup
+  pushed to y 64, minimap labels 6→8 px. Minimap stays top-right.
+- Verified on a forced-touch tab: 12 buttons wired; synthetic PointerEvents
+  hold/release correctly; multi-touch (steer + gas together, independent
+  releases); virtual gas drives the car 0→350 px/s and coasts after release;
+  pause tap toggles paused/playing; car-select tap queues a `consumePress`;
+  screenshot shows zero overlap with the minimap and readable HUD text.
+- Deferred (per design, not v1): tilt steering, haptics on crash.
 
 ### Optional later (not v1)
 - Tilt steering via `DeviceOrientation`.
@@ -450,7 +477,7 @@ proxy set), emitter configs/depths (shared, depth 9 sits above cars at 6).
    input/audio, shared-world seats)
 5. ~~**4 steering slider + AI driver modes + avoidance**~~ — done (verified
    as above)
-6. **3 touch** ← next (independent of 4; only needs 3's keymap abstraction)
+6. ~~**3 touch**~~ — done (verified: forced-touch tab probes + screenshot)
 7. ~~**5 network particles**~~ — done (verified: two-tab relay probes,
    crash-exclusion + bystander-burst formula check)
 8. **0.2 map expansion** (whenever; Burger Dog already exists by then)
