@@ -49,7 +49,7 @@ function createRemoteManager(scene) {
       car: info.car || 'car_comet',
       // network particles (§5 of PLAN.md): relayed cosmetic state + emission
       // timers; snapTimer suppresses effects right after a respawn teleport
-      sk: false, dmg: 0,
+      sk: false, dmg: 0, ab: false,
       dustTimer: 0, skidTimer: 0, smokeTimer: 0, snapTimer: 0,
     };
   }
@@ -116,6 +116,15 @@ function createRemoteManager(scene) {
     entity.th = Number(info.heading) || 0;
     entity.sk = !!info.sk;
     entity.dmg = Number(info.dmg) || 0;
+
+    // ability glow (§6.6): the state sync carries the `ab` flag — Boulder
+    // glows gold while untouchable, Mosey blue while silk riding
+    const abOn = !!info.ab;
+    if (abOn !== entity.ab) {
+      entity.ab = abOn;
+      if (abOn) entity.sprite.setTint(entity.car === 'car_boulder' ? 0xffd24a : 0x9adcf0);
+      else entity.sprite.clearTint();
+    }
   }
 
   function applyAi(info) {
@@ -151,10 +160,17 @@ function createRemoteManager(scene) {
     else entity.sprite.clearTint();
   }
 
+  // every player row from the latest snapshot, including the local seats'
+  // own ids (skipped for rendering above) — the HUD reads pos / lap / gate /
+  // fin for its own car out of here (§6.4)
+  const latest = new Map();
+
   function syncPlayers(list) {
     const seen = new Set();
     for (const info of list || []) {
-      if (!info || selfIds.has(info.id)) continue;
+      if (!info || typeof info.id !== 'string') continue;
+      latest.set(info.id, info);
+      if (selfIds.has(info.id)) continue;
       seen.add(info.id);
       applyPlayer(info);
     }
@@ -162,6 +178,9 @@ function createRemoteManager(scene) {
     // only removes ids it has actually seen in this pass
     for (const [id, entity] of players) {
       if (!seen.has(id) && !selfIds.has(id)) destroyPlayer(entity);
+    }
+    for (const id of [...latest.keys()]) {
+      if (!seen.has(id) && !selfIds.has(id)) latest.delete(id);
     }
   }
 
@@ -280,6 +299,13 @@ function createRemoteManager(scene) {
     return [...players.values()].map((p) => ({ x: p.x, y: p.y }));
   }
 
+  // full remote-player list for ability hit detection (cannon shells,
+  // nitro end-point resolution) — ids and names included so callers can
+  // skip self and show who is who (tag banner, race results)
+  function playerList() {
+    return [...players.values()].map((p) => ({ id: p.id, x: p.x, y: p.y, name: p.name }));
+  }
+
   function aiDots() {
     return [...ai.values()].map((a) => ({ x: a.x, y: a.y }));
   }
@@ -305,6 +331,8 @@ function createRemoteManager(scene) {
     applySnapshot,
     setSelfIds,
     playerDots,
+    playerList,
+    row: (id) => (id ? latest.get(id) || null : null),
     aiDots,
     clear,
     get playerCount() { return players.size; },

@@ -551,6 +551,29 @@ const DustAudio = (() => {
     }
   }
 
+  // countdown / menu blip (§6.3): short synth beep — low for 3-2-1, high
+  // for GO
+  function blip(freq, opts) {
+    if (muted) return;
+    const audio = ensureContext();
+    if (!audio || audio.state !== 'running') return;
+    const now = audio.currentTime;
+    const options = opts || {};
+    const duration = options.duration || 0.12;
+    const level = options.level == null ? 0.3 : Number(options.level);
+    const osc = audio.createOscillator();
+    osc.type = 'square';
+    osc.frequency.setValueAtTime(freq || 440, now);
+    const gain = audio.createGain();
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.exponentialRampToValueAtTime(level, now + 0.01);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+    osc.connect(gain);
+    gain.connect(sfxBus);
+    osc.start(now);
+    osc.stop(now + duration + 0.03);
+  }
+
   function boot() {
     muted = readMuted();
     volumeLevel = readVolume();
@@ -577,6 +600,7 @@ const DustAudio = (() => {
     setCar,
     configure,
     crash,
+    blip,
     setMuted,
     toggleMute,
     setVolume,

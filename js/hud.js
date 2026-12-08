@@ -62,6 +62,9 @@ function createHud(scene, seat, twoPlayer) {
   hud.dmgText = text(L.carTextX, 334, L.dmgTextSize, '#c8b48a');
   hud.boostText = text(L.carTextX, 368, L.boostTextSize, '#c8b48a');
 
+  // ability dial letter (right of the boost bar; dial itself is drawn on gfx)
+  hud.abilityText = text(0, 0, touch ? 9 : 8, '#1a1410').setOrigin(0.5).setVisible(false);
+
   hud.speedText = scene.add.text(L.gaugeCx, L.speedY, '0', {
     fontFamily: 'monospace', fontSize: L.speedSize + 'px', color: '#f0e2c0', align: 'center',
   }).setOrigin(0.5).setScrollFactor(0).setDepth(101);
@@ -83,7 +86,7 @@ function createHud(scene, seat, twoPlayer) {
 
   hud.objects = [
     hud.gfx, hud.carText, hud.fuelText, hud.dmgText, hud.boostText,
-    hud.speedText, hud.mphText, hud.promptText, hud.popupText,
+    hud.speedText, hud.mphText, hud.promptText, hud.popupText, hud.abilityText,
   ];
 
   // ---- AI driver badge (shown while an AI mode drives this seat) ----
@@ -98,6 +101,21 @@ function createHud(scene, seat, twoPlayer) {
     }
   ).setOrigin(compact ? 1 : 0, 0).setScrollFactor(0).setDepth(101).setVisible(false);
   hud.objects.push(hud.autoText);
+
+  // ---- fountain mode readouts (§6.2–6.5): top-centre strip ----
+  // only one mode runs at a time, so race POS/LAP, the staging slot line and
+  // the tag IT banner share the same spot; the countdown gets the centre
+  const modeX = compact ? 160 : 320;
+  hud.raceText = text(modeX, 6, touch ? 13 : 10, '#f5dfa0').setOrigin(0.5, 0).setVisible(false);
+  hud.stageText = text(modeX, 6, touch ? 12 : 9, '#f0b060').setOrigin(0.5, 0).setVisible(false);
+  hud.tagText = text(modeX, 6, touch ? 13 : 10, '#ff6a5a').setOrigin(0.5, 0).setVisible(false);
+  hud.countText = scene.add.text(modeX, compact ? 160 : 176, '', {
+    fontFamily: 'monospace',
+    fontSize: (touch ? 52 : 44) + 'px',
+    color: '#ffe066',
+    fontStyle: 'bold',
+  }).setOrigin(0.5).setScrollFactor(0).setDepth(110).setVisible(false);
+  hud.objects.push(hud.raceText, hud.stageText, hud.tagText, hud.countText);
 
   // ---- 2P only: seat tag in the top-right corner ----
   if (compact) {
@@ -207,8 +225,92 @@ function updateHud(hud, local, traffic, dt, remotes, netInfo) {
   g.fillStyle(boosting ? 0xffe066 : boost >= 1 ? 0xffd24a : 0xd8843a, 1);
   g.fillRect(bx + 2, 359, Math.max(0, (bw - 4) * boost), 3);
 
-  // ---- minimap (1P only — no room for it in split-screen) ----
-  if (!hud.compact) {
+  // ---- ability dial (right of the boost bar): cooldown sweep, ready flash,
+  // active glow — §6.6 ----
+  {
+    const abDef = car.ability;
+    const ax = bx + bw + 14, ay = 360.5, ar = 9;
+    if (abDef) {
+      const cd = player.abilityCd || 0;
+      const active = (player.abilityActive || 0) > 0;
+      g.fillStyle(0x1f1a14, 0.85);
+      g.fillCircle(ax, ay, ar + 2.5);
+      g.lineStyle(1, 0xc8b48a, 0.7);
+      g.strokeCircle(ax, ay, ar + 2.5);
+      if (cd > 0) {
+        // cooling down: amber sweep draining clockwise from 12 o'clock
+        const frac = Phaser.Math.Clamp(cd / (player.abilityCdMax || abDef.cd || 1), 0, 1);
+        g.fillStyle(0x8a6a44, 0.95);
+        g.beginPath();
+        g.slice(ax, ay, ar, -Math.PI / 2, -Math.PI / 2 + frac * Math.PI * 2, false);
+        g.fillPath();
+        hud.abilityText.setVisible(false);
+      } else {
+        g.fillStyle(active ? 0x6fbf5a : 0xf0b060, 1);
+        g.fillCircle(ax, ay, ar);
+        hud.abilityText
+          .setPosition(ax, ay)
+          .setText(abDef.letter)
+          .setColor(active ? '#0e2a10' : '#1a1410')
+          .setVisible(true);
+      }
+    } else {
+      hud.abilityText.setVisible(false);
+    }
+  }
+
+  // ---- fountain mode readouts (§6.2–6.5) ----
+  {
+    const sc = hud.scene;
+    const info = sc && sc.modeInfo;
+    hud.raceText.setVisible(false);
+    hud.stageText.setVisible(false);
+    hud.tagText.setVisible(false);
+    hud.countText.setVisible(false);
+
+    // the minimap hides for tag — its service labels go with it
+    const mapOn = !hud.compact && !(info && info.kind === 'tag');
+    if (hud.mapGasText) hud.mapGasText.setVisible(mapOn);
+    if (hud.mapGarageText) hud.mapGarageText.setVisible(mapOn);
+
+    if (info && info.kind === 'race') {
+      const row = local.net && local.net.playerId && remotes
+        ? remotes.row(local.net.playerId) : null;
+      if (info.phase === 'stage') {
+        hud.stageText
+          .setText('SLOT ' + ((local.stageIndex || 0) + 1) + ' — WAITING FOR GRID')
+          .setVisible(true);
+      } else if (row) {
+        const total = sc.raceTotal || row.pos || 1;
+        hud.raceText
+          .setText('POS ' + (row.pos || 1) + '/' + total +
+                  '  ·  LAP ' + Math.min(row.lap || 1, 3) + '/3')
+          .setVisible(true);
+      }
+    } else if (info && info.kind === 'tag') {
+      // IT banner: name comes from the snapshot row (works for self and
+      // remote ids alike), with the server's round timer beside it (§6.5)
+      let name = '???';
+      const row = sc.tagIt && remotes ? remotes.row(sc.tagIt) : null;
+      if (row && row.name) name = row.name;
+      else if (sc.tagIt && local.net && local.net.name) name = local.net.name;
+      const left = Math.max(0, Math.ceil((sc.tagUntil || 0) - performance.now() / 1000));
+      hud.tagText
+        .setText('IT — ' + String(name).toUpperCase() + '  ·  ' + left + 's')
+        .setVisible(true);
+    }
+
+    // 3-2-1 countdown, then the GO flash (§6.3)
+    if (sc && sc.countdown != null) {
+      hud.countText.setText(String(sc.countdown)).setVisible(true);
+    } else if (sc && (sc.goFlash || 0) > 0) {
+      hud.countText.setText('GO!').setVisible(true);
+    }
+  }
+
+  // ---- minimap (1P only — no room for it in split-screen; hidden for the
+  // whole tag round, §6.5) ----
+  if (!hud.compact && !(hud.scene.modeInfo && hud.scene.modeInfo.kind === 'tag')) {
     const { x: mx, y: my, w: mw, h: mh } = MINIMAP;
     g.fillStyle(0x1a1410, 0.88);
     g.fillRect(mx - 4, my - 4, mw + 8, mh + 8);
@@ -233,6 +335,16 @@ function updateHud(hud, local, traffic, dt, remotes, netInfo) {
       g.fillStyle(col, 1);
       g.fillRect(mx + (b.x - b.w / 2) * sx, my + (b.y - b.h / 2) * sy,
                  Math.max(2, b.w * sx), Math.max(2, b.h * sy));
+    }
+
+    // fountain plaza landmark (§6.1): blue dot with a soft ring
+    {
+      const fxp = mx + FOUNTAIN.x * sx;
+      const fyp = my + FOUNTAIN.y * sy;
+      g.lineStyle(1, 0x6fb8d8, 0.8);
+      g.strokeCircle(fxp, fyp, 3.5);
+      g.fillStyle(0x6fb8d8, 1);
+      g.fillCircle(fxp, fyp, 2);
     }
 
     // service markers: pulsing gas + mechanic + burger rings
@@ -264,6 +376,23 @@ function updateHud(hud, local, traffic, dt, remotes, netInfo) {
       g.fillStyle(0x7fe0f0, 1);
       for (const dot of remotes.playerDots()) {
         g.fillCircle(mx + dot.x * sx, my + dot.y * sy, 1.7);
+      }
+    }
+
+    // next-gate marker during a race (§6.4): pulsing gold ring on this
+    // seat's next gate, read from its own snapshot row
+    {
+      const row = local.net && local.net.playerId && remotes
+        ? remotes.row(local.net.playerId) : null;
+      const info = hud.scene.modeInfo;
+      if (info && info.kind === 'race' && info.phase !== 'stage' && row && !row.fin) {
+        const gate = RACE_GATES[row.gate | 0] || RACE_GATES[0];
+        const gp = { x: mx + gate.x * sx, y: my + gate.y * sy };
+        const mp = 2.2 + Math.sin((hud.scene.state.elapsed || 0) * 6) * 1;
+        g.lineStyle(1, 0xffe066, 0.9);
+        g.strokeCircle(gp.x, gp.y, mp + 1.5);
+        g.fillStyle(0xffe066, 1);
+        g.fillCircle(gp.x, gp.y, 1.5);
       }
     }
 

@@ -15,8 +15,10 @@ function buildWorld(scene) {
     .setOrigin(0, 0).setDepth(-30);
 
   // dirt roads + driveways (tile position keyed to world coords so the
-  // overlapping corner bands line up without a visible seam)
+  // overlapping corner bands line up without a visible seam). The fountain
+  // plaza band is skipped here — it gets drawn as a circle below.
   for (const band of roadBands()) {
+    if (band === FOUNTAIN_ROAD[2]) continue;
     scene.add.tileSprite(band.x, band.y, band.w, band.h, 'road')
       .setOrigin(0, 0).setDepth(-29).setTilePosition(band.x, band.y);
   }
@@ -108,8 +110,13 @@ function buildWorld(scene) {
   // mouth (path ends back at its start point, so no closePath is needed).
   const topDrives = DRIVEWAYS
     .filter((d) => !d.pad && d.y === iy0)
+    .concat([FOUNTAIN_ROAD[0]])
     .sort((a, b) => a.x - b.x);
-  const mechDriveway = DRIVEWAYS.find((d) => !d.pad && d.y + d.h > iy1);
+  // everything that opens onto the bottom rim (mechanic bay + fountain spur)
+  const bottomDrives = DRIVEWAYS
+    .filter((d) => !d.pad && d.y < iy1 && d.y + d.h >= iy1)
+    .concat([FOUNTAIN_ROAD[1]])
+    .sort((a, b) => a.x - b.x);
   eg.beginPath();
   eg.moveTo(ix0 + FIL, iy0);
   for (const d of topDrives) {
@@ -120,8 +127,12 @@ function buildWorld(scene) {
   eg.arc(ix1 - FIL, iy0 + FIL, FIL, -Math.PI / 2, 0, false);
   eg.lineTo(ix1, iy1 - FIL);
   eg.arc(ix1 - FIL, iy1 - FIL, FIL, 0, HALF, false);
-  eg.lineTo(mechDriveway.x + mechDriveway.w, iy1);
-  eg.moveTo(mechDriveway.x, iy1);
+  // bottom rim, drawn right-to-left with a break at each driveway mouth
+  for (let i = bottomDrives.length - 1; i >= 0; i--) {
+    const d = bottomDrives[i];
+    eg.lineTo(d.x + d.w, iy1);
+    eg.moveTo(d.x, iy1);
+  }
   eg.lineTo(ix0 + FIL, iy1);
   eg.arc(ix0 + FIL, iy1 - FIL, FIL, HALF, Math.PI, false);
   eg.lineTo(ix0, iy0 + FIL);
@@ -143,6 +154,38 @@ function buildWorld(scene) {
     eg.lineBetween(d.x + 1.5, y0, d.x + 1.5, y1);
     eg.lineBetween(d.x + d.w - 1.5, y0, d.x + d.w - 1.5, y1);
   }
+
+  // Fountain spur side lines: from the road rim to the circular plaza edge
+  const plazaR = 150;
+  for (const spur of [FOUNTAIN_ROAD[0], FOUNTAIN_ROAD[1]]) {
+    for (const lx of [spur.x + 1.5, spur.x + spur.w - 1.5]) {
+      const dx = lx - FOUNTAIN.x;
+      const dy = Math.sqrt(plazaR * plazaR - dx * dx);
+      if (spur.y < FOUNTAIN.y) {
+        eg.lineBetween(lx, iy0, lx, FOUNTAIN.y - dy);
+      } else {
+        eg.lineBetween(lx, iy1, lx, FOUNTAIN.y + dy);
+      }
+    }
+  }
+
+  // fountain plaza (§6.1): circular dirt plaza with a stone rim, the fountain
+  // basin at its centre, and shimmering water sparkles
+  const plaza = scene.add.graphics().setDepth(-28.5);
+  plaza.fillStyle(0xa07850, 1);
+  plaza.fillCircle(FOUNTAIN.x, FOUNTAIN.y, plazaR);
+  plaza.fillStyle(0x8e6c45, 1);
+  for (let i = 0; i < 70; i++) {
+    const a = ((i * 137) % 360) * Math.PI / 180;
+    const r = plazaR * 0.2 + plazaR * 0.75 * (((i * 61) % 100) / 100);
+    plaza.fillRect(FOUNTAIN.x + Math.cos(a) * r - 1, FOUNTAIN.y + Math.sin(a) * r - 1, 2, 2);
+  }
+  // stone rim around the plaza edge
+  plaza.lineStyle(4, 0x8d8172, 1);
+  plaza.strokeCircle(FOUNTAIN.x, FOUNTAIN.y, plazaR - 2);
+  plaza.lineStyle(1, 0x6d6154, 0.8);
+  plaza.strokeCircle(FOUNTAIN.x, FOUNTAIN.y, plazaR - 5);
+  scene.add.image(FOUNTAIN.x, FOUNTAIN.y, 'fountain').setDepth(3);
 
   // canyon walls
   const W = WORLD.wall;
@@ -184,6 +227,215 @@ function buildWorld(scene) {
   scene.add.image(INTERACT.gas.x, INTERACT.gas.y, 'pump').setDepth(3);
 }
 
+// ---------------------------------------------------------------- fountain plaza menu (§6.2)
+
+const FM_HOLD = 5; // seconds of E held to activate the selected item
+const FM_LABELS = ['RACE', 'TAG', 'STOP', 'RESTART'];
+
+// the touch overlay's 1-4 buttons double as menu selectors while the panel
+// is open — relabel them so the mapping is obvious on a phone
+function relabelTouchCars(open) {
+  if (!document.documentElement.classList.contains('touch-mode')) return;
+  const labels = open ? ['RACE', 'TAG', 'STOP', 'RST'] : ['1', '2', '3', '4'];
+  for (let i = 0; i < 4; i++) {
+    const el = document.querySelector('[data-touch="car' + (i + 1) + '"]');
+    if (el) el.textContent = labels[i];
+  }
+}
+
+// one shared DOM panel: it mirrors the first seat whose menu is open
+function renderFountainMenu(scene) {
+  const el = document.getElementById('fountainMenu');
+  if (!el) return;
+  const local = scene.locals.find((l) => l.fmOpen);
+  if (!local) {
+    el.classList.add('hidden');
+    return;
+  }
+  el.classList.remove('hidden');
+  const items = el.querySelectorAll('.fm-item');
+  for (let i = 0; i < items.length; i++) {
+    items[i].classList.toggle('sel', i === local.fmSel);
+  }
+  const fill = el.querySelector('.fm-fill');
+  if (fill) fill.style.width = Math.round(Phaser.Math.Clamp(local.fmFill, 0, 1) * 100) + '%';
+  const hint = el.querySelector('.fm-hint');
+  if (hint && hint.textContent !== local.fmHint) hint.textContent = local.fmHint;
+}
+
+function closeFountainMenu(scene, local) {
+  if (!local.fmOpen) return;
+  local.fmOpen = false;
+  local.fmHold = 0;
+  relabelTouchCars(false);
+  renderFountainMenu(scene);
+}
+
+// ---------------------------------------------------------------- staging AI (§6.3)
+
+function wrapAngleA(a) {
+  while (a > Math.PI) a -= Math.PI * 2;
+  while (a < -Math.PI) a += Math.PI * 2;
+  return a;
+}
+
+// Point-to-point convoy driver: every client drives its own seat toward the
+// grid slot the server assigned (aiFull replaces all pedals, so player input
+// is ignored). Stuck crawling for 1.2 s → ghost phase-through until the slot
+// is reached, which guarantees no multi-player deadlock. Arrived cars hold
+// the slot with the handbrake, facing the race direction.
+function updateStagingAI(scene, local, dt) {
+  const target = local.stageTarget;
+  if (!target) return;
+  const player = local.player;
+  const dx = target.x - player.container.x;
+  const dy = target.y - player.container.y;
+  const dist = Math.hypot(dx, dy);
+
+  if (dist <= 26) {
+    player.ghost = false;
+    local.stageStuck = 0;
+    const err = wrapAngleA(target.heading - player.heading);
+    local.aiCmd = {
+      throttle: 0,
+      steer: Phaser.Math.Clamp(err * 3, -1, 1),
+      handbrake: 1,
+    };
+    local.aiFull = true;
+    return;
+  }
+
+  // stuck check: crawling toward the slot for 1.2 s → phase through traffic;
+  // once ghosted, the car stays ghosted until it reaches its slot (§6.3)
+  if (Math.abs(player.speed || 0) < 5) {
+    local.stageStuck += dt;
+    if (local.stageStuck >= 1.2) player.ghost = true;
+  } else if (!player.ghost) {
+    local.stageStuck = 0;
+  }
+
+  const want = Math.atan2(dx, -dy);
+  const err = wrapAngleA(want - player.heading);
+  const sharp = Math.abs(err) > 0.85;
+  local.aiCmd = {
+    // ease off (or reverse briefly) when a sharp corner is close and fast
+    throttle: sharp && Math.abs(player.speed || 0) > 110 ? -0.5 : 1,
+    steer: Phaser.Math.Clamp(err * 2.4, -1, 1),
+    handbrake: 0,
+  };
+  local.aiFull = true;
+}
+
+// ---------------------------------------------------------------- race results (§6.4)
+
+function fmtRaceTime(ft) {
+  const t = Math.max(0, Number(ft) || 0);
+  const m = Math.floor(t / 60);
+  const s = t - m * 60;
+  if (m > 0) return m + ':' + (s < 10 ? '0' : '') + s.toFixed(2);
+  return s.toFixed(2) + 's';
+}
+
+// DOM results panel: finishers by time, DNFs last, auto-closed by modeEnd
+function renderRaceResults(scene) {
+  const el = document.getElementById('raceResults');
+  if (!el) return;
+  const results = scene.raceResults;
+  if (!results || !results.length) {
+    el.classList.add('hidden');
+    return;
+  }
+  const title = el.querySelector('.rr-title');
+  if (title) title.textContent = 'RACE RESULTS';
+  const rows = el.querySelector('.rr-rows');
+  if (rows) {
+    rows.textContent = '';
+    for (const r of results) {
+      const div = document.createElement('div');
+      div.className = 'rr-row' + (r.fin ? '' : ' dnf');
+      div.textContent = r.pos + '.  ' + r.name + '  —  ' + (r.fin ? fmtRaceTime(r.ft) : 'DNF');
+      rows.appendChild(div);
+    }
+  }
+  el.classList.remove('hidden');
+}
+
+function updateFountainMenu(scene, local, dt, interact, speed, hud) {
+  const inp = local.input;
+
+  if (!local.fmOpen) {
+    // just activated a mode and are still parked here: brief cooldown so the
+    // panel doesn't pop back open before the server's mode broadcast lands
+    if (local.fmCooldown > 0) {
+      local.fmCooldown -= dt;
+      return;
+    }
+    local.fmOpen = true;
+    local.fmHold = 0;
+    relabelTouchCars(true);
+  }
+
+  // keys 1-4 select menu items — the shop's press-drain is skipped while the
+  // menu is open, so these presses arrive here
+  const carKeys = ['car1', 'car2', 'car3', 'car4'];
+  for (let i = 0; i < carKeys.length; i++) {
+    if (inp.pressed(carKeys[i]) && local.fmSel !== i) {
+      local.fmSel = i;
+      local.fmHold = 0;
+      if (window.DustAudio) DustAudio.blip(560 + i * 70, { level: 0.14, duration: 0.05 });
+    }
+  }
+
+  const binds = DustKeys.bindsFor(local.seat);
+  const interactName = prettyKeyName(binds.interact.code);
+  const stopped = speed <= 45;
+  const online = local.net && local.net.joined ? local.net.online : 0;
+  const modeActive = !!scene.modeInfo;
+  const sel = local.fmSel;
+
+  let hint;
+  let canActivate = false;
+  if (online < 2) {
+    // MP-only: a solo driver at the fountain gets the refusal, not a mode
+    hint = 'NEED 2+ DRIVERS';
+  } else if (!stopped) {
+    hint = 'STOP AT THE PLAZA';
+  } else if (sel <= 1 && modeActive) {
+    hint = 'MODE ALREADY RUNNING';
+  } else if (sel >= 2 && !modeActive) {
+    hint = 'NO MODE RUNNING';
+  } else {
+    hint = 'HOLD ' + interactName + ' — ' + FM_LABELS[sel];
+    canActivate = true;
+  }
+
+  if (interact && canActivate) {
+    local.fmHold += dt;
+    if (local.fmHold >= FM_HOLD) {
+      local.fmHold = 0;
+      local.fmOpen = false;
+      local.fmCooldown = 2;
+      relabelTouchCars(false);
+      renderFountainMenu(scene);
+      const net = local.net;
+      if (net) {
+        net.sendMode(
+          sel === 2 ? 'stop' : sel === 3 ? 'restart' : 'start',
+          sel === 0 ? 'race' : sel === 1 ? 'tag' : null
+        );
+      }
+      if (window.DustAudio) DustAudio.blip(880, { level: 0.3, duration: 0.2 });
+      return;
+    }
+  } else {
+    local.fmHold = 0; // release cancels
+  }
+
+  local.fmHint = hint;
+  local.fmFill = local.fmHold / FM_HOLD;
+  renderFountainMenu(scene);
+}
+
 function handleInteractions(scene, local, dt) {
   const player = local.player;
   const inp = local.input;
@@ -207,6 +459,15 @@ function handleInteractions(scene, local, dt) {
   const boostName = prettyKeyName(binds.boost.code);
 
   hud.prompt = '';
+
+  // Fountain plaza (§6.2): proximity opens the mode menu and 1-4 become its
+  // selectors, so the car-switch press drain must not run near the fountain
+  const nearFountain = Math.hypot(px - FOUNTAIN.x, py - FOUNTAIN.y) < INTERACT.fountain.r;
+  if (nearFountain) {
+    updateFountainMenu(scene, local, dt, interact, speed, hud);
+    return;
+  }
+  closeFountainMenu(scene, local);
 
   const carKeys = ['car1', 'car2', 'car3', 'car4'];
   const canSwitch = nearMech && speed <= 45;
@@ -351,12 +612,40 @@ class DustValleyScene extends Phaser.Scene {
 
     this.state = createGameState();
     this.skids = [];
+    this.projectiles = [];
+    // fountain mode state (§6.2–6.5): null in free roam, else
+    // { kind: 'race' | 'tag', phase } — tag carries it / tagUntil, race
+    // carries raceSlots / raceTotal / countdown / raceResults
+    this.modeInfo = null;
+    this.tagIt = null;
+    this.tagUntil = 0;
+    this.raceSlots = null;
+    this.raceTotal = 0;
+    this.countdown = null;
+    this.raceResults = null;
 
     this.cameras.main.setBounds(0, 0, WORLD.width, WORLD.height);
     this.cameras.main.setBackgroundColor('#d4a56a');
     this.cameras.main.setRoundPixels(true);
 
     buildWorld(this);
+
+    // race gate rings (§6.4): hidden until a race runs — gate 0 (finish /
+    // start) is gold, the next gate for any racer pulses
+    this.gateFx = RACE_GATES.map((g, i) => {
+      const gfx = this.add.graphics().setDepth(2).setVisible(false);
+      gfx.lineStyle(3, i === 0 ? 0xffe066 : 0xf0e2c0, 0.9);
+      gfx.strokeCircle(g.x, g.y, 54);
+      gfx.lineStyle(1, i === 0 ? 0xffe066 : 0xf0e2c0, 0.4);
+      gfx.strokeCircle(g.x, g.y, 60);
+      return gfx;
+    });
+    this.gateFinish = this.add.text(RACE_GATES[0].x, RACE_GATES[0].y - 70, 'FINISH', {
+      fontFamily: 'monospace', fontSize: '9px', color: '#ffe066',
+    }).setOrigin(0.5, 1).setDepth(3).setVisible(false);
+    // pulsing rings marking each seat's next gate during a race (§6.4)
+    this.gatePulse = this.add.graphics().setDepth(2.4);
+    this.goFlash = 0;
 
     // warm golden-hour wash over the world, under the HUD
     this.add.rectangle(GAME_WIDTH / 2, GAME_HEIGHT / 2, GAME_WIDTH, GAME_HEIGHT, 0xffb066, 0.05)
@@ -418,6 +707,32 @@ class DustValleyScene extends Phaser.Scene {
       tint: 0xc8a878,
       quantity: 1,
       frequency: -1,
+    }).setDepth(9);
+
+    // cannon blast (§6.6): hot orange spark burst at the explosion point
+    this.blastBurst = this.add.particles(0, 0, 'dust', {
+      lifespan: 500,
+      speed: { min: 60, max: 190 },
+      angle: { min: 0, max: 360 },
+      scale: { start: 1.6, end: 0 },
+      alpha: { start: 1, end: 0 },
+      tint: [0xffd24a, 0xffa03a, 0xff5a2a],
+      blendMode: 'ADD',
+      quantity: 1,
+      frequency: -1,
+    }).setDepth(9);
+
+    // fountain shimmer: soft blue sparkles rising off the water (§6.1)
+    this.fountainShimmer = this.add.particles(FOUNTAIN.x, FOUNTAIN.y, 'dust', {
+      lifespan: 900,
+      speed: { min: 3, max: 12 },
+      angle: { min: 250, max: 290 },
+      scale: { start: 0.7, end: 0 },
+      alpha: { start: 0.5, end: 0 },
+      tint: 0xaad8ee,
+      blendMode: 'ADD',
+      frequency: 130,
+      emitZone: { type: 'random', source: new Phaser.Geom.Circle(0, 0, 26), quantity: 1 },
     }).setDepth(9);
 
     this.traffic = createTraffic(this);
@@ -503,8 +818,190 @@ class DustValleyScene extends Phaser.Scene {
     net.on('bump', (msg) => this.onNetBump(seat, msg));
     net.on('hit', (msg) => this.onNetHit(seat, msg));
     net.on('crash', (msg) => this.onNetCrash(seat, msg));
+    // cannon blasts are world events: one shared handler, applied to every
+    // local seat by applyBlast()
+    if (seat === 0) net.on('blast', (msg) => this.onNetBlast(msg));
+    // fountain mode events (§6.2–6.5): scene-wide state, one handler each —
+    // seat 0's connection is canonical, both seats see the same broadcasts
+    if (seat === 0) {
+      net.on('mode', (msg) => this.onNetMode(msg));
+      net.on('stage', (msg) => this.onNetStage(msg));
+      net.on('countdown', (msg) => this.onNetCountdown(msg));
+      net.on('go', () => this.onNetGo());
+      net.on('tagged', (msg) => this.onNetTagged(msg));
+      net.on('raceEnd', (msg) => this.onNetRaceEnd(msg));
+      net.on('modeEnd', () => this.onNetModeEnd());
+    }
     net.on('offline', () => this.onNetOffline(seat));
     if (seat === 0) net.on('offline-mode', () => this.enterOfflineMode());
+  }
+
+  onNetBlast(msg) {
+    const x = Number(msg.x);
+    const y = Number(msg.y);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+    // the shooter already saw its own burst at detonate time — only emit the
+    // visual here for everyone else
+    const mine = this.locals.some((l) => l.net && l.net.playerId === msg.by);
+    if (!mine && this.blastBurst) this.blastBurst.emitParticleAt(x, y, 20);
+    applyBlast(this, x, y, msg.by || null);
+  }
+
+  // ------------------------------------------------- fountain mode state (§6.2–6.5)
+
+  // {mode:'race'|'tag', phase} — the server never sends a null mode; endings
+  // come as 'modeEnd'
+  onNetMode(msg) {
+    if (!msg || !msg.mode) { this.onNetModeEnd(); return; }
+    if (msg.mode === 'tag') {
+      this.modeInfo = { kind: 'tag', phase: 'racing' };
+      this.raceSlots = null;
+      this.raceTotal = 0;
+      this.raceResults = null;
+      renderRaceResults(this);
+      this.tagIt = msg.it || null;
+      this.tagUntil = performance.now() / 1000 + (Number(msg.until) || 90);
+      for (const local of this.locals) this.disarmStaging(local);
+    } else if (msg.mode === 'race') {
+      this.modeInfo = { kind: 'race', phase: msg.phase || 'stage' };
+      this.tagIt = null;
+      this.raceResults = null;
+      renderRaceResults(this);
+      // staging slots arrive in the 'stage' message that follows; phase
+      // changes here must not disturb the armed convoy drivers
+    }
+    this.updateGateFx();
+  }
+
+  onNetStage(msg) {
+    this.modeInfo = { kind: 'race', phase: 'stage' };
+    this.raceSlots = (Array.isArray(msg && msg.slots) ? msg.slots : [])
+      .filter((s) => s && typeof s.id === 'string')
+      .map((s) => ({
+        id: s.id,
+        x: Number(s.x) || 0,
+        y: Number(s.y) || 0,
+        heading: Number.isFinite(Number(s.heading)) ? Number(s.heading) : 0,
+      }));
+    this.raceTotal = this.raceSlots.length;
+    this.countdown = null;
+    this.goFlash = 0;
+    this.raceResults = null;
+    renderRaceResults(this);
+    for (const local of this.locals) this.armStaging(local);
+    this.updateGateFx();
+    if (window.DustAudio) DustAudio.blip(440, { level: 0.2, duration: 0.15 });
+  }
+
+  onNetCountdown(msg) {
+    const n = Number(msg && msg.n);
+    if (!Number.isFinite(n) || n < 1 || n > 3) return;
+    if (this.modeInfo && this.modeInfo.kind === 'race') this.modeInfo.phase = 'countdown';
+    this.countdown = n;
+    if (window.DustAudio) DustAudio.blip(660, { level: 0.3, duration: 0.12 });
+  }
+
+  onNetGo() {
+    this.countdown = null;
+    this.goFlash = 1.2;
+    if (this.modeInfo && this.modeInfo.kind === 'race') this.modeInfo.phase = 'racing';
+    for (const local of this.locals) this.disarmStaging(local);
+    this.updateGateFx();
+    if (window.DustAudio) DustAudio.blip(990, { level: 0.4, duration: 0.35 });
+  }
+
+  onNetTagged(msg) {
+    if (!this.modeInfo || this.modeInfo.kind !== 'tag') return;
+    const to = msg && msg.to;
+    const reset = !!to && to === (msg && msg.from); // round expired: IT keeps the role
+    this.tagIt = to || null;
+    this.tagUntil = performance.now() / 1000 + (Number(msg && msg.until) || 90);
+    const seat = this.locals.findIndex((l) => l.net && l.net.playerId === to);
+    if (window.DustAudio) {
+      DustAudio.blip(reset ? 520 : seat >= 0 ? 880 : 300, { level: 0.25, duration: 0.18 });
+    }
+    if (seat >= 0 && !reset && this.showPopup) this.showPopup('YOU ARE IT', seat);
+  }
+
+  onNetRaceEnd(msg) {
+    if (!this.modeInfo || this.modeInfo.kind !== 'race') return;
+    this.modeInfo.phase = 'results';
+    this.raceResults = (Array.isArray(msg && msg.results) ? msg.results : [])
+      .map((r) => ({
+        id: r.id,
+        name: (r && r.name) || '???',
+        pos: Number(r && r.pos) || 0,
+        fin: !!(r && r.fin),
+        ft: Number(r && r.ft) || 0,
+      }));
+    renderRaceResults(this);
+    if (window.DustAudio) DustAudio.blip(784, { level: 0.3, duration: 0.4 });
+  }
+
+  onNetModeEnd() {
+    this.modeInfo = null;
+    this.tagIt = null;
+    this.tagUntil = 0;
+    this.raceSlots = null;
+    this.raceTotal = 0;
+    this.countdown = null;
+    this.goFlash = 0;
+    this.raceResults = null;
+    renderRaceResults(this);
+    for (const local of this.locals) this.disarmStaging(local);
+    this.updateGateFx();
+    if (window.DustAudio) DustAudio.blip(392, { level: 0.2, duration: 0.25 });
+  }
+
+  // point this seat's staging AI at the grid slot the server assigned
+  armStaging(local) {
+    const id = local.net && local.net.playerId;
+    const slot = id ? (this.raceSlots || []).find((s) => s.id === id) : null;
+    local.staging = !!slot;
+    local.stageTarget = slot ? { x: slot.x, y: slot.y, heading: slot.heading } : null;
+    local.stageIndex = slot ? (this.raceSlots || []).indexOf(slot) : 0;
+    local.stageStuck = 0;
+    local.player.ghost = false;
+  }
+
+  disarmStaging(local) {
+    local.staging = false;
+    local.stageTarget = null;
+    local.stageStuck = 0;
+    local.aiCmd = null;
+    local.ai = null;
+    local.aiFull = false;
+    local.player.ghost = false;
+  }
+
+  // gate rings + FINISH sign: up for every race phase except staging
+  updateGateFx() {
+    const info = this.modeInfo;
+    const on = !!info && info.kind === 'race' && info.phase !== 'stage';
+    for (const fx of this.gateFx) fx.setVisible(on);
+    this.gateFinish.setVisible(on);
+    if (!on && this.gatePulse) this.gatePulse.clear();
+  }
+
+  // pulsing rings on each seat's next gate (§6.4): drawn every frame from the
+  // seat's own snapshot row (seat 1 gold, seat 2 cyan)
+  updateRaceFx() {
+    const g = this.gatePulse;
+    if (!g) return;
+    g.clear();
+    const info = this.modeInfo;
+    if (!info || info.kind !== 'race' || info.phase === 'stage') return;
+    const pulse = 0.5 + 0.5 * Math.sin(performance.now() / 1000 * 6);
+    const cols = [0xffe066, 0x7fe0f0];
+    for (let i = 0; i < this.locals.length; i++) {
+      const local = this.locals[i];
+      const id = local.net && local.net.playerId;
+      const row = id ? this.remotes.row(id) : null;
+      if (!row || row.fin) continue;
+      const gate = RACE_GATES[row.gate | 0] || RACE_GATES[0];
+      g.lineStyle(2, cols[i] || cols[0], 0.3 + 0.5 * pulse);
+      g.strokeCircle(gate.x, gate.y, 44 + pulse * 14);
+    }
   }
 
   // add local seat 2 (split-screen). Called by the join panel before it
@@ -634,6 +1131,44 @@ class DustValleyScene extends Phaser.Scene {
     this.remotes.applyWelcome(msg);
     this.onlineInfo[seat] = { online: msg.online || 1, max: msg.max || 10, connected: true };
 
+    // joining mid-mode (§6.3): pick up the live mode state so the HUD and the
+    // staging AI know where the room already is
+    if (msg.mode === 'tag') {
+      this.modeInfo = { kind: 'tag', phase: 'racing' };
+      this.raceSlots = null;
+      this.raceTotal = 0;
+      this.raceResults = null;
+      renderRaceResults(this);
+      this.tagIt = msg.it || null;
+      this.tagUntil = performance.now() / 1000 + (Number(msg.until) || 0);
+      for (const l of this.locals) this.disarmStaging(l);
+    } else if (msg.mode === 'race') {
+      this.modeInfo = { kind: 'race', phase: msg.phase || 'stage' };
+      this.tagIt = null;
+      this.raceResults = null;
+      renderRaceResults(this);
+      this.raceSlots = (Array.isArray(msg.stageSlots) ? msg.stageSlots : [])
+        .filter((s) => s && typeof s.id === 'string')
+        .map((s) => ({
+          id: s.id,
+          x: Number(s.x) || 0,
+          y: Number(s.y) || 0,
+          heading: Number.isFinite(Number(s.heading)) ? Number(s.heading) : 0,
+        }));
+      this.raceTotal = this.raceSlots.length;
+      this.countdown = null;
+      this.goFlash = 0;
+      if (this.modeInfo.phase === 'countdown') {
+        this.countdown = Math.max(1, Number(msg.countdown) || 1);
+      }
+      const convoy = this.modeInfo.phase === 'stage' || this.modeInfo.phase === 'countdown';
+      for (const l of this.locals) {
+        if (convoy) this.armStaging(l);
+        else this.disarmStaging(l);
+      }
+    }
+    this.updateGateFx();
+
     // joining online drops into the game too — same title-screen trap as
     // offline mode (the ENTER/SPACE prompt never reaches a focused input)
     if (this.state.mode === 'title') this.startGame();
@@ -709,6 +1244,18 @@ class DustValleyScene extends Phaser.Scene {
     this.remotes.setSelfIds([]);
     for (const ai of this.traffic) ai.container.setVisible(true);
     this.onlineInfo = [null, null];
+    // the connection is gone, so any running fountain mode dies with it
+    this.modeInfo = null;
+    this.tagIt = null;
+    this.tagUntil = 0;
+    this.raceSlots = null;
+    this.raceTotal = 0;
+    this.countdown = null;
+    this.goFlash = 0;
+    this.raceResults = null;
+    renderRaceResults(this);
+    for (const local of this.locals) this.disarmStaging(local);
+    this.updateGateFx();
     // clicking "play offline instead" drops straight into the game — the old
     // flow left the player staring at the title screen waiting for an
     // ENTER/SPACE press that the focused name input could swallow
@@ -773,11 +1320,17 @@ class DustValleyScene extends Phaser.Scene {
     }
 
     this.state.elapsed += dt;
+    if (this.goFlash > 0) this.goFlash = Math.max(0, this.goFlash - dt);
     for (const local of this.locals) {
-      // AI driver (kid / assist mode): the autopilot writes local.aiCmd,
-      // which updatePlayer reads — fully in kid mode, steering-only in
-      // assistant driver mode
-      if (window.DustAutopilot && DustAutopilot.enabled(local.seat)) {
+      // staging convoy driver (§6.3): the AI holds this seat's pedals until
+      // GO, so it must run before the autopilot/clear block below — that
+      // block would otherwise wipe its commands every frame
+      if (local.staging && local.stageTarget) {
+        updateStagingAI(this, local, dt);
+      } else if (window.DustAutopilot && DustAutopilot.enabled(local.seat)) {
+        // AI driver (kid / assist mode): the autopilot writes local.aiCmd,
+        // which updatePlayer reads — fully in kid mode, steering-only in
+        // assistant driver mode
         DustAutopilot.update(this, local, dt);
       } else if (local.aiCmd) {
         local.aiCmd = null;
@@ -787,6 +1340,8 @@ class DustValleyScene extends Phaser.Scene {
       updatePlayer(this, local, dt);
     }
     collideLocals(this, this.locals);
+    updateProjectiles(this, dt);
+    this.updateRaceFx();
     if (!this.multiplayer) updateTraffic(this, this.traffic, this.locals, dt);
 
     for (const local of this.locals) {

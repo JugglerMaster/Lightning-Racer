@@ -14,6 +14,7 @@ import argparse
 import asyncio
 import json
 import math
+import random
 import re
 import socket
 import time
@@ -38,6 +39,22 @@ PLAYER_AI_RR = PLAYER_RADIUS + AI_RADIUS
 AI_RR = AI_RADIUS * 2
 CRASH_RADIUS = 650
 
+# ---- fountain plaza modes (§6 of PLAN.md) ----
+FOUNTAIN_X, FOUNTAIN_Y, FOUNTAIN_R = 1600, 1200, 130
+# the dirt loop, clockwise — gate 0 is the finish / start line
+RACE_GATES = [(1400, 400), (2950, 400), (2950, 1800), (1600, 1800), (350, 1800), (350, 400)]
+GATE_R = 90
+LAPS = 3
+GATE_MIN_GAP = 1.2      # seconds — anti-teleport sanity between gate passes
+STAGE_TIMEOUT = 20.0    # seconds to fill the grid before the countdown runs
+STAGE_ARRIVE_R = 30
+COUNTDOWN_STEP = 1.0
+TAG_RADIUS = 60         # tag = sustained contact inside this radius
+TAG_CONTACT = 0.15      # seconds of contact before roles swap
+TAG_ROUND = 90.0        # IT must land a tag before the round resets
+BLAST_SANITY = 300      # a blast further than this from its sender is clamped
+RACE_RESULT_HOLD = 6.0  # seconds the results stay up before free roam
+
 AI_WAYPOINTS = [(350, 400), (2950, 400), (2950, 1800), (350, 1800)]
 AI_DEFS = [
     {"id": "a0", "key": "ai_comet", "name": "Comet", "x": 900, "y": 400, "heading": math.pi / 2, "cruise": 175, "wp": 1},
@@ -45,6 +62,12 @@ AI_DEFS = [
     {"id": "a2", "key": "ai_mosey", "name": "Mosey", "x": 2500, "y": 1800, "heading": -math.pi / 2, "cruise": 140, "wp": 3},
     {"id": "a3", "key": "ai_ridge", "name": "Ridge", "x": 350, "y": 1200, "heading": 0, "cruise": 150, "wp": 0},
 ]
+
+# Staging grid (§6.3): a 2x5 formation on the top road facing east (the race
+# direction). Rows sit inside the road band (y 350..450), columns are 35 px
+# apart so staged cars never overlap each other's collision radius.
+GRID = [(1330 + 35 * col, row_y, math.pi / 2)
+        for row_y in (375, 425) for col in range(5)]
 
 # Ten spawn points spread around the loop, kept clear of the AI spawn spots.
 SPAWNS = [
@@ -118,7 +141,8 @@ def crash_car_key(car) -> str:
 class Player:
     __slots__ = (
         "id", "name", "car", "slot", "ws", "x", "y", "heading", "vx", "vy",
-        "joined", "bump_ready", "hit_ready", "sk", "dmg",
+        "joined", "bump_ready", "hit_ready", "sk", "dmg", "ab",
+        "pos", "gate", "lap", "fin", "ft", "arrived", "last_gate_at",
     )
 
     def __init__(self, player_id: str, name: str, car: str, slot: int, ws):
@@ -137,6 +161,17 @@ class Player:
         # sk = drifting/handbrake-slipping flag, dmg = damage 0..1
         self.sk = False
         self.dmg = 0.0
+        # ability flag (§6.6): 1 while an ability effect is active — the tag
+        # logic refuses swaps involving an untouchable Boulder
+        self.ab = False
+        # fountain mode state (§6.2-6.5), refreshed every tick while racing
+        self.pos = 0          # live race position (1-based), 0 when not racing
+        self.gate = 0         # index of the next gate to pass
+        self.lap = 1          # current lap (1-based)
+        self.fin = False      # finished the race
+        self.ft = 0.0         # finish time, seconds since GO
+        self.arrived = False  # staging: reached the assigned slot
+        self.last_gate_at = 0.0  # anti-teleport sanity between gate passes
 
     def public(self):
         return {
@@ -148,6 +183,14 @@ class Player:
             "heading": round(self.heading, 3),
             "sk": 1 if self.sk else 0,
             "dmg": round(self.dmg, 2),
+            "ab": 1 if self.ab else 0,
+            # race view for the owning client's HUD (POS / LAP) — harmless
+            # zeroes for everyone else
+            "pos": self.pos,
+            "gate": self.gate,
+            "lap": self.lap,
+            "fin": 1 if self.fin else 0,
+            "ft": round(self.ft, 2),
         }
 
 
@@ -174,6 +217,21 @@ class Game:
         self.pairs: dict[str, dict[str, float]] = {}
         self.crash_queue: list[tuple[float, float, float, str]] = []
 
+        # ---- fountain plaza mode state (§6.2-6.5) ----
+        # None | 'race' | 'tag'; phase: stage / countdown / racing / results
+        self.mode: str | None = None
+        self.mode_phase: str | None = None
+        self.mode_at = 0.0          # monotonic time the mode started
+        self.stage_slots: dict[str, int] = {}   # player id -> GRID index
+        self.stage_deadline = 0.0   # 20 s to fill the grid, then countdown
+        self.countdown_end = 0.0    # monotonic time of GO
+        self.countdown_shown = 0    # last integer broadcast (anti-dup)
+        self.go_at = 0.0            # monotonic time of GO (finish times)
+        self.results_at = 0.0       # when the results popup closes
+        self.it: str | None = None  # tag mode: the player holding "IT"
+        self.tag_round_end = 0.0    # monotonic time the 90 s round resets
+        self.tag_contact: dict[str, float] = {}  # "a|b" -> first contact time
+
     # ------------------------------------------------------------- roster
 
     def add_player(self, ws, raw_name, car: str):
@@ -187,22 +245,36 @@ class Game:
         player = Player(player_id, name, car, slot, ws)
         self.players[player_id] = player
         self.used_slots.add(slot)
+        # mid-race joiner (§6.3): auto-marked arrived and handed a free grid
+        # slot when one exists, so they simply flow into the running race
+        if self.mode == "race" and self.stage_slots:
+            used = set(self.stage_slots.values())
+            free = [i for i in range(len(GRID)) if i not in used]
+            if free:
+                self.stage_slots[player_id] = free[0]
+                player.arrived = True
+                player.gate = 1
+                player.lap = 1
+                player.last_gate_at = time.monotonic()
         return player
 
     def remove_player(self, player: Player):
         self.players.pop(player.id, None)
         self.used_slots.discard(player.slot)
+        self.stage_slots.pop(player.id, None)
         prefix = player.id + "|"
         suffix = "|" + player.id
         for key in [key for key in self.pairs if key.startswith(prefix) or key.endswith(suffix)]:
             self.pairs.pop(key, None)
+        for key in [key for key in self.tag_contact if key.startswith(prefix) or key.endswith(suffix)]:
+            self.tag_contact.pop(key, None)
 
     def joined_players(self):
         return [p for p in self.players.values() if p.joined]
 
     def welcome(self, player: Player):
         online = len(self.joined_players()) + (0 if player.joined else 1)
-        return {
+        data = {
             "t": "welcome",
             "id": player.id,
             "name": player.name,
@@ -218,6 +290,20 @@ class Game:
             "players": [p.public() for p in self.joined_players() if p is not player],
             "ai": self.ai_public(),
         }
+        # mid-mode joiner (§6.3): hand them the live mode state so their HUD
+        # picks up where the room already is
+        if self.mode is not None:
+            data["mode"] = self.mode
+            data["phase"] = self.mode_phase
+            now = time.monotonic()
+            if self.mode == "tag":
+                data["it"] = self.it
+                data["until"] = round(max(0.0, self.tag_round_end - now), 1)
+            else:
+                data["stageSlots"] = self.stage_slot_payload()
+                if self.mode_phase == "countdown":
+                    data["countdown"] = max(1, math.ceil(self.countdown_end - now))
+        return data
 
     def ai_public(self):
         return [
@@ -280,6 +366,314 @@ class Game:
             with suppress(Exception):
                 await player.ws.send_str(message)
 
+    async def broadcast_msg(self, payload):
+        """Send one arbitrary message to every joined player."""
+        message = compact(payload)
+        for player in self.joined_players():
+            if player.ws.closed:
+                continue
+            with suppress(Exception):
+                await player.ws.send_str(message)
+
+    async def send_others(self, player: Player, payload):
+        """Send one arbitrary message to every joined player except `player`."""
+        message = compact(payload)
+        for other in self.joined_players():
+            if other.id == player.id or other.ws.closed:
+                continue
+            with suppress(Exception):
+                await other.ws.send_str(message)
+
+    def stage_slot_payload(self):
+        """The staged grid as {id,x,y,heading} rows, ordered by slot index."""
+        rows = []
+        by_index = {}
+        for pid, index in self.stage_slots.items():
+            by_index.setdefault(index, pid)
+        for index in sorted(by_index):
+            gx, gy, gh = GRID[index]
+            pid = by_index[index]
+            rows.append({"id": pid, "x": gx, "y": gy, "heading": gh})
+        return rows
+
+    # ------------------------------------------------------- modes (§6 of PLAN)
+
+    def _racers(self):
+        """Players taking part in the current mode (stage-assigned, or all
+        joined players while a tag round runs — tag has no staging)."""
+        if self.stage_slots:
+            return [p for p in self.joined_players() if p.id in self.stage_slots]
+        return self.joined_players()
+
+    def progress(self, p: Player) -> int:
+        """Race standing key: laps done, then gates passed this lap. Gate 0 is
+        the finish line, so reaching it counts as all six gates for the lap."""
+        return (p.lap - 1) * 6 + (6 if p.gate == 0 else p.gate)
+
+    def _reset_race_fields(self, p: Player, now: float):
+        p.gate = 1          # the grid sits inside gate 0's radius
+        p.lap = 1
+        p.fin = False
+        p.ft = 0.0
+        p.pos = 0
+        p.arrived = False
+        p.last_gate_at = now
+
+    async def _start_race(self, now: float):
+        racers = self.joined_players()
+        if len(racers) < 2:
+            return
+        indices = random.sample(range(len(GRID)), len(racers))
+        self.stage_slots = {p.id: indices[i] for i, p in enumerate(racers)}
+        self.mode = "race"
+        self.mode_phase = "stage"
+        self.mode_at = now
+        self.stage_deadline = now + STAGE_TIMEOUT
+        for p in racers:
+            self._reset_race_fields(p, now)
+        await self.broadcast_msg({"t": "mode", "mode": "race", "phase": "stage"})
+        await self.broadcast_msg({"t": "stage", "slots": self.stage_slot_payload()})
+
+    async def _start_tag(self, now: float):
+        racers = self.joined_players()
+        if len(racers) < 2:
+            return
+        self.stage_slots = {}
+        self.mode = "tag"
+        self.mode_phase = "racing"
+        self.mode_at = now
+        self.it = random.choice([p.id for p in racers])
+        self.tag_round_end = now + TAG_ROUND
+        self.tag_contact.clear()
+        for p in racers:
+            p.gate = 0
+            p.lap = 1
+            p.fin = False
+            p.ft = 0.0
+            p.pos = 0
+        await self.broadcast_msg({
+            "t": "mode", "mode": "tag", "phase": "racing",
+            "it": self.it, "until": TAG_ROUND,
+        })
+
+    async def _end_mode(self, now: float):
+        self.mode = None
+        self.mode_phase = None
+        self.stage_slots = {}
+        self.it = None
+        self.tag_contact.clear()
+        for p in self.players.values():
+            p.gate = 0
+            p.lap = 1
+            p.fin = False
+            p.ft = 0.0
+            p.pos = 0
+            p.arrived = False
+        await self.broadcast_msg({"t": "modeEnd"})
+
+    async def _restart_mode(self, now: float):
+        if self.mode == "race":
+            await self._start_race(now)
+        elif self.mode == "tag":
+            await self._start_tag(now)
+
+    async def handle_mode(self, player: Player, data):
+        """{t:'mode', action:'start'|'stop'|'restart', mode} from the fountain."""
+        if not player.joined or not isinstance(data, dict):
+            return
+        action = data.get("action")
+        now = time.monotonic()
+        # only someone actually at the fountain may drive the modes
+        if math.hypot(player.x - FOUNTAIN_X, player.y - FOUNTAIN_Y) > FOUNTAIN_R:
+            return
+        if action == "start":
+            if self.mode is not None:
+                return
+            mode = data.get("mode")
+            if mode == "race":
+                await self._start_race(now)
+            elif mode == "tag":
+                await self._start_tag(now)
+        elif action == "stop":
+            if self.mode is not None:
+                await self._end_mode(now)
+        elif action == "restart":
+            if self.mode is not None:
+                await self._restart_mode(now)
+
+    async def handle_blast(self, player: Player, data):
+        """Relay a cannon blast, sanity-clamped near the shooter, skipping them."""
+        if not player.joined or not isinstance(data, dict):
+            return
+        x = clamp(number(data.get("x"), player.x), 0.0, float(WORLD_W))
+        y = clamp(number(data.get("y"), player.y), 0.0, float(WORLD_H))
+        dx, dy = x - player.x, y - player.y
+        distance = math.hypot(dx, dy)
+        if distance > BLAST_SANITY:
+            scale = BLAST_SANITY / distance
+            x = player.x + dx * scale
+            y = player.y + dy * scale
+        await self.send_others(player, {
+            "t": "blast", "x": round(x, 1), "y": round(y, 1), "by": player.id,
+        })
+
+    # ------------------------------------------------------------- mode ticks
+
+    async def update_mode(self, now: float):
+        """Per-tick mode arbitration, called from tick_loop after contacts."""
+        if self.mode is None:
+            return
+        if len(self.joined_players()) < 2:
+            # not enough drivers left — free roam again
+            await self._end_mode(now)
+            return
+        if self.mode == "race":
+            if self.mode_phase == "stage":
+                await self._tick_stage(now)
+            elif self.mode_phase == "countdown":
+                await self._tick_countdown(now)
+            elif self.mode_phase == "racing":
+                await self._tick_race(now)
+            elif self.mode_phase == "results":
+                if now >= self.results_at:
+                    await self._end_mode(now)
+        elif self.mode == "tag":
+            await self._tick_tag(now)
+
+    async def _tick_stage(self, now: float):
+        racers = self._racers()
+        pending = 0
+        for p in racers:
+            if p.arrived:
+                continue
+            gx, gy, _ = GRID[self.stage_slots[p.id]]
+            if math.hypot(p.x - gx, p.y - gy) <= STAGE_ARRIVE_R:
+                p.arrived = True
+            else:
+                pending += 1
+        if pending == 0 or now >= self.stage_deadline:
+            self.mode_phase = "countdown"
+            self.countdown_end = now + COUNTDOWN_STEP * 3
+            self.countdown_shown = 0
+            for p in racers:
+                p.arrived = True   # timeout cars start anyway
+            await self.broadcast_msg({"t": "mode", "mode": "race", "phase": "countdown"})
+
+    async def _tick_countdown(self, now: float):
+        remaining = self.countdown_end - now
+        n = math.ceil(remaining - 1e-6)   # 3, 2, 1, then GO
+        if 1 <= n <= 3 and n != self.countdown_shown:
+            self.countdown_shown = n
+            await self.broadcast_msg({"t": "countdown", "n": n})
+        if remaining <= 0:
+            self.mode_phase = "racing"
+            self.go_at = now
+            for p in self._racers():
+                p.gate = 1
+                p.lap = 1
+                p.fin = False
+                p.ft = 0.0
+                p.last_gate_at = now
+            await self.broadcast_msg({"t": "go"})
+            await self.broadcast_msg({"t": "mode", "mode": "race", "phase": "racing"})
+
+    async def _tick_race(self, now: float):
+        racers = self._racers()
+        for p in racers:
+            if self.mode_phase != "racing":
+                break   # first finisher ended it — no more gate checks
+            if p.fin or now - p.last_gate_at < GATE_MIN_GAP:
+                continue
+            gx, gy = RACE_GATES[p.gate]
+            if math.hypot(p.x - gx, p.y - gy) > GATE_R:
+                continue
+            p.last_gate_at = now
+            if p.gate == 0:
+                # crossed the finish line: one more lap done
+                p.lap += 1
+                if p.lap > LAPS:
+                    p.fin = True
+                    p.ft = now - self.go_at
+                    if self.mode_phase == "racing":
+                        await self._finish_race(now)
+                else:
+                    p.gate = 1
+            else:
+                p.gate = (p.gate + 1) % len(RACE_GATES)
+
+        # live standings: finishers by time, then everyone by progress
+        def standing(p):
+            if p.fin:
+                return (0, p.ft)
+            return (1, -self.progress(p))
+        ordered = sorted(racers, key=standing)
+        for i, p in enumerate(ordered):
+            p.pos = i + 1
+
+    async def _finish_race(self, now: float):
+        self.mode_phase = "results"
+        self.results_at = now + RACE_RESULT_HOLD
+        results = []
+        for i, p in enumerate(sorted(
+                self._racers(),
+                key=lambda q: (not q.fin, q.ft if q.fin else 0.0, -self.progress(q)))):
+            results.append({
+                "id": p.id, "name": p.name, "pos": i + 1,
+                "fin": 1 if p.fin else 0, "ft": round(p.ft, 2),
+            })
+        await self.broadcast_msg({"t": "raceEnd", "results": results})
+
+    async def _tick_tag(self, now: float):
+        racers = self._racers()
+        it = self.players.get(self.it) if self.it else None
+        if it is None or not it.joined:
+            # the IT left: hand the role to a random remaining driver
+            others = [p.id for p in racers if p.id != self.it]
+            if not others:
+                await self._end_mode(now)
+                return
+            old_it = self.it
+            self.it = random.choice(others)
+            self.tag_round_end = now + TAG_ROUND
+            self.tag_contact.clear()
+            await self.broadcast_msg({
+                "t": "tagged", "from": old_it, "to": self.it, "until": TAG_ROUND,
+            })
+            return
+
+        # round timer: IT must land a tag before it resets (IT stays IT)
+        if now >= self.tag_round_end:
+            self.tag_round_end = now + TAG_ROUND
+            self.tag_contact.clear()
+            await self.broadcast_msg({
+                "t": "tagged", "from": self.it, "to": self.it, "until": TAG_ROUND,
+            })
+
+        for p in racers:
+            if p.id == it.id:
+                continue
+            key = "|".join(sorted((it.id, p.id)))
+            if math.hypot(p.x - it.x, p.y - it.y) > TAG_RADIUS:
+                self.tag_contact.pop(key, None)
+                continue
+            first = self.tag_contact.get(key)
+            if first is None:
+                self.tag_contact[key] = now
+                continue
+            if now - first < TAG_CONTACT:
+                continue
+            # sustained contact — unless the runner is an untouchable Boulder
+            if p.car == "car_boulder" and p.ab:
+                continue
+            old_it = self.it
+            self.it = p.id
+            self.tag_round_end = now + TAG_ROUND
+            self.tag_contact.clear()
+            await self.broadcast_msg({
+                "t": "tagged", "from": old_it, "to": p.id, "until": TAG_ROUND,
+            })
+            break
+
     def handle_state(self, player: Player, data):
         if not player.joined or not isinstance(data, dict):
             return
@@ -293,6 +687,7 @@ class Game:
             player.car = car
         player.sk = bool(data.get("sk"))
         player.dmg = clamp(number(data.get("dmg"), player.dmg), 0.0, 1.0)
+        player.ab = bool(data.get("ab"))
 
     # ------------------------------------------------------------- AI
 
@@ -484,6 +879,7 @@ class Game:
                 await self.broadcast_crash(*crash)
             self.crash_queue.clear()
             await self.resolve_contacts(now)
+            await self.update_mode(now)
             await self.broadcast()
             elapsed = time.monotonic() - started
             await asyncio.sleep(max(0.001, TICK_DT - elapsed))
@@ -550,8 +946,14 @@ async def websocket_handler(request):
                     data = json.loads(message.data)
                 except (TypeError, ValueError):
                     continue
-                if isinstance(data, dict) and data.get("t") == "state":
-                    game.handle_state(player, data)
+                if isinstance(data, dict):
+                    kind = data.get("t")
+                    if kind == "state":
+                        game.handle_state(player, data)
+                    elif kind == "mode":
+                        await game.handle_mode(player, data)
+                    elif kind == "blast":
+                        await game.handle_blast(player, data)
             elif message.type == WSMsgType.ERROR:
                 break
     except asyncio.TimeoutError:

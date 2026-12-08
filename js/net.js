@@ -202,6 +202,40 @@ const DustNet = (() => {
           if (net.joined) emit('crash', msg);
           break;
         }
+        // fountain plaza modes (§6.2-6.5): the server arbitrates everything
+        // and broadcasts these; each client just reacts
+        case 'mode': {
+          if (net.joined) emit('mode', msg);
+          break;
+        }
+        case 'stage': {
+          if (net.joined) emit('stage', msg);
+          break;
+        }
+        case 'countdown': {
+          if (net.joined) emit('countdown', msg);
+          break;
+        }
+        case 'go': {
+          if (net.joined) emit('go', msg);
+          break;
+        }
+        case 'blast': {
+          if (net.joined) emit('blast', msg);
+          break;
+        }
+        case 'tagged': {
+          if (net.joined) emit('tagged', msg);
+          break;
+        }
+        case 'raceEnd': {
+          if (net.joined) emit('raceEnd', msg);
+          break;
+        }
+        case 'modeEnd': {
+          if (net.joined) emit('modeEnd', msg);
+          break;
+        }
         case 'full': {
           net._full = true;
           net.joined = false;
@@ -315,7 +349,28 @@ const DustNet = (() => {
         sk: player.drifting ? 1 : 0,
         dmg: rosterCar && Number.isFinite(rosterCar.damage)
           ? Math.round(rosterCar.damage * 100) / 100 : 0,
+        // ability flag (§6.6): the server uses it for tag exemptions and
+        // blast rules; other clients use it for the glow
+        ab: player.abilityActive > 0 ? 1 : 0,
       }));
+    }
+
+    // fire a cannon blast (§6.6): the server sanity-clamps the point and
+    // relays {t:'blast', x, y, by} to everyone
+    function sendBlast(x, y) {
+      if (!net.joined || !net.ws || net.ws.readyState !== WebSocket.OPEN) return;
+      net.ws.send(JSON.stringify({
+        t: 'blast',
+        x: Math.round(x * 10) / 10,
+        y: Math.round(y * 10) / 10,
+      }));
+    }
+
+    // fountain menu (§6.2): ask the server to start / stop / restart a mode
+    function sendMode(action, mode) {
+      if (!net.joined || !net.ws || net.ws.readyState !== WebSocket.OPEN) return false;
+      net.ws.send(JSON.stringify({ t: 'mode', action, mode: mode || null }));
+      return true;
     }
 
     function emitOfflineMode() {
@@ -329,6 +384,8 @@ const DustNet = (() => {
       retry,
       reset,
       sendState,
+      sendBlast,
+      sendMode,
       setCar,
       emitOfflineMode,
       get joined() { return net.joined; },

@@ -44,6 +44,7 @@
     #tcTop { position: fixed; top: 8px; left: 10px; display: flex; gap: 6px; }
     #tcTop button { width: 44px; height: 40px; font-size: 10px; letter-spacing: 1px; }
     #tcTop button[data-touch="interact"],
+    #tcTop button[data-touch="ability"],
     #tcTop button[data-touch="boost"],
     #tcTop button[data-touch="handbrake"] { width: 56px; }
     #tcTop button[data-touch="move"] { width: 48px; }
@@ -65,6 +66,7 @@
       #tcTop { gap: 4px; }
       #tcTop button { width: 38px; height: 34px; font-size: 9px; }
       #tcTop button[data-touch="interact"],
+      #tcTop button[data-touch="ability"],
       #tcTop button[data-touch="boost"],
       #tcTop button[data-touch="handbrake"] { width: 48px; }
       #tcSteer button { width: 60px; height: 60px; font-size: 20px; }
@@ -311,6 +313,98 @@
     #pauseButtons button:active { transform: translateY(1px); border-bottom-width: 2px; }
     #pauseMenu { background: #8a7a62; }
     #pauseMenu:hover { background: #a89070; }
+
+    /* ---- fountain plaza menu + race results (§6.2 / §6.4) ---- */
+    #fountainMenu {
+      position: fixed; left: 50%; top: 44%; transform: translate(-50%, -50%);
+      z-index: 18;
+      font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+      color: #e8e2d4;
+      pointer-events: none;
+      -webkit-user-select: none; user-select: none;
+    }
+    #fountainMenu.hidden { display: none; }
+    #fountainMenu .fm-panel {
+      width: 236px;
+      padding: 12px 16px 13px;
+      background: rgba(26, 20, 16, 0.92);
+      border: 2px solid #c8b48a;
+      box-shadow: 0 0 0 3px #1a1410, 0 10px 30px rgba(0,0,0,0.55);
+    }
+    #fountainMenu .fm-title {
+      font-size: 10px; letter-spacing: 3px; text-align: center;
+      color: #f0b060; margin-bottom: 9px;
+    }
+    #fountainMenu .fm-item {
+      display: flex; align-items: center; gap: 9px;
+      padding: 4px 7px;
+      font-size: 11px; letter-spacing: 1px;
+      color: #a89070;
+    }
+    #fountainMenu .fm-item .fm-key {
+      width: 17px; height: 17px;
+      display: flex; align-items: center; justify-content: center;
+      font-size: 10px;
+      border: 1px solid #6d4b37;
+      color: #c8b48a;
+    }
+    #fountainMenu .fm-item.sel {
+      color: #f5dfa0;
+      background: rgba(240, 176, 96, 0.16);
+    }
+    #fountainMenu .fm-item.sel .fm-key {
+      background: #f0b060;
+      border-color: #f0b060;
+      color: #1a1410;
+    }
+    #fountainMenu .fm-bar {
+      height: 8px; margin-top: 10px;
+      background: #0f0c09;
+      border: 1px solid #6d4b37;
+    }
+    #fountainMenu .fm-fill {
+      height: 100%; width: 0;
+      background: #f0b060;
+    }
+    #fountainMenu .fm-hint {
+      margin-top: 8px;
+      font-size: 8px; letter-spacing: 1px; line-height: 1.6;
+      text-align: center;
+      color: #a89070;
+      min-height: 24px;
+    }
+    #raceResults {
+      position: fixed; left: 50%; top: 40%; transform: translate(-50%, -50%);
+      z-index: 19;
+      font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+      color: #e8e2d4;
+      pointer-events: none;
+      -webkit-user-select: none; user-select: none;
+    }
+    #raceResults.hidden { display: none; }
+    #raceResults .rr-panel {
+      min-width: 260px;
+      padding: 14px 20px 15px;
+      background: rgba(26, 20, 16, 0.94);
+      border: 2px solid #c8b48a;
+      box-shadow: 0 0 0 3px #1a1410, 0 10px 30px rgba(0,0,0,0.55);
+      text-align: center;
+    }
+    #raceResults .rr-title {
+      font-size: 12px; letter-spacing: 4px;
+      color: #f0b060; margin-bottom: 10px;
+    }
+    #raceResults .rr-row {
+      font-size: 11px; letter-spacing: 1px;
+      padding: 2px 0;
+      color: #e8e2d4;
+    }
+    #raceResults .rr-row.dnf { color: #8a7a62; }
+    #raceResults .rr-foot {
+      margin-top: 10px;
+      font-size: 8px; letter-spacing: 2px;
+      color: #a89070;
+    }
   </style>
 </head>
 <body>
@@ -357,6 +451,26 @@
     <button id="pauseMenu" type="button">EXIT TO MENU</button>
   </div>
 
+  <div id="fountainMenu" class="hidden">
+    <div class="fm-panel">
+      <div class="fm-title">FOUNTAIN PLAZA</div>
+      <div class="fm-item" data-idx="0"><span class="fm-key">1</span><span class="fm-label">RACE</span></div>
+      <div class="fm-item" data-idx="1"><span class="fm-key">2</span><span class="fm-label">TAG</span></div>
+      <div class="fm-item" data-idx="2"><span class="fm-key">3</span><span class="fm-label">STOP</span></div>
+      <div class="fm-item" data-idx="3"><span class="fm-key">4</span><span class="fm-label">RESTART</span></div>
+      <div class="fm-bar"><div class="fm-fill"></div></div>
+      <div class="fm-hint"></div>
+    </div>
+  </div>
+
+  <div id="raceResults" class="hidden">
+    <div class="rr-panel">
+      <div class="rr-title"></div>
+      <div class="rr-rows"></div>
+      <div class="rr-foot">BACK TO FREE ROAM</div>
+    </div>
+  </div>
+
   <div id="touchUI">
     <div id="tcTop">
       <button type="button" data-touch="car1">1</button>
@@ -364,6 +478,7 @@
       <button type="button" data-touch="car3">3</button>
       <button type="button" data-touch="car4">4</button>
       <button type="button" data-touch="interact">E</button>
+      <button type="button" data-touch="ability">AB</button>
       <button type="button" data-touch="boost">BOOST</button>
       <button type="button" data-touch="handbrake">HAND</button>
       <button type="button" data-touch="pause">II</button>

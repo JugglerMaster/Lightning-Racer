@@ -473,6 +473,80 @@ proxy set), emitter configs/depths (shared, depth 9 sits above cars at 6).
 
 ---
 
+## 6. Fountain plaza, race & tag modes, car abilities `[x]`
+
+Design locked 2026-12-08 (full spec: `.opencode/plan/
+dust-valley-s6-fountain-race-tag-abilities.md`). MP-only town hub: a
+water-fountain plaza at the map centre opens a game-mode menu, plus per-car
+abilities on **F**. Client-owned physics; the server relays positions and
+arbitrates mode logic (gates, tag, staging) — same authority model as §5.
+
+### What shipped
+
+- **Plaza (§6.1, `world.js`):** circular fountain (basin texture, r ≈ 45
+  collision, minimap dot) at (1600, 1200); two main-road-width spurs joining
+  the dirt loop top/bottom; plaza band in `roadBands()` (terrain/minimap/
+  autopilot for free) but drawn as a circle instead of tiles;
+  `INTERACT.fountain` r 130.
+- **Fountain menu (§6.2, `main.js` + `index.html`):** proximity opens a DOM
+  panel — **1 RACE · 2 TAG · 3 STOP · 4 RESTART** (car-select keys double as
+  selectors while open; touch buttons relabel); **hold E 5 s** to activate
+  (progress bar, release cancels, 2 s reopen cooldown); `< 2` drivers →
+  "NEED 2+ DRIVERS".
+- **Server mode machine (§6.7, `server.py`):** `{t:'mode', action, mode}`
+  from the fountain only (position-validated); stage → countdown → racing →
+  results → end lifecycle; gate order + radius validation with a 1.2 s
+  anti-teleport gap; tag contact detection (60 px / 0.15 s) with the Boulder
+  `ab` exemption; round timer; `{t:'blast'}` relay sanity-clamped near the
+  shooter. State sync gained `ab`.
+- **Staging AI (§6.3, `main.js`):** point-to-point driver on every seat's own
+  car (player input ignored), sharp-corner easing, handbrake hold at ≤ 26 px,
+  ghost phase-through after 1.2 s stuck (persists until the slot), 20 s
+  timeout → countdown with whoever made it.
+- **Race (§6.4):** the existing dirt loop, 6 gates clockwise, 3 laps; pulsing
+  next-gate rings + gold minimap marker + FINISH sign; HUD POS/LAP; results
+  popup (finishers by time, DNFs by progress) auto-closing after 6 s.
+- **Tag (§6.5):** no staging, minimap off, red "IT — {NAME}" banner + 90 s
+  round timer, server-detected contact swaps.
+- **Abilities (§6.6, `cars.js` + `keys.js` + `hud.js`):** F key (rebindable,
+  touch button, HUD cooldown arc). Comet **NITRO** (~80 px teleport, passes
+  cars/objects, far-side / in-front-of-near-edge resolution, wall clamp);
+  Boulder **UNTOUCHABLE** (3 s: no crash damage/knockback, untaggable,
+  cannon-immune); Mosey **SILK RIDE** (5 s: drift speed retention, full turn
+  rate, phases through objects, cannon damage without knockback); Ridge
+  **CANNON** (600 px/s projectile, 240 px range or first car hit, 70 px blast
+  ~0.22 dmg + ~120 px/s knockback, shooter immune, Boulder immune, Mosey
+  damage-only).
+
+### As-built verification (two-tab MP, zero console errors)
+
+- Menu open/close, 1–4 selection, 5 s hold (no premature fire), solo refusal
+  + reconnect recovery, STOP/RESTART from any mode.
+- Race: stage → grid arrivals → 3-2-1 → GO → racing; full 3-lap scripted
+  finish with server gate-order validation and lap rollover; `raceEnd`
+  results (finisher ft vs DNF) → 6 s hold → clean `modeEnd` on both tabs;
+  RESTART re-runs staging with a fresh random grid.
+- Tag: banner/timer/minimap-off, contact swap, and the Boulder exemption —
+  IT held for 2.5 s of sustained contact while `ab` was set, swap landed
+  within ~0.1 s of it dropping.
+- Abilities: nitro wall clamp (ended exactly at `wall + 14`), building
+  walk-back (never inside), remote far-side landing; cannon damage +
+  knockback on target, Boulder fully immune, Mosey damaged-but-not-knocked,
+  no self-damage; silk phase-through (stayed inside a building 5 s, pushed
+  out after expiry).
+- Test-harness notes: background tabs throttle RAF — probes step
+  `scene.game.step()` manually with real-time yields for WebSocket traffic;
+  stage deadline is 20 s (poll longer or pre-place both cars); the 2 s menu
+  cooldown swallows nothing — early presses queue and land when it opens.
+
+### Deferred (not v1)
+
+Solo time trial/tag, AI-vs-player tag, cannon vs AI traffic, tilt/haptics,
+spectator cam for finished racers. §5 polish (wall-crash relay, remote smoke,
+boost flames, brake lights) and the touch on/off toggle remain queued.
+
+---
+
 ## Build order
 
 1. ~~**0.1 boost**~~ — done (verified: browser probes + user driving test)

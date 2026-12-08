@@ -26,9 +26,31 @@ const DRIVEWAYS = [
   { x: 2165, y: 450,  w: 70,  h: 430 }, // top road -> Burger Dog counter
 ];
 
+// Fountain plaza (§6.1): spurs from the top and bottom roads plus a square
+// band around the fountain. Joined into roadBands() so terrain, minimap and
+// pathing pick them up for free. main.js draws the plaza band as a circle.
+const FOUNTAIN_ROAD = [
+  { x: 1550, y: 450,  w: 100, h: 640 }, // top road -> plaza
+  { x: 1550, y: 1310, w: 100, h: 440 }, // bottom road -> plaza
+  { x: 1490, y: 1090, w: 220, h: 220 }, // plaza band around the fountain
+];
+
+const FOUNTAIN = { x: 1600, y: 1200, r: 45 };
+
 function roadBands() {
-  return [ROAD.top, ROAD.bottom, ROAD.left, ROAD.right].concat(DRIVEWAYS);
+  return [ROAD.top, ROAD.bottom, ROAD.left, ROAD.right]
+    .concat(DRIVEWAYS, FOUNTAIN_ROAD);
 }
+
+// Race course gates (§6.4): the existing dirt loop, clockwise, 6 gates.
+const RACE_GATES = [
+  { x: 1400, y: 400 },  // G0 finish / start
+  { x: 2950, y: 400 },
+  { x: 2950, y: 1800 },
+  { x: 1600, y: 1800 },
+  { x: 350,  y: 1800 },
+  { x: 350,  y: 400 },
+];
 
 // 0,0 is centred on each building's texture.
 const BUILDINGS = [
@@ -47,6 +69,7 @@ const INTERACT = {
   gas:      { x: 1300, y: 806,  r: 64, label: 'GAS STATION' },
   mechanic: { x: 1300, y: 1592, r: 68, label: 'MECHANIC SHOP' },
   burger:   { x: 2200, y: 812,  r: 64, label: 'BURGER DOG' },
+  fountain: { x: 1600, y: 1200, r: 130, label: 'FOUNTAIN PLAZA' },
 };
 
 const PARKED_CARS = [
@@ -70,7 +93,7 @@ const DESERT_PROPS = [
   { key: 'rock',   x: 500,  y: 2100 },
   { key: 'cactus', x: 2700, y: 2100 },
   { key: 'rock',   x: 2800, y: 2100 },
-  { key: 'cactus', x: 1600, y: 600 },
+  { key: 'cactus', x: 1450, y: 600 },  // was 1600 — moved off the fountain spur
   { key: 'rock',   x: 2000, y: 600 },
   { key: 'cactus', x: 1200, y: 1700 },
   { key: 'rock',   x: 2200, y: 1700 },
@@ -117,8 +140,8 @@ function terrainAt(x, y) {
 
 function world() {
   return {
-    WORLD, ROAD, DRIVEWAYS, BUILDINGS, INTERACT,
-    PARKED_CARS, DESERT_PROPS, AI_WAYPOINTS, AI_SPAWN,
+    WORLD, ROAD, DRIVEWAYS, FOUNTAIN_ROAD, FOUNTAIN, BUILDINGS, INTERACT,
+    RACE_GATES, PARKED_CARS, DESERT_PROPS, AI_WAYPOINTS, AI_SPAWN,
     terrainAt, roadBands,
   };
 }

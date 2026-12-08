@@ -411,6 +411,48 @@ function drawMinimap(ctx, w, h) {
   ctx.strokeRect(0, 0, w - 1, h - 1);
 }
 
+// ---- fountain (stone basin + water, §6.1 plaza centrepiece) ----
+function drawFountain(ctx, w, h) {
+  ctx.clearRect(0, 0, w, h);
+  const cx = w / 2, cy = h / 2;
+  // stone basin: outer rim, lit upper-left, shadowed lower-right
+  ctx.fillStyle = '#6d6154';
+  ctx.beginPath(); ctx.arc(cx, cy, 46, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#8d8172';
+  ctx.beginPath(); ctx.arc(cx, cy - 1, 43, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#a89b89';
+  ctx.beginPath(); ctx.arc(cx - 2, cy - 3, 39, 0, Math.PI * 2); ctx.fill();
+  // stone speckles on the rim
+  const rimCols = ['#7a6d5e', '#988b7a', '#5d5347'];
+  for (let i = 0; i < 46; i++) {
+    const a = ((i * 137) % 360) * Math.PI / 180;
+    const r = 36 + ((i * 53) % 9);
+    ctx.fillStyle = rimCols[i % 3];
+    ctx.fillRect(cx + Math.cos(a) * r - 1, cy + Math.sin(a) * r - 1, 2, 2);
+  }
+  // water: deep basin, lighter mid, shimmer streaks
+  ctx.fillStyle = '#33607e';
+  ctx.beginPath(); ctx.arc(cx, cy, 32, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#4a7f9e';
+  ctx.beginPath(); ctx.arc(cx, cy, 25, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#6fa8c4';
+  ctx.fillRect(cx - 16, cy - 10, 11, 2);
+  ctx.fillRect(cx + 3, cy + 5, 13, 2);
+  ctx.fillRect(cx - 6, cy + 15, 9, 2);
+  ctx.fillRect(cx + 8, cy - 16, 7, 2);
+  // centre pedestal + spout
+  ctx.fillStyle = '#8d8172';
+  ctx.fillRect(cx - 5, cy - 13, 10, 26);
+  ctx.fillStyle = '#a89b89';
+  ctx.fillRect(cx - 5, cy - 13, 10, 5);
+  ctx.fillStyle = '#5d5347';
+  ctx.fillRect(cx - 5, cy + 9, 10, 4);
+  ctx.fillStyle = '#9fd0e4';
+  ctx.fillRect(cx - 2, cy - 20, 4, 9);
+  ctx.fillRect(cx - 6, cy - 14, 3, 2);
+  ctx.fillRect(cx + 3, cy - 14, 3, 2);
+}
+
 // ---- title screen ----
 function drawTitle(ctx, w, h) {
   fill(ctx, 0, 0, w, h, '#1a1410');
@@ -590,6 +632,11 @@ function generateTextures(game) {
   drawBuilding(game, 'shop', drawShop, 64, 48);
   drawBuilding(game, 'burger_dog', drawBurgerDog, 80, 48);
   drawBuilding(game, 'garage_sign', drawGarageSign, 140, 28);
+
+  // fountain plaza centrepiece
+  const fountain = makeCanvas(96, 96);
+  drawFountain(ctx2d(fountain), 96, 96);
+  game.textures.addCanvas('fountain', fountain);
 
   // HUD / title
   const speed = makeCanvas(96, 96);
