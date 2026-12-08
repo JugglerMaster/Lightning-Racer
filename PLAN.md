@@ -271,7 +271,8 @@ persistence).
   diversion only applies while fuel ≥ 0.10 (the previous independent
   switches oscillated between GAS and MECH every frame and U-turned forever
   when both were critical). Stuck detection backs out and re-plans (kid
-  mode only); an 8 s waypoint dwell skips missed corners.
+  mode only; covers patrol, transit and the service-approach leg), and an
+  8 s waypoint dwell skips missed corners.
 - **Assistant driver**: the same state machine, but the AI supplies steering
   only — the player keeps gas, brakes, handbrake and boost. During the
   automatic service errand (refuel / repair / tow) the AI briefly takes the
@@ -283,8 +284,11 @@ persistence).
   buildings (closest point on the AABB), parked cars and traffic → urgency-
   scaled steering push-away; kid mode additionally brakes for dead-ahead
   obstacles at closing speed (same-direction traffic cancels out). Obstacles
-  within 150 px of the current aim point are ignored so deliberate pump /
-  garage approaches are never fought.
+  close to the current aim point are ignored so deliberate pump / garage
+  approaches are never fought — but the guard radius is tuned per leg: 150 px
+  on patrol / transit, a tight 70 px on the approach to a service stop (the
+  wide guard used to ignore exactly the showroom cars the AI was pinning
+  itself against beside the garage).
 - **AI steering gain** is divided by the seat's sensitivity slider so the
   human-feel slider doesn't make the AI a worse driver.
 - **HUD badge**: "ASSISTANT DRIVER — AI STEERING" / "AUTOPILOT — KID MODE"
@@ -292,14 +296,120 @@ persistence).
   AI's commands only while the AI has the pedals (kid mode, or an assist
   service errand).
 - **Pause menu EXIT TO MENU** = `location.reload()` — the only safe teardown
-  (sockets, cameras and HUDs all rebuild from scratch).
+  (sockets, cameras and HUDs all rebuild from scratch). The pause screen also
+  has a RESUME button now: CONTROLS / EXIT TO MENU alone left mouse-only
+  players with no way back into the game.
+- **Menu flow fix**: "play offline instead" and an online join now drop
+  straight into the game (`startGame()` from `enterOfflineMode` /
+  `onNetWelcome`) — the old flow left the player on the title screen waiting
+  for an ENTER/SPACE press the focused name input could swallow; `hideOverlay`
+  blurs the input on close for the same reason.
 - Test-found bug fixed: the GAS service stop node sat 36 px from the pump's
   interact point, so with the 34 px stop tolerance the car could park 70 px
   out — outside the 64 px refuel radius — and hold interact forever while
   fuel idled away. Node moved to 18 px from the pump, matching MECH.
+- **Kid-mode deadlock fixed** (three stacked causes, all reproduced by probe):
+  1. the tow gate excluded refuel / repair mode, so a car that ran dry
+     mid-service-approach (e.g. south of the pump) never called the tow and
+     sat pinned forever — the tow now fires from any mode except at the pump,
+     where it just refuels in place;
+  2. service modes had no avoidance and no stuck recovery, so the approach
+     leg could wedge against a building or parked car — both now run on the
+     approach (d ≥ 60 px from the stop point; the final creep and the tow
+     hold stay clean);
+  3. the AI's out-of-fuel margin (≤ 0.004) didn't match the game's tow
+     condition (`fuel <= 0`), freezing a car at fuel 0.002 — AI waiting for
+     a tow the game would never grant, with no throttle and therefore no
+     burn to close the gap. The margin is now exactly 0.
 - Testing gotcha: fuel/damage live on `local.roster[local.current]` (physics,
   AI and HUD all read that); `local.player.fuel/damage` are unused legacy
   fields — probes must seed the roster entry.
+
+---
+
+## 5. Network particles — brakes, crashes and damage smoke, visible to everyone `[~]`
+
+Other players' cars are currently silent and clean: the five emitters in
+`main.js:365-421` (`dust`, `smoke`, `flames`, `damageSmoke`, `crashBurst`) are
+world-space and already render in every camera, but only the local
+`carEffects()` (`cars.js:303`) ever drives them, and a remote crash only makes
+sound (`onNetCrash`, `main.js:675`). Goal: a handbrake drift, a crash and a
+beat-up engine look the same from any seat.
+
+### What the server already knows (verified against the code)
+
+- `handle_state` stores x/y/heading/vx/vy per player, but `public()` relays
+  only id/name/car/x/y/heading — **damage and skid state are not synced at
+  all** (player damage is purely client-side today).
+- AI traffic damage **is** server-authoritative and already in every snapshot
+  (`applyAi` tints sprites at > 0.25 / > 0.6, `remote.js:139-142`).
+- The server already detects and broadcasts every car-vs-car crash:
+  player↔player (`hit` + `broadcast_crash`, excluding both parties,
+  `server.py:410-419`), player↔AI (`server.py:453-466`) and AI↔AI
+  (`crash_queue` → `broadcast_crash`, `server.py:475-477`). Bystanders get
+  `{t:'crash', x, y, impact, car}` — audio only so far.
+- Local thresholds to mirror exactly: skid dust while `drifting || slipping`
+  (`drifting` already folds in handbrake slip, `cars.js:299,338`), damage smoke
+  at `damage > 0.65 && speed > 15` (5-puff burst every 0.2 s, `cars.js:358`),
+  crash burst = 10 particles (`cars.js:389`), skid marks capped at 260 with a
+  global fade loop that runs in `carEffects` no matter who emitted them
+  (`cars.js:321-334`).
+
+### Design
+
+1. **Sync two new state fields.** `sendState` (`net.js:298`) gains `sk`
+   (skidding flag: `player.drifting ? 1 : 0`) and `dmg` (roster damage, 2 dp)
+   — the call site at `main.js:759` passes the roster car in. Server: add both
+   to `Player.__slots__`, parse them in `handle_state`, include them in
+   `public()`. Cost: ~12 bytes per state message at ~20 Hz, plus two small
+   fields in the 30 Hz snapshot — negligible for 10 players. Damage is
+   client-authoritative (it already is for that car's own physics); server-side
+   validation can come later if it ever matters.
+2. **`remote.js` drives the effects** (it already holds `scene`). `applyPlayer`
+   stores `sk`/`dmg` on the entity; `update(dt)` adds per-entity emission
+   timers:
+   - `sk` → `dust` at the rear (`−sin/−cos × 15` offset, ~20/s) **plus** skid
+     marks pushed onto `scene.skids` — the shared 260 cap and fade loop pick
+     them up for free.
+   - `dmg > 0.65` → `damageSmoke`, 5 puffs every 0.2 s at the rear offset —
+     pixel-identical to the local look.
+   - AI proxies need **zero protocol work**: `entity.damage` is already
+     synced, so the same > 0.65 rule gives smoking traffic too.
+   - Suppress emission for ~0.3 s after a > 400 px snap (respawn/reconnect) so
+     no smoke plume appears at the spawn point. Effects emit at the smoothed
+     proxy position, which lags the real car slightly — fine for particles.
+3. **Crash bursts for bystanders.** `onNetCrash` adds
+   `crashBurst.emitParticleAt(msg.x, msg.y, n)` with `n` scaled by impact
+   (`6 + impact/40`, capped at 14), reusing the existing 700 px distance gate.
+   Participants are untouched: the server excludes them from the `crash`
+   broadcast and they already get their own burst via `crash()` on `hit` — no
+   double burst. This one change also covers AI↔AI and player↔AI crashes,
+   since they arrive on the same message.
+
+### Optional later (not v1)
+
+- **Wall/building crashes** are client-side only (`collideBuildings`) and
+  invisible to others — fix would be a client crash-report message the server
+  rebroadcasts within radius.
+- Out-of-fuel smoke for remote cars (the server doesn't track player fuel at
+  all today — needs a `fuel` field first).
+- Boost flames for remote cars (one more state flag).
+- Brake lights (a sprite feature, not particles — local cars have none either).
+
+### No changes needed
+
+Offline mode (no remotes exist), 2P split-screen (each seat already runs its
+own `carEffects`, and `setSelfIds` already excludes both local seats from the
+proxy set), emitter configs/depths (shared, depth 9 sits above cars at 6).
+
+### Verification
+
+- `node --check` on touched `js/*.js`; `python -m py_compile server.py`.
+- Two tabs on the same world (name dedupe handles it): A handbrake-drifts →
+  B sees dust + skid marks; A rams B or traffic → B sees the burst (A does
+  **not** see it twice); A is rammed until damage > 0.65 → B sees damage
+  smoke; damaged AI traffic smokes on its own; A respawns → no plume at the
+  spawn point; offline mode unaffected.
 
 ---
 
@@ -315,7 +425,9 @@ persistence).
 5. ~~**4 steering slider + AI driver modes + avoidance**~~ — done (verified
    as above)
 6. **3 touch** ← next (independent of 4; only needs 3's keymap abstraction)
-7. **0.2 map expansion** (whenever; Burger Dog already exists by then)
+7. **5 network particles** (independent; needs a second browser tab to
+   verify against a real second client)
+8. **0.2 map expansion** (whenever; Burger Dog already exists by then)
 
 ## Verification checklist (per feature)
 
