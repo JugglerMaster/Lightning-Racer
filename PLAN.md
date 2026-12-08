@@ -509,8 +509,9 @@ arbitrates mode logic (gates, tag, staging) — same authority model as §5.
 - **Tag (§6.5):** no staging, minimap off, red "IT — {NAME}" banner + 90 s
   round timer, server-detected contact swaps.
 - **Abilities (§6.6, `cars.js` + `keys.js` + `hud.js`):** F key (rebindable,
-  touch button, HUD cooldown arc). Comet **NITRO** (~80 px teleport, passes
-  cars/objects, far-side / in-front-of-near-edge resolution, wall clamp);
+  touch button, HUD cooldown arc). Comet **NITRO** (~96 px teleport + 0.3 s
+  i-frames; passes cars/objects, far-side / in-front-of-near-edge resolution,
+  wall clamp);
   Boulder **UNTOUCHABLE** (3 s: no crash damage/knockback, untaggable,
   cannon-immune); Mosey **SILK RIDE** (5 s: drift speed retention, full turn
   rate, phases through objects, cannon damage without knockback); Ridge

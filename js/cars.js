@@ -14,7 +14,8 @@ const ROSTER = [
     blurb: 'fast · fragile · thirsty',
     maxSpeed: 350, accel: 300, grip: 7.5, turn: 3.3,
     fuelDrain: 0.0070, damageMult: 1.25, sandSpeed: 0.55, sandGrip: 0.42,
-    // NITRO (§6.6): ~80 px forward teleport through cars and objects
+    // NITRO (§6.6): ~96 px forward teleport through cars and objects, with
+    // brief i-frames (0.3 s) so the dash has an escape window
     ability: { kind: 'nitro', letter: 'N', cd: 6, name: 'NITRO' },
   },
   {
@@ -188,7 +189,8 @@ function updatePlayer(scene, local, dt) {
   } else if (car.ability && player.abilityCd <= 0 && inp.pressed('ability')) {
     triggerAbility(scene, local, player, car);
   }
-  // active-ability visuals: Boulder glows gold, Mosey a soft blue
+  // active-ability visuals: Boulder glows gold, Mosey and Comet's nitro
+  // i-frames a soft blue
   if (player.abilityActive > 0 && car.ability) {
     player.sprite.setTint(car.ability.kind === 'untouchable' ? 0xffd24a : 0x9adcf0);
   } else {
@@ -423,7 +425,10 @@ function carEffects(scene, player, car, terrain, handbrake, dt) {
 
 function isInvulnerable(local, player) {
   const ab = local.roster[local.current].ability;
-  return player.abilityActive > 0 && ab && ab.kind === 'untouchable';
+  if (!(player.abilityActive > 0) || !ab) return false;
+  // Boulder UNTOUCHABLE: full immunity while up; Comet NITRO: i-frames for
+  // the 0.3 s window right after the dash
+  return ab.kind === 'untouchable' || ab.kind === 'nitro';
 }
 
 function crash(scene, local, player, impact, ix, iy) {
@@ -465,6 +470,9 @@ function triggerAbility(scene, local, player, car) {
 
   if (ab.kind === 'nitro') {
     nitroDash(scene, local, player, fx, fy);
+    // the dash grants brief invulnerability (0.3 s): no crash damage, no
+    // cannon damage/knockback — the blue flash marks the i-frame window
+    player.abilityActive = 0.3;
   } else if (ab.kind === 'untouchable' || ab.kind === 'silk') {
     player.abilityActive = ab.dur;
     if (scene.showPopup) scene.showPopup(ab.name + '!', local.seat);
@@ -473,12 +481,13 @@ function triggerAbility(scene, local, player, car) {
   }
 }
 
-// NITRO — Comet's ~80 px forward teleport. Dashes through cars and objects:
+// NITRO — Comet's ~96 px forward teleport. Dashes through cars and objects:
 // if the landing spot overlaps a small object the car lands just past its
 // far side; if it lands inside a building it backs out to just in front of
-// the near edge. Map walls hard-stop the dash.
+// the near edge. Map walls hard-stop the dash. The caller grants 0.3 s of
+// i-frames on top of the dash.
 function nitroDash(scene, local, player, fx, fy) {
-  const DASH = 80;
+  const DASH = 96;
   const min = WORLD.wall + 14;
   const maxX = WORLD.width - WORLD.wall - 14;
   const maxY = WORLD.height - WORLD.wall - 14;
@@ -621,7 +630,8 @@ function applyBlast(scene, x, y, byId) {
     if (d > 70 + p.radius) continue;
     const active = p.abilityActive > 0;
     const kind = car.ability ? car.ability.kind : null;
-    if (active && kind === 'untouchable') continue; // cannon can't touch him
+    // cannon can't touch Boulder, and Comet's nitro i-frames block it too
+    if (active && (kind === 'untouchable' || kind === 'nitro')) continue;
     car.damage = Math.min(1, car.damage + 0.22);
     drawScratches(p, car.damage);
     if (!(active && kind === 'silk')) {

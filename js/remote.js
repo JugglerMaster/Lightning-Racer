@@ -118,7 +118,8 @@ function createRemoteManager(scene) {
     entity.dmg = Number(info.dmg) || 0;
 
     // ability glow (§6.6): the state sync carries the `ab` flag — Boulder
-    // glows gold while untouchable, Mosey blue while silk riding
+    // glows gold while untouchable, Mosey blue while silk riding (and Comet
+    // flashes blue through his 0.3 s nitro i-frames)
     const abOn = !!info.ab;
     if (abOn !== entity.ab) {
       entity.ab = abOn;
