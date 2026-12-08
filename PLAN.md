@@ -327,7 +327,7 @@ persistence).
 
 ---
 
-## 5. Network particles — brakes, crashes and damage smoke, visible to everyone `[~]`
+## 5. Network particles — brakes, crashes and damage smoke, visible to everyone `[x]`
 
 Other players' cars are currently silent and clean: the five emitters in
 `main.js:365-421` (`dust`, `smoke`, `flames`, `damageSmoke`, `crashBurst`) are
@@ -335,6 +335,32 @@ world-space and already render in every camera, but only the local
 `carEffects()` (`cars.js:303`) ever drives them, and a remote crash only makes
 sound (`onNetCrash`, `main.js:675`). Goal: a handbrake drift, a crash and a
 beat-up engine look the same from any seat.
+
+### As-built notes (verified, shipped)
+
+- `sendState` gained `sk` (`player.drifting ? 1 : 0`) and `dmg` (roster damage,
+  2 dp); server stores both on `Player` (dmg clamped 0..1) and relays them in
+  `public()`.
+- `remote.js` drives emissions per proxy: `sk` → rear dust (~20/s at a −15 px
+  rear offset) + skid marks on the shared `scene.skids` (260 cap; remote rate
+  0.1 s, half the local rate); `dmg > 0.65` → `damageSmoke` 5 puffs / 0.2 s.
+  AI proxies use the same > 0.65 rule with no speed gate. Emission is
+  suppressed 0.3 s after a > 400 px snap (respawn/reconnect).
+- `onNetCrash` adds `crashBurst.emitParticleAt(x, y, min(14, 6 +
+  round(impact/40)))` for bystanders behind the existing 700 px gate.
+  Participants are excluded server-side, so no double burst.
+- Verified on two clean tabs: handbrake drift relayed (`sk: true` → +31 dust
+  puffs + 26 skid marks on the watcher); damage smoke ran continuously for
+  minutes (10,490 puffs) while the car sat damaged; PvP ram → both parties got
+  local `hit` + crash and **zero** relay messages; player↔AI ram at impact
+  150.4 → participant got zero relays, bystander 300 px away got the relay and
+  exactly +10 burst particles (= the formula).
+- Test-harness gotchas worth remembering: background tabs throttle RAF to
+  ~2 fps and the `dt` clamp (~0.05 s) makes the sim run ~0.1× — probes must
+  step `scene.update()` manually; steering alone doesn't accumulate `lat`
+  (the car orbits), handbrake + steer is the reliable drift trigger.
+- Deferred (not v1, see "Optional later"): wall-crash relay, out-of-fuel smoke
+  for remotes, boost flames, brake lights.
 
 ### What the server already knows (verified against the code)
 
@@ -425,8 +451,8 @@ proxy set), emitter configs/depths (shared, depth 9 sits above cars at 6).
 5. ~~**4 steering slider + AI driver modes + avoidance**~~ — done (verified
    as above)
 6. **3 touch** ← next (independent of 4; only needs 3's keymap abstraction)
-7. **5 network particles** (independent; needs a second browser tab to
-   verify against a real second client)
+7. ~~**5 network particles**~~ — done (verified: two-tab relay probes,
+   crash-exclusion + bystander-burst formula check)
 8. **0.2 map expansion** (whenever; Burger Dog already exists by then)
 
 ## Verification checklist (per feature)
