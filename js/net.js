@@ -358,12 +358,15 @@ const DustNet = (() => {
     // fire a cannon blast (§6.6): the server sanity-clamps the point and
     // relays {t:'blast', x, y, by} to everyone
     function sendBlast(x, y) {
-      if (!net.joined || !net.ws || net.ws.readyState !== WebSocket.OPEN) return;
+      // returns true only when the event actually went out — callers
+      // (detonate) fall back to a local blast when it didn't
+      if (!net.joined || !net.ws || net.ws.readyState !== WebSocket.OPEN) return false;
       net.ws.send(JSON.stringify({
         t: 'blast',
         x: Math.round(x * 10) / 10,
         y: Math.round(y * 10) / 10,
       }));
+      return true;
     }
 
     // fountain menu (§6.2): ask the server to start / stop / restart a mode

@@ -508,16 +508,29 @@ arbitrates mode logic (gates, tag, staging) — same authority model as §5.
   popup (finishers by time, DNFs by progress) auto-closing after 6 s.
 - **Tag (§6.5):** no staging, minimap off, red "IT — {NAME}" banner + 90 s
   round timer, server-detected contact swaps.
-- **Abilities (§6.6, `cars.js` + `keys.js` + `hud.js`):** F key (rebindable,
-  touch button, HUD cooldown arc). Comet **NITRO** (~96 px teleport + 0.3 s
+- **Abilities (§6.6, `cars.js` + `keys.js` + `hud.js`):** F key (rebindable;
+  the HUD prints the seat's current activation key above the dial), touch
+  button, HUD cooldown arc. Comet **NITRO** (~96 px teleport + 0.3 s
   i-frames; passes cars/objects, far-side / in-front-of-near-edge resolution,
   wall clamp);
-  Boulder **UNTOUCHABLE** (3 s: no crash damage/knockback, untaggable,
-  cannon-immune); Mosey **SILK RIDE** (5 s: drift speed retention, full turn
-  rate, phases through objects, cannon damage without knockback); Ridge
-  **CANNON** (600 px/s projectile, 240 px range or first car hit, 70 px blast
-  ~0.22 dmg + ~120 px/s knockback, shooter immune, Boulder immune, Mosey
-  damage-only).
+  Boulder **CHARGE** (1 s burst: 200% top speed, throttle pinned, steering
+  only, sand penalties ignored; only solid contact — buildings, traffic,
+  parked cars, other seats, walls — ends it, with full crash damage;
+  cannon-immune, untaggable while the `ab` flag is up); Mosey **SILK RIDE**
+  (5 s: drift speed retention, full turn rate, phases through objects, cannon
+  damage without knockback); Ridge **CANNON** (600 px/s projectile, 240 px
+  range or first car hit, 70 px blast ~0.22 dmg + ~120 px/s knockback,
+  shooter immune, charging Boulder immune, Mosey damage-only; AI traffic
+  is hittable too — server-owned cars in MP take damage + a decaying
+  server-side knock impulse, offline traffic cars are hit locally).
+- **Traffic errand brain (§6.8, `trafficbrain.js`):** offline-only AI traffic
+  gets the autopilot's self-service routine — fuel burns while driving, and
+  below 22% fuel / above 30% damage the car routes itself to the pump or the
+  garage over the same directed waypoint graph (BFS, clockwise with the
+  traffic flow), stops and gets serviced at 0.55/s, then rejoins the loop.
+  Out of fuel away from the pump it calls its own tow (coast to a stop, hold
+  2 s, land at the pump). The brain only supplies an aim point + a speed cap;
+  `updateTraffic` keeps avoidance, steering and speed easing.
 
 ### As-built verification (two-tab MP, zero console errors)
 
@@ -540,9 +553,48 @@ arbitrates mode logic (gates, tag, staging) — same authority model as §5.
   stage deadline is 20 s (poll longer or pre-place both cars); the 2 s menu
   cooldown swallows nothing — early presses queue and land when it opens.
 
+### Traffic / errand bug-fix verification (headless harness + real engine)
+
+- Cannon shells damage AI traffic cars: offline hit order local seats →
+  remote players → server AI → offline traffic, knockback via decaying
+  `kx/ky`, damage `min(1, d+0.22)`, cruise eased by damage; `detonate`
+  falls back to a local blast when the relay send fails. Point-blank shot
+  at a server AI landed exactly +0.22 damage (live MP probe).
+- F-mashing: the press edge is consumed unconditionally and the ability only
+  fires when ready at press time — presses during cooldown/staging are
+  discarded, never buffered. Verified in-browser.
+- Tab sleep: `onNetBlast` returns early while `document.hidden`, so a
+  backgrounded tab doesn't "jump" on wake; nitro dash ignores server AI dots.
+- Road adhesion: canonical-clockwise band adhesion with a 140 px traffic-
+  direction lookahead clamped to the band span; lane-aware avoidance drops
+  the swerve when the band has no room toward the bulge (mirrored in
+  `server.py`); tow no longer clears adhesion, so a dry car off-road is
+  merged back instead of stranded.
+- Errand routing: route starts use the next ring node AHEAD in the traffic
+  direction (`aiRingIdxAhead`) — starting from the nearest node when it sat
+  behind the car made the first leg an illegal U-turn that fought adhesion
+  (spawn U-turns / serpentine). Driveway mouths are slow-marked, and the
+  lookahead blend only fires on gentle transitions (runtime turn-angle
+  check), so 90° corners are taken at the apex instead of being cut wide
+  into the sand pocket. Post-service rejoins keep the nearest-node pick
+  (the perpendicular driveway exit drives straight out to it).
+- Server AI repair errand (`server.py`): damage ≥ 0.30 breaks off patrol →
+  mechanic bay (queue standoff east of the mouth) → heal 0.55/s → clockwise
+  rejoin. All-five-scenario harness passed, incl. all-four-at-once queue
+  worst case (no deadlock, no stranding, clean patrol rejoin).
+- Regression numbers (12 000-frame offline harness, off-road frames):
+  baseline 7 (one 1 px corner scrape, adhesion recovers), damaged 0,
+  no-fuel 0; 20 000-frame stress identical. Real-engine browser burst
+  (scene update driven manually, fresh traffic from spawn): 0 off-road
+  frames in both baseline and all-four-damaged scenarios, every errand
+  mode (patrol/transit/refuel/tow/repair) exercised. Harness caveat: the
+  parked player car sits on the top road, so traffic rear-ends it once a
+  lap and accrues small crash damage — pre-existing behaviour, unrelated
+  to the fixes, and the damage → repair → rejoin loop completed cleanly.
+
 ### Deferred (not v1)
 
-Solo time trial/tag, AI-vs-player tag, cannon vs AI traffic, tilt/haptics,
+Solo time trial/tag, AI-vs-player tag, tilt/haptics,
 spectator cam for finished racers. §5 polish (wall-crash relay, remote smoke,
 boost flames, brake lights) and the touch on/off toggle remain queued.
 

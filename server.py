@@ -56,12 +56,61 @@ BLAST_SANITY = 300      # a blast further than this from its sender is clamped
 RACE_RESULT_HOLD = 6.0  # seconds the results stay up before free roam
 
 AI_WAYPOINTS = [(350, 400), (2950, 400), (2950, 1800), (350, 1800)]
+
+# Service errand (§6 parity with the offline traffic brain): the server AI has
+# no fuel, so the errand is repair-only — a wrecked car breaks off patrol,
+# drives to the mechanic bay, heals there and rejoins the loop in the traffic
+# direction. Without this, cannon damage is permanent and a shot-up car crawls
+# for the rest of the session.
+AI_SERVICE_DAMAGE = 0.30   # damage at which the car heads for the bay (client TRAF_DMG_TRIGGER)
+AI_SERVICE_RATE = 0.55     # damage healed per second in the bay (client TRAF_SERVICE_RATE)
+AI_MECH_BAY = (1300, 1610)    # stop point inside the bay (client AI_NODES.MECH)
+AI_MECH_MOUTH = (1300, 1800)  # bottom-road point at the driveway mouth (client AI_NODES.BC)
+AI_MECH_QUEUE = (1430, 1800)  # stand-off 130 px EAST of the mouth: bottom-road
+                              # traffic flows west, so this is behind the mouth
+                              # on the approach and clear of a bay exit's path
+                              # (a queued car sitting IN the mouth gets shoved
+                              # by every exiting car).
+
+
+def _service_route(x: float, wp: int):
+    """Ring route to the mechanic bay: the corners still to round, in traffic
+    order, up to BR — the mouth sits on the bottom road just past it. A car on
+    the bottom leg that has already passed the mouth takes the full lap rather
+    than U-turning against traffic."""
+    steps = 0 if (wp == 3 and x > 1310) else (2 - wp) % 4 + 1
+    corners = [AI_WAYPOINTS[(wp + s) % 4] for s in range(steps)]
+    return corners + [AI_MECH_MOUTH]
+
+
 AI_DEFS = [
     {"id": "a0", "key": "ai_comet", "name": "Comet", "x": 900, "y": 400, "heading": math.pi / 2, "cruise": 175, "wp": 1},
     {"id": "a1", "key": "ai_boulder", "name": "Boulder", "x": 2950, "y": 700, "heading": math.pi, "cruise": 115, "wp": 2},
     {"id": "a2", "key": "ai_mosey", "name": "Mosey", "x": 2500, "y": 1800, "heading": -math.pi / 2, "cruise": 140, "wp": 3},
     {"id": "a3", "key": "ai_ridge", "name": "Ridge", "x": 350, "y": 1200, "heading": 0, "cruise": 150, "wp": 0},
 ]
+
+# Dirt road bands, mirroring js/world.js roadBands() (ring + driveways +
+# fountain spurs). Used by the road-adhesion term in update_ai.
+ROAD_BANDS = [
+    (300, 350, 2700, 100),    # top ring road
+    (300, 1750, 2700, 100),   # bottom ring road
+    (300, 350, 100, 1400),    # left ring road
+    (2900, 350, 100, 1400),   # right ring road
+    (1265, 450, 70, 350),     # driveway: top road -> gas pump
+    (1250, 780, 100, 90),     # gas pump apron
+    (1250, 1560, 100, 200),   # mechanic bay -> bottom road
+    (2165, 450, 70, 430),     # top road -> Burger Dog
+    (1550, 450, 100, 640),    # fountain spur (top)
+    (1550, 1310, 100, 440),   # fountain spur (bottom)
+    (1490, 1090, 220, 220),   # plaza band around the fountain
+]
+
+
+def road_at(x, y):
+    """True when (x, y) sits on a dirt band (ring, driveways, plaza)."""
+    return any(bx <= x <= bx + bw and by <= y <= by + bh
+               for bx, by, bw, bh in ROAD_BANDS)
 
 # Staging grid (§6.3): a 2x5 formation on the top road facing east (the race
 # direction). Rows sit inside the road band (y 350..450), columns are 35 px
@@ -162,7 +211,7 @@ class Player:
         self.sk = False
         self.dmg = 0.0
         # ability flag (§6.6): 1 while an ability effect is active — the tag
-        # logic refuses swaps involving an untouchable Boulder
+        # logic refuses swaps involving a charging Boulder
         self.ab = False
         # fountain mode state (§6.2-6.5), refreshed every tick while racing
         self.pos = 0          # live race position (1-based), 0 when not racing
@@ -207,9 +256,16 @@ class Game:
                 "speed": float(ai["cruise"]) * 0.8,
                 "vx": 0.0,
                 "vy": 0.0,
+                # cannon knock impulse (handle_blast adds to it, update_ai
+                # applies + decays it — vx/vy are recomputed from heading
+                # every tick, so a plain impulse there would be overwritten)
+                "kx": 0.0,
+                "ky": 0.0,
                 "baseCruise": float(ai["cruise"]),
                 "damage": 0.0,
                 "hit_ready": 0.0,
+                # service errand state: None, or {"phase", "route", "i"}
+                "service": None,
             })
             self.ai.append(ai)
         self.next_id = 1
@@ -516,6 +572,20 @@ class Game:
         await self.send_others(player, {
             "t": "blast", "x": round(x, 1), "y": round(y, 1), "by": player.id,
         })
+        # AI traffic eats the blast server-side: damage + a decaying knock
+        # impulse (update_ai applies kx/ky on top of the driven velocity,
+        # since vx/vy are recomputed from heading every tick)
+        for ai in self.ai:
+            adx = ai["x"] - x
+            ady = ai["y"] - y
+            d = math.hypot(adx, ady)
+            if d > 70 + AI_RADIUS:
+                continue
+            ai["damage"] = min(1, ai["damage"] + 0.22)
+            ai["cruise"] = max(45, ai["baseCruise"] * (1 - ai["damage"] * 0.35))
+            if d > 1:
+                ai["kx"] = ai["kx"] + adx / d * 120
+                ai["ky"] = ai["ky"] + ady / d * 120
 
     # ------------------------------------------------------------- mode ticks
 
@@ -662,7 +732,7 @@ class Game:
                 continue
             if now - first < TAG_CONTACT:
                 continue
-            # sustained contact — unless the runner is an untouchable Boulder
+            # sustained contact — unless the runner is a charging Boulder
             if p.car == "car_boulder" and p.ab:
                 continue
             old_it = self.it
@@ -695,14 +765,201 @@ class Game:
         players = self.joined_players()
 
         for ai in self.ai:
-            wp = AI_WAYPOINTS[ai["wp"]]
-            dx = wp[0] - ai["x"]
-            dy = wp[1] - ai["y"]
-            if math.hypot(dx, dy) < 60:
-                ai["wp"] = (ai["wp"] + 1) % len(AI_WAYPOINTS)
+            # ---- service errand (repair). Phases: to_mech (ring route to the
+            # driveway mouth) -> to_bay (creep in) -> dwell (heal in place) ->
+            # exit (crawl out over a two-leg route and rejoin at BL->TL). The
+            # bay holds a single car at a time; others queue in the mouth.
+            svc = ai.get("service")
+            if svc is None and ai["damage"] >= AI_SERVICE_DAMAGE:
+                ai["service"] = svc = {
+                    "phase": "to_mech",
+                    "route": _service_route(ai["x"], ai["wp"]),
+                    "i": 0,
+                }
+            cap = 1.0        # service speed gate, folded into the target
+            hold = False     # brake to a stop near the target (bay / queue)
+            in_bay = False   # bay manoeuvring: no ring adhesion, tight caps
+            if svc is not None:
+                phase, route = svc["phase"], svc["route"]
+                i = svc["i"]
+                if phase == "to_mech":
+                    tx, ty = route[i]
+                    dx, dy = tx - ai["x"], ty - ai["y"]
+                    d = math.hypot(dx, dy)
+                    last = i == len(route) - 1
+                    if last:
+                        # The bay takes one car at a time. Busy = another
+                        # service car OCCUPYING the driveway/bay: one in
+                        # to_bay/dwell, one still exiting through it (within
+                        # 260 of the bay), or any car physically inside the
+                        # 130-px bay zone. Queued cars in to_mech never count
+                        # — a queue must not block itself (that deadlocked
+                        # two stand-off cars facing each other at the mouth).
+                        # Cars are processed sequentially within a tick, so
+                        # the first queuer to advance flips its phase to
+                        # to_bay and every later queuer in the same tick
+                        # sees it — no pair ever enters the driveway together.
+                        busy = any(
+                            o is not ai and o.get("service") is not None
+                            and (o["service"]["phase"] in ("to_bay", "dwell")
+                                 or (o["service"]["phase"] == "exit"
+                                     and math.hypot(
+                                         o["x"] - AI_MECH_BAY[0],
+                                         o["y"] - AI_MECH_BAY[1]) < 260)
+                                 or math.hypot(o["x"] - AI_MECH_BAY[0],
+                                                o["y"] - AI_MECH_BAY[1]) < 130)
+                            for o in self.ai)
+                        if busy and d > 140:
+                            tx, ty = AI_MECH_QUEUE
+                            dx, dy = tx - ai["x"], ty - ai["y"]
+                            d = math.hypot(dx, dy)
+                        if busy:
+                            if d < 55:
+                                hold = True
+                        elif d < 50:
+                            svc["phase"] = "to_bay"
+                    elif d < 60:
+                        svc["i"] = i + 1
+                    # The mouth leg is tight: a knock into the sand there is
+                    # recovered by steering back at the mouth point, not by
+                    # ring adhesion — which would merge the car along the ring
+                    # and away from the errand (the client's orbit failure).
+                    in_bay = last
+                elif phase == "to_bay":
+                    in_bay = True
+                    dx, dy = AI_MECH_BAY[0] - ai["x"], AI_MECH_BAY[1] - ai["y"]
+                    d = math.hypot(dx, dy)
+                    err = abs(wrap_angle(math.atan2(dx, -dy) - ai["heading"]))
+                    if d < 34:
+                        # Hard-stop target until actually standing still (a
+                        # crawl cap is not braking) — then heal in place.
+                        if ai["speed"] <= 6:
+                            svc["phase"] = "dwell"
+                        cap = 0.0
+                    elif d < 220:
+                        # Creep through the 90-degree mouth turn: at cruise
+                        # the turning circle overshoots the 100-px driveway.
+                        cap = 0.25 if err > 0.45 else 0.4
+                    else:
+                        cap = 0.8 if d > 200 else 0.5
+                elif phase == "dwell":
+                    in_bay = True
+                    hold = True
+                    dx, dy = AI_MECH_BAY[0] - ai["x"], AI_MECH_BAY[1] - ai["y"]
+                    if ai["speed"] <= 8:
+                        ai["damage"] = max(0.0, ai["damage"] - AI_SERVICE_RATE * dt)
+                        ai["cruise"] = max(45, ai["baseCruise"] * (1 - ai["damage"] * 0.35))
+                    if ai["damage"] <= 0.004:
+                        # Repaired. The bay is a dead end and the car faces
+                        # away from the ring, so rejoining is a crawling
+                        # U-turn out of the mouth, then the bottom-road corner
+                        # that continues the clockwise flow (never the nearest
+                        # corner: from here that is against traffic). Mirrors
+                        # the client's post-service exit.
+                        svc["phase"] = "exit"
+                        svc["route"] = [AI_MECH_MOUTH, AI_WAYPOINTS[3]]
+                        svc["i"] = 0
+                else:  # exit
+                    tx, ty = route[svc["i"]]
+                    dx, dy = tx - ai["x"], ty - ai["y"]
+                    d = math.hypot(dx, dy)
+                    if d < (45 if svc["i"] == 0 else 60):
+                        if svc["i"] == 0:
+                            svc["i"] = 1
+                        else:
+                            # Back on the ring past the mouth: resume the
+                            # patrol with the next corner clockwise (TL).
+                            ai["wp"] = 0
+                            ai["service"] = None
+                            svc = None
+                    if svc is not None:
+                        tx, ty = route[svc["i"]]
+                        dx, dy = tx - ai["x"], ty - ai["y"]
+                        err = abs(wrap_angle(math.atan2(dx, -dy) - ai["heading"]))
+                        cap = 0.25 if err > 0.45 else 1.0
+                        # Leg 1 runs along the ring: adhesion stays on there.
+                        in_bay = svc["i"] == 0
+            if svc is None:
                 wp = AI_WAYPOINTS[ai["wp"]]
                 dx = wp[0] - ai["x"]
                 dy = wp[1] - ai["y"]
+                if math.hypot(dx, dy) < 60:
+                    ai["wp"] = (ai["wp"] + 1) % len(AI_WAYPOINTS)
+                    wp = AI_WAYPOINTS[ai["wp"]]
+                    dx = wp[0] - ai["x"]
+                    dy = wp[1] - ai["y"]
+
+            # Road adhesion (mirrors the client): an avoidance bulge near a
+            # corner, or a cannon knock, can push the car onto sand, and a
+            # one-shot correction just rides the boundary back out (avoidance
+            # pushes it off again the moment the wheels touch dirt). So
+            # adhesion is sticky: once triggered it merges the car back along
+            # the ring road in the traffic direction, zeroes avoidance and
+            # turns harder, and only releases once the car is settled on a
+            # band's centerline AND pointing along it.
+            if ai.get("adhere") is None:
+                ai["adhere"] = False
+            if not in_bay and not road_at(ai["x"], ai["y"]) and ai["speed"] > 20:
+                ai["adhere"] = True
+            adhering = False
+            if ai["adhere"] and not in_bay:
+                # Ring bands only (ROAD_BANDS[0:4]): driveways and the plaza
+                # spurs are road terrain anyway, so a car standing on them
+                # never latches, and only the ring has a traffic direction.
+                # Aim at the nearest centerline point (not the edge —
+                # steering to the edge leaves the car riding the boundary).
+                best, best_d, horiz, band = None, float("inf"), True, None
+                for bx, by, bw, bh in ROAD_BANDS[:4]:
+                    if bw >= bh:
+                        cx = min(max(ai["x"], bx), bx + bw)
+                        cy = by + bh / 2
+                    else:
+                        cx = bx + bw / 2
+                        cy = min(max(ai["y"], by), by + bh)
+                    d = math.hypot(cx - ai["x"], cy - ai["y"])
+                    if d < best_d:
+                        best_d = d
+                        best = (cx, cy)
+                        horiz = bw >= bh
+                        band = (bx, by, bw, bh)
+                if best is not None:
+                    # Canonical clockwise heading for this band: top road
+                    # east, right road south, bottom road west, left road
+                    # north (AI_WAYPOINTS run clockwise). Merging along it —
+                    # never perpendicular to the road, and never along the
+                    # waypoint aim or the car's own facing — kills both
+                    # failure modes found on the client: the serpentine limit
+                    # cycle (a position-only release let go mid-transit, the
+                    # along-road aim then swung the car back across the band)
+                    # and the backwards merge (a knocked-over car facing
+                    # against traffic crawled the centerline in reverse).
+                    dir_x = (1 if band[1] < WORLD_H / 2 else -1) if horiz else 0
+                    dir_y = 0 if horiz else (-1 if band[0] < WORLD_W / 2 else 1)
+                    canon = math.atan2(dir_x, -dir_y)
+                    lat = abs(ai["y"] - best[1]) if horiz else abs(ai["x"] - best[0])
+                    align_err = abs(wrap_angle(canon - ai["heading"]))
+                    if lat < 18 and align_err < 0.55 and road_at(ai["x"], ai["y"]):
+                        ai["adhere"] = False  # settled back in the lane
+                    else:
+                        adhering = True
+                        # Lookahead point 140 px ahead on the centerline in
+                        # the traffic direction, clamped to the band span so
+                        # it never points off the loop's end (a car recovering
+                        # near a band end would otherwise chase the aim off
+                        # the map): merging back ALONG the road keeps the
+                        # recovery on sealed ground and ends with a heading
+                        # that matches it.
+                        L = 140.0
+                        if horiz:
+                            aim_x = min(max(ai["x"] + dir_x * L, band[0] + 25),
+                                        band[0] + band[2] - 25)
+                            dx = aim_x - ai["x"]
+                            dy = best[1] - ai["y"]
+                        else:
+                            aim_y = min(max(ai["y"] + dir_y * L, band[1] + 25),
+                                        band[1] + band[3] - 25)
+                            dx = best[0] - ai["x"]
+                            dy = aim_y - ai["y"]
 
             diff = wrap_angle(math.atan2(dx, -dy) - ai["heading"])
             avoid = 0.0
@@ -729,13 +986,57 @@ class Game:
                 if other is not ai:
                     check(other["x"], other["y"])
 
-            ai["heading"] += clamp(diff + avoid, -1.9 * dt, 1.9 * dt)
-            target = ai["cruise"] * slow * (1 - ai["damage"] * 0.3)
+            # Lane-aware avoidance (mirrors the client): on the narrow 100 px
+            # ring band there is no room to sling around a car ahead — the
+            # bulge pushes the follower onto the sand edge, adhesion pulls it
+            # back, the bulge starts again: a limit cycle. The bulge direction
+            # is sign(avoid) * (cos h, sin h); when the nearest ring band has
+            # no room to swerve that way, drop the swerve and let the speed
+            # easing hold the distance instead.
+            if avoid != 0.0:
+                near_band, near_d, near_horiz = None, float("inf"), True
+                for bx, by, bw, bh in ROAD_BANDS[:4]:
+                    if bw >= bh:
+                        cx = min(max(ai["x"], bx), bx + bw)
+                        cy = by + bh / 2
+                    else:
+                        cx = bx + bw / 2
+                        cy = min(max(ai["y"], by), by + bh)
+                    d = math.hypot(cx - ai["x"], cy - ai["y"])
+                    if d < near_d:
+                        near_d = d
+                        near_band = (bx, by, bw, bh)
+                        near_horiz = bw >= bh
+                if near_band is not None:
+                    s = ((1 if avoid > 0 else -1)
+                         * (math.sin(ai["heading"]) if near_horiz
+                            else math.cos(ai["heading"])))
+                    if near_horiz:
+                        room = ((near_band[1] + near_band[3] - ai["y"]) if s > 0
+                                else (ai["y"] - near_band[1]))
+                    else:
+                        room = ((near_band[0] + near_band[2] - ai["x"]) if s > 0
+                                else (ai["x"] - near_band[0]))
+                    if room < 34:
+                        avoid = 0.0
+
+            if adhering:
+                avoid = 0.0
+            turn = 2.6 if adhering else 1.9
+            ai["heading"] += clamp(diff + avoid, -turn * dt, turn * dt)
+            target = ai["cruise"] * slow * (1 - ai["damage"] * 0.3) * cap
+            if hold and math.hypot(dx, dy) < 80:
+                target = 0.0
             ai["speed"] += (target - ai["speed"]) * min(1, dt * 2.5)
             ai["vx"] = math.sin(ai["heading"]) * ai["speed"]
             ai["vy"] = -math.cos(ai["heading"]) * ai["speed"]
-            ai["x"] += ai["vx"] * dt
-            ai["y"] += ai["vy"] * dt
+            ai["x"] += (ai["vx"] + ai["kx"]) * dt
+            ai["y"] += (ai["vy"] + ai["ky"]) * dt
+            # cannon knock decays quickly; the AI steers itself back onto
+            # the loop
+            knock = math.exp(-3.5 * dt)
+            ai["kx"] *= knock
+            ai["ky"] *= knock
 
         # AI-AI separation and damage
         for index, first in enumerate(self.ai):

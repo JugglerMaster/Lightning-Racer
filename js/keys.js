@@ -275,6 +275,10 @@ class KeybindManager {
 
 const DustKeys = new KeybindManager();
 
+// top-level const isn't a window property in classic scripts — expose it so
+// late-loaded scripts (hud.js) can guard on window.DustKeys
+window.DustKeys = DustKeys;
+
 // ---- rebind panel (DOM) ----
 
 function openBindsPanel() {

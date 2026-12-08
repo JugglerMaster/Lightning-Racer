@@ -107,12 +107,56 @@ function aiNearestRingIdx(x, y) {
   return best;
 }
 
+// Cumulative clockwise distance of each ring node from TL (px along the loop).
+const AI_RING_S = (() => {
+  const s = [0];
+  for (let i = 1; i < AI_RING.length; i++) {
+    const a = AI_NODES[AI_RING[i - 1]];
+    const b = AI_NODES[AI_RING[i]];
+    s.push(s[i - 1] + Math.hypot(b.x - a.x, b.y - a.y));
+  }
+  return s;
+})();
+
+// The index of the next ring node AHEAD of (x, y) in the traffic direction
+// (clockwise): the first node whose clockwise distance exceeds the car's.
+// Route starts and patrol targets must come from here — starting from the
+// NEAREST node when it sits behind the car makes the first leg a U-turn that
+// fights the road adhesion (traffic serpentined off the ring while errand
+// routing). The projection clamps to the nearest ring segment, so a car
+// anywhere near the loop (corners, driveway mouths, slightly off-road) maps
+// to a sensible along-ring distance. NOTE: aiNearestRingIdx is still the
+// right pick for post-service rejoins, where the perpendicular driveway exit
+// drives straight out to the nearest node before continuing clockwise.
+function aiRingIdxAhead(x, y) {
+  const n = AI_RING.length;
+  let bestS = 0, bestD = Infinity;
+  for (let i = 0; i < n; i++) {
+    const a = AI_NODES[AI_RING[i]];
+    const b = AI_NODES[AI_RING[(i + 1) % n]];
+    const dx = b.x - a.x, dy = b.y - a.y;
+    const len2 = dx * dx + dy * dy;
+    let t = len2 ? ((x - a.x) * dx + (y - a.y) * dy) / len2 : 0;
+    t = Phaser.Math.Clamp(t, 0, 1);
+    const d = Math.hypot(x - (a.x + dx * t), y - (a.y + dy * t));
+    if (d < bestD) {
+      bestD = d;
+      bestS = AI_RING_S[i] + Math.sqrt(len2) * t;
+    }
+  }
+  for (let i = 0; i < n; i++) {
+    if (AI_RING_S[i] > bestS + 1) return i; // 1 px: on the node -> go to the next
+  }
+  return 0; // wrapped past the last node: TL lies ahead
+}
+
 // Build the route to a goal node: list of waypoints plus a per-waypoint flag
 // for "slow here" (the next leg turns sharply, e.g. a driveway mouth).
 function aiBuildRoute(local, x, y, goal) {
-  // always start from the nearest ring node: the graph is directed, and the
-  // service nodes (GAS / MECH) are dead ends with no outgoing edges
-  const names = aiBfs(AI_RING[aiNearestRingIdx(x, y)], goal);
+  // start from the next ring node ahead in the traffic direction, never a
+  // node behind the car: the graph is directed, and the service nodes
+  // (GAS / MECH) are dead ends with no outgoing edges
+  const names = aiBfs(AI_RING[aiRingIdxAhead(x, y)], goal);
   const route = names.map((n) => ({
     name: n,
     x: AI_NODES[n].x,
@@ -127,6 +171,13 @@ function aiBuildRoute(local, x, y, goal) {
   // the final waypoint is always a service stop point — creep in, never
   // arrive at speed (an overshoot could end up behind a building)
   if (route.length > 1) route[route.length - 1].slow = true;
+  // the waypoint right before the service stop is the driveway mouth (the
+  // only edges into GAS / MECH are TC_GAS->GAS and BC->MECH) — a tight 90°
+  // turn off the ring into a 100 px drive. Mark it slow so the lookahead
+  // blend does not pull the car toward the service node while it is still on
+  // the wide ring road (which cuts the corner onto the sand), and so the car
+  // lines up on the mouth before committing to the turn.
+  if (route.length >= 2) route[route.length - 2].slow = true;
   // standing on the start node: don't steer back to it
   let wp = 0;
   if (route.length && aiDist(x, y, route[0].x, route[0].y) < 130) wp = 1;
@@ -137,7 +188,7 @@ function aiFreshState(local) {
   const p = local.player;
   return {
     mode: 'patrol',
-    ringIdx: aiNearestRingIdx(p.container.x, p.container.y),
+    ringIdx: aiRingIdxAhead(p.container.x, p.container.y),
     route: null,
     wp: 0,
     wpTime: 0,
@@ -385,7 +436,7 @@ const DustAutopilot = {
             ai.mode = service;
           } else {
             ai.mode = 'patrol';
-            ai.ringIdx = aiNearestRingIdx(x, y);
+            ai.ringIdx = aiRingIdxAhead(x, y);
             ai.route = null;
           }
           cmd = { throttle: 0, steer: 0, handbrake: false, interact: false };
@@ -398,10 +449,13 @@ const DustAutopilot = {
           ai.wpTime = 0;
           break; // re-aim at the next waypoint next frame
         }
-        // safety net: if a waypoint hasn't been reached in 8s (missed corner,
-        // boxed in by traffic), skip it rather than orbiting forever
+        // safety net: if a waypoint hasn't been reached in 25 s (missed
+        // corner, boxed in by traffic), skip it rather than orbiting forever.
+        // Generous because legitimate legs are long (BR->BC is 1650 px,
+        // ~10-17 s for a slow car): an early skip aims at the NEXT waypoint
+        // from mid-leg, cutting the corner diagonally across the sand.
         ai.wpTime += dt;
-        if (ai.wpTime > 8) {
+        if (ai.wpTime > 25) {
           ai.wp++;
           ai.wpTime = 0;
           break;
@@ -410,12 +464,19 @@ const DustAutopilot = {
         // the next one so turns are started early. Sharp-corner waypoints
         // (slow) aim straight at the apex instead — blending there pulls the
         // car wide of the corner and it can orbit the waypoint forever.
+        // Blend only on gentle transitions (same rule as the traffic brain):
+        // pulling the aim toward the next leg before a 90° corner starts the
+        // turn early and the turning circle carries the car off the road.
         let tx = wp.x, ty = wp.y;
         const next = !wp.slow ? ai.route[ai.wp + 1] : null;
         if (next && d < 170) {
-          const t = Phaser.Math.Clamp(1 - d / 170, 0, 1) * 0.5;
-          tx += (next.x - wp.x) * t;
-          ty += (next.y - wp.y) * t;
+          const inA = Math.atan2(wp.x - x, -(wp.y - y));
+          const outA = Math.atan2(next.x - wp.x, -(next.y - wp.y));
+          if (Math.abs(aiWrap(outA - inA)) <= 0.85) {
+            const t = Phaser.Math.Clamp(1 - d / 170, 0, 1) * 0.5;
+            tx += (next.x - wp.x) * t;
+            ty += (next.y - wp.y) * t;
+          }
         }
         const cap = wp.slow && d < 150 ? 85 : 999;
         cmd = aiDrive(local, tx, ty, d, cap);

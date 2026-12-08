@@ -20,7 +20,10 @@ const ROAD = {
 
 // Dirt drives that link the loop to the gas pump, mechanic bay and Burger Dog
 const DRIVEWAYS = [
-  { x: 1265, y: 450,  w: 70,  h: 350 }, // top road -> gas pump
+  { x: 1250, y: 450,  w: 100, h: 350 }, // top road -> gas pump (100 wide,
+                                        // matching the apron below — a narrow
+                                        // driveway left a sand notch at its
+                                        // east edge that U-turning cars caught)
   { x: 1250, y: 780,  w: 100, h: 90, pad: true }, // gas pump apron
   { x: 1250, y: 1560, w: 100, h: 200 }, // mechanic bay -> bottom road
   { x: 2165, y: 450,  w: 70,  h: 430 }, // top road -> Burger Dog counter

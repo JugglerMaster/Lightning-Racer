@@ -23,8 +23,10 @@ const ROSTER = [
     blurb: 'slow · tough · low fuel',
     maxSpeed: 250, accel: 200, grip: 10.0, turn: 2.3,
     fuelDrain: 0.0085, damageMult: 0.50, sandSpeed: 0.68, sandGrip: 0.62,
-    // UNTOUCHABLE (§6.6): 3 s of no crash damage / knockback, untaggable
-    ability: { kind: 'untouchable', letter: 'U', cd: 10, dur: 3, name: 'UNTOUCHABLE' },
+    // CHARGE (§6.6): a ~1 s unstoppable burst — 200% top speed, throttle
+    // pinned, steering only; anything it runs into is the one thing that ends
+    // the charge (crash damage and knockback apply as usual)
+    ability: { kind: 'charge', letter: 'B', cd: 7, dur: 1, name: 'CHARGE' },
   },
   {
     key: 'car_mosey', name: 'Mosey', color: '#7fa8bd',
@@ -182,27 +184,35 @@ function updatePlayer(scene, local, dt) {
   // F (or the touch AB button) fires it when off cooldown
   if (player.abilityCd > 0) player.abilityCd = Math.max(0, player.abilityCd - dt);
   if (player.abilityActive > 0) player.abilityActive = Math.max(0, player.abilityActive - dt);
-  // grid staging (§6.3): the AI holds the pedals, so abilities are off the
-  // table — drain the press so nothing fires the instant the lights go green
-  if (local.staging) {
-    inp.pressed('ability');
-  } else if (car.ability && player.abilityCd <= 0 && inp.pressed('ability')) {
+  // The press edge is consumed unconditionally: a press made while the
+  // ability is on cooldown (or during grid staging, where the AI holds the
+  // pedals) is discarded, never buffered. Buffering used to auto-fire the
+  // ability the instant a stale cooldown ended — mashing F kept re-
+  // activating it once the skill came back, with no new press.
+  const abilityPressed = inp.pressed('ability');
+  if (!local.staging && car.ability && abilityPressed && player.abilityCd <= 0) {
     triggerAbility(scene, local, player, car);
   }
-  // active-ability visuals: Boulder glows gold, Mosey and Comet's nitro
-  // i-frames a soft blue
+  // active-ability visuals: Boulder's charge glows gold, Mosey's silk ride
+  // and Comet's nitro i-frames a soft blue
   if (player.abilityActive > 0 && car.ability) {
-    player.sprite.setTint(car.ability.kind === 'untouchable' ? 0xffd24a : 0x9adcf0);
+    player.sprite.setTint(car.ability.kind === 'charge' ? 0xffd24a : 0x9adcf0);
   } else {
     player.sprite.clearTint();
   }
   // SILK RIDE phase-through: walls stay solid, everything else is ignored
   const silk = player.abilityActive > 0 && car.ability && car.ability.kind === 'silk';
   player.phase = silk || player.ghost;
+  // CHARGE (§6.6, Boulder): a ~1 s unstoppable burst — throttle pinned, no
+  // brakes or handbrake, 200% top speed, sand penalties ignored; steering
+  // still works, and any solid contact ends the charge (the endCharge hooks
+  // in the collision functions below are the only interrupt)
+  const charging = player.abilityActive > 0 && car.ability && car.ability.kind === 'charge';
 
-  let throttle = aiFull ? ai.throttle : (inp.down('up') ? 1 : 0) + (inp.down('down') ? -1 : 0);
+  let throttle = charging ? 1
+    : aiFull ? ai.throttle : (inp.down('up') ? 1 : 0) + (inp.down('down') ? -1 : 0);
   const steer = ai ? ai.steer : (inp.down('right') ? 1 : 0) + (inp.down('left') ? -1 : 0);
-  const handbrake = aiFull ? ai.handbrake : inp.down('handbrake');
+  const handbrake = charging ? false : aiFull ? ai.handbrake : inp.down('handbrake');
 
   // boost: hold SPACE with fuel in the tank and charge in the meter — 40%
   // faster top speed AND acceleration until the meter runs out. The meter
@@ -218,7 +228,7 @@ function updatePlayer(scene, local, dt) {
   let maxSpeed = car.maxSpeed;
   let accel = car.accel;
   let grip = car.grip;
-  if (terrain === 'sand') {
+  if (terrain === 'sand' && !charging) {
     maxSpeed *= car.sandSpeed;
     grip *= car.sandGrip;
   }
@@ -227,6 +237,12 @@ function updatePlayer(scene, local, dt) {
   // the last 10% of the damage bar costs an extra 20% of top speed
   const critical = Phaser.Math.Clamp((dmg - 0.9) / 0.1, 0, 1);
   maxSpeed *= 1 - critical * 0.20;
+  // CHARGE: 200% of the (already modified) top speed, with a matching accel
+  // kick so the burst reaches it well inside the 1 s window
+  if (charging) {
+    maxSpeed *= 2;
+    accel *= 2.2;
+  }
 
   // engine tone scales against the unboosted top speed, so the pitch doesn't
   // drop the instant boost engages (revs peg at redline while boosting)
@@ -402,6 +418,23 @@ function carEffects(scene, player, car, terrain, handbrake, dt) {
     );
   }
 
+  // CHARGE trail (§6.6): gold sparks fired along the racing direction while
+  // Boulder's charge is up — the emitter's velocity is re-aimed every frame
+  // (speedX/speedY are read at emit time) so the sparks always stream the
+  // way the car is heading
+  const charging = player.abilityActive > 0 && car.ability && car.ability.kind === 'charge';
+  if (charging && scene.chargeTrail) {
+    const cfx = Math.sin(player.heading);
+    const cfy = -Math.cos(player.heading);
+    scene.chargeTrail.speedX = cfx * 260;
+    scene.chargeTrail.speedY = cfy * 260;
+    scene.chargeTrail.emitParticleAt(
+      player.container.x + cfx * 16,
+      player.container.y + cfy * 16,
+      3
+    );
+  }
+
   const outOfFuel = car.fuel <= 0 && speed > 8;
   const heavilyDamaged = car.damage > 0.65 && speed > 15;
   if (outOfFuel || heavilyDamaged) {
@@ -426,9 +459,21 @@ function carEffects(scene, player, car, terrain, handbrake, dt) {
 function isInvulnerable(local, player) {
   const ab = local.roster[local.current].ability;
   if (!(player.abilityActive > 0) || !ab) return false;
-  // Boulder UNTOUCHABLE: full immunity while up; Comet NITRO: i-frames for
-  // the 0.3 s window right after the dash
-  return ab.kind === 'untouchable' || ab.kind === 'nitro';
+  // Comet NITRO: i-frames for the 0.3 s window right after the dash.
+  // Boulder's CHARGE is deliberately NOT on this list — running into things
+  // is the one thing that stops the burst, so its collisions land fully.
+  return ab.kind === 'nitro';
+}
+
+// CHARGE interrupt (§6.6): any solid contact — buildings, the fountain basin,
+// parked cars, traffic, other seats, the map walls — ends Boulder's charge.
+// The crash itself (damage, knockback, sound) then plays out as normal.
+function endCharge(scene, local, player) {
+  if (player.abilityActive <= 0) return;
+  const car = local.roster[local.current];
+  if (!car.ability || car.ability.kind !== 'charge') return;
+  player.abilityActive = 0;
+  if (scene.cameraFor) scene.cameraFor(local.seat).shake(70, 0.004);
 }
 
 function crash(scene, local, player, impact, ix, iy) {
@@ -436,8 +481,10 @@ function crash(scene, local, player, impact, ix, iy) {
   player.crashCooldown = 0.45;
   const car = local.roster[local.current];
   if (window.DustAudio) DustAudio.crash(impact, { carKey: car.key });
-  // UNTOUCHABLE (§6.6): Boulder takes no crash damage while his ability
-  // is up — the crunch still plays, the damage bar doesn't move
+  // NITRO i-frames (§6.6): Comet takes no crash damage inside the 0.3 s
+  // dash window — the crunch still plays, the damage bar doesn't move.
+  // (A charging Boulder is deliberately NOT immune: running into things is
+  // what ends the charge, and the crash lands in full.)
   if (isInvulnerable(local, player)) {
     const cx0 = ix === undefined ? player.container.x : ix;
     const cy0 = iy === undefined ? player.container.y : iy;
@@ -473,7 +520,7 @@ function triggerAbility(scene, local, player, car) {
     // the dash grants brief invulnerability (0.3 s): no crash damage, no
     // cannon damage/knockback — the blue flash marks the i-frame window
     player.abilityActive = 0.3;
-  } else if (ab.kind === 'untouchable' || ab.kind === 'silk') {
+  } else if (ab.kind === 'silk' || ab.kind === 'charge') {
     player.abilityActive = ab.dur;
     if (scene.showPopup) scene.showPopup(ab.name + '!', local.seat);
   } else if (ab.kind === 'cannon') {
@@ -509,6 +556,9 @@ function nitroDash(scene, local, player, fx, fy) {
   }
   if (scene.remotes && scene.remotes.playerList) {
     for (const rp of scene.remotes.playerList()) objs.push({ x: rp.x, y: rp.y, r: 20 });
+  }
+  if (scene.remotes && scene.remotes.aiDots) {
+    for (const ra of scene.remotes.aiDots()) objs.push({ x: ra.x, y: ra.y, r: 20 });
   }
   for (const o of objs) {
     if (Math.hypot(ex - o.x, ey - o.y) < o.r + player.radius) {
@@ -577,8 +627,10 @@ function updateProjectiles(scene, dt) {
     if (scene.flames) scene.flames.emitParticleAt(pr.x, pr.y, 1);
 
     let hit = pr.travelled >= pr.range;
-    // first car hit: the other local seats plus remote players — AI traffic
-    // is off-limits in v1 (§6.9), and the shooter never hits himself
+    // first car hit: the other local seats, remote players, and AI traffic —
+    // the shooter never hits himself. In multiplayer the AI cars are the
+    // server-owned ones (rendered via the remote manager); offline they're
+    // the local traffic list.
     if (!hit) {
       for (const local of scene.locals) {
         if (local === pr.owner) continue;
@@ -592,6 +644,22 @@ function updateProjectiles(scene, dt) {
     if (!hit && scene.remotes && scene.remotes.playerList) {
       for (const rp of scene.remotes.playerList()) {
         if (Math.hypot(rp.x - pr.x, rp.y - pr.y) < 20) {
+          hit = true;
+          break;
+        }
+      }
+    }
+    if (!hit && scene.remotes && scene.remotes.aiDots) {
+      for (const ra of scene.remotes.aiDots()) {
+        if (Math.hypot(ra.x - pr.x, ra.y - pr.y) < 22) {
+          hit = true;
+          break;
+        }
+      }
+    }
+    if (!hit && !scene.state.multiplayer && scene.traffic) {
+      for (const t of scene.traffic) {
+        if (Math.hypot(t.container.x - pr.x, t.container.y - pr.y) < 22) {
           hit = true;
           break;
         }
@@ -614,24 +682,35 @@ function updateProjectiles(scene, dt) {
 // firing seat's own net client (scene has no net of its own).
 function detonate(scene, x, y, owner) {
   if (scene.blastBurst) scene.blastBurst.emitParticleAt(x, y, 20);
+  // Relay only when the blast actually goes out: the net client object
+  // exists in both modes, so offline (or mid-disconnect) the send would be
+  // silently dropped — applyBlast covers that case instead.
   const net = owner && owner.net;
-  if (net && net.sendBlast) net.sendBlast(x, y);
+  if (net && net.sendBlast && net.sendBlast(x, y)) return;
+  // Offline there is no relay: apply the blast directly. The shooter is
+  // skipped via ownerLocal, every other seat takes the hit like in
+  // multiplayer, and offline AI traffic eats it too — in multiplayer the
+  // server damages its own AI cars inside handle_blast.
+  applyBlast(scene, x, y, null, owner);
 }
 
 // A relayed blast landed: damage + knockback for every local seat inside
-// ~70 px. Boulder (untouchable) is immune to everything; Mosey (silk) takes
-// the damage but never the knockback.
-function applyBlast(scene, x, y, byId) {
+// ~70 px. A charging Boulder is immune (only solid contact stops the burst);
+// Comet's nitro i-frames block it too; Mosey (silk) takes the damage but
+// never the knockback. Offline AI traffic in range is hit directly as well.
+function applyBlast(scene, x, y, byId, ownerLocal) {
   for (const local of scene.locals) {
     const p = local.player;
     const car = local.roster[local.current];
+    if (local === ownerLocal) continue; // shooter, offline (no net ids)
     if (byId && local.net && local.net.playerId === byId) continue; // shooter
     const d = Math.hypot(p.container.x - x, p.container.y - y);
     if (d > 70 + p.radius) continue;
     const active = p.abilityActive > 0;
     const kind = car.ability ? car.ability.kind : null;
-    // cannon can't touch Boulder, and Comet's nitro i-frames block it too
-    if (active && (kind === 'untouchable' || kind === 'nitro')) continue;
+    // cannon can't touch a charging Boulder, and Comet's nitro i-frames
+    // block it too — only solid contact stops the charge
+    if (active && (kind === 'nitro' || kind === 'charge')) continue;
     car.damage = Math.min(1, car.damage + 0.22);
     drawScratches(p, car.damage);
     if (!(active && kind === 'silk')) {
@@ -644,6 +723,22 @@ function applyBlast(scene, x, y, byId) {
     if (scene.crashBurst) scene.crashBurst.emitParticleAt(p.container.x, p.container.y, 6);
     scene.cameraFor(local.seat).shake(80, 0.004);
     if (scene.showPopup) scene.showPopup('CANNON HIT!', local.seat);
+  }
+  // offline AI traffic takes the hit directly; in multiplayer the server
+  // applies damage + knock to its AI cars inside handle_blast
+  if (!scene.state.multiplayer) {
+    for (const t of scene.traffic) {
+      const d = Math.hypot(t.container.x - x, t.container.y - y);
+      if (d > 70 + 14) continue;
+      t.damage = Math.min(1, t.damage + 0.22);
+      t.cruise = Math.max(45, t.baseCruise * (1 - t.damage * 0.35));
+      if (d > 1) {
+        const ux = (t.container.x - x) / d;
+        const uy = (t.container.y - y) / d;
+        t.kx = (t.kx || 0) + ux * 120;
+        t.ky = (t.ky || 0) + uy * 120;
+      }
+    }
   }
 }
 
@@ -667,12 +762,13 @@ function collideBuildings(scene, local, player) {
     player.container.y += uy * push;
     const impact = Math.hypot(player.vx, player.vy);
     const dot = player.vx * ux + player.vy * uy;
-    // UNTOUCHABLE: the car is pushed out of the wall but keeps its speed —
+    // nitro i-frames: the car is pushed out of the wall but keeps its speed —
     // it slides along instead of bouncing off
     if (dot < 0 && !noKnock) {
       player.vx -= dot * ux * 1.3;
       player.vy -= dot * uy * 1.3;
     }
+    endCharge(scene, local, player);
     if (impact > 90) crash(scene, local, player, impact * 0.9, nx, ny);
   }
 }
@@ -695,6 +791,7 @@ function collideFountain(scene, local, player) {
     player.vx -= dot * ux * 1.3;
     player.vy -= dot * uy * 1.3;
   }
+  endCharge(scene, local, player);
 }
 
 function collideCars(scene, local) {
@@ -717,6 +814,7 @@ function collideCars(scene, local) {
       player.vx -= dot * ux * 1.3;
       player.vy -= dot * uy * 1.3;
     }
+    endCharge(scene, local, player);
     if (pSpeed > 100) crash(scene, local, player, pSpeed, p.x + ux * p.radius, p.y + uy * p.radius);
   }
 
@@ -734,6 +832,7 @@ function collideCars(scene, local) {
     ai.container.y -= uy * push;
 
     const rel = Math.hypot(player.vx - (ai.vx || 0), player.vy - (ai.vy || 0));
+    endCharge(scene, local, player);
     if (rel > 80) crash(scene, local, player, rel, ai.container.x + ux * 14, ai.container.y + uy * 14);
     if (ai.crashCooldown <= 0 && rel > 60) {
       ai.crashCooldown = 0.6;
@@ -765,6 +864,8 @@ function collideLocals(scene, locals) {
   a.container.y -= uy * push;
   b.container.x += ux * push;
   b.container.y += uy * push;
+  endCharge(scene, locals[0], a);
+  endCharge(scene, locals[1], b);
 
   const rel = Math.hypot(a.vx - b.vx, a.vy - b.vy);
   if (rel > 80) {
@@ -780,26 +881,34 @@ function clampToWorld(scene, local, player) {
   const maxX = WORLD.width - WORLD.wall - 14;
   const maxY = WORLD.height - WORLD.wall - 14;
   let impact = 0;
+  let touchedWall = false;
 
   if (player.container.x < min) {
     impact = Math.max(impact, -player.vx);
     player.container.x = min;
     if (player.vx < 0) player.vx = 0;
+    touchedWall = true;
   } else if (player.container.x > maxX) {
     impact = Math.max(impact, player.vx);
     player.container.x = maxX;
     if (player.vx > 0) player.vx = 0;
+    touchedWall = true;
   }
   if (player.container.y < min) {
     impact = Math.max(impact, -player.vy);
     player.container.y = min;
     if (player.vy < 0) player.vy = 0;
+    touchedWall = true;
   } else if (player.container.y > maxY) {
     impact = Math.max(impact, player.vy);
     player.container.y = maxY;
     if (player.vy > 0) player.vy = 0;
+    touchedWall = true;
   }
 
+  // a charging car that reaches the map wall is stopped by it — the wall is
+  // "something it ran into"
+  if (touchedWall) endCharge(scene, local, player);
   if (impact > 120) crash(scene, local, player, impact, player.container.x, player.container.y);
 }
 
@@ -820,9 +929,22 @@ function createTraffic(scene) {
       vx: 0, vy: 0,
       baseCruise: spawn.cruise,
       cruise: spawn.cruise,
+      // cannon knock impulse (added by applyBlast, decays in updateTraffic —
+      // vx/vy are recomputed from heading every tick, so a plain impulse
+      // there would be overwritten)
+      kx: 0, ky: 0,
       wpIndex: spawn.wp,
       damage: 0,
       crashCooldown: 0,
+      // errand brain state (§6.8): fuel + the patrol/service mind that burns
+      // it. Every field is initialized here (and defensively re-initialized
+      // in trafficBrainUpdate) so nothing downstream can touch undefined.
+      fuel: 1,
+      fuelDrain: trafficFuelDrain(spawn.key),
+      aimX: spawn.x,
+      aimY: spawn.y,
+      cap: 1,
+      brain: trafficBrainFresh(),
     });
   }
   return list;
@@ -834,15 +956,102 @@ function wrapAngle(a) {
   return a;
 }
 
+// Nearest point on the four ring-band centerlines. Road adhesion aims at it
+// when merging a car back onto the loop, and the lane-aware avoidance
+// measures the swerve room from it. Ring bands only: driveways and the
+// plaza spurs are terrain 'road', so a car standing on them never latches,
+// and only the ring has a traffic direction to merge back along.
+function nearestRingPoint(x, y) {
+  let bestBand = null, bestX = x, bestY = y, bestD = Infinity;
+  for (const band of [ROAD.top, ROAD.bottom, ROAD.left, ROAD.right]) {
+    const horiz = band.w >= band.h;
+    const cx = horiz ? Phaser.Math.Clamp(x, band.x, band.x + band.w) : band.x + band.w / 2;
+    const cy = horiz ? band.y + band.h / 2 : Phaser.Math.Clamp(y, band.y, band.y + band.h);
+    const d = Math.hypot(cx - x, cy - y);
+    if (d < bestD) { bestD = d; bestBand = band; bestX = cx; bestY = cy; }
+  }
+  return { band: bestBand, x: bestX, y: bestY, d: bestD };
+}
+
 function updateTraffic(scene, traffic, locals, dt) {
   for (let i = 0; i < traffic.length; i++) {
     const ai = traffic[i];
-    const wp = AI_WAYPOINTS[ai.wpIndex];
-    const dx = wp.x - ai.container.x;
-    const dy = wp.y - ai.container.y;
-    if (Math.hypot(dx, dy) < 60) {
-      ai.wpIndex = (ai.wpIndex + 1) % AI_WAYPOINTS.length;
+    if (!ai.brain) ai.brain = trafficBrainFresh();
+
+    // errand brain (§6.8): patrol the loop, or route itself to the pump /
+    // garage for fuel / repairs. It sets the aim point + a speed cap; this
+    // function keeps owning avoidance, steering, speed easing and damage.
+    trafficBrainUpdate(ai, scene, traffic, dt);
+
+    // Road adhesion: an avoidance bulge — overtaking on the narrow 100 px
+    // band, or a player cutting in near a corner — can push the car onto
+    // sand, and a one-shot correction just rides the boundary back out
+    // (avoidance pushes it off again the moment the wheels touch dirt).
+    // So adhesion is sticky: once triggered it merges the car back along
+    // the ring road in the traffic direction, zeroes avoidance and turns
+    // harder, and only releases once the car is settled on a band's
+    // centerline AND pointing along it. Cannon-knock recovery benefits
+    // too; service stops stay under the brain's control. A car that runs
+    // dry OFF the road (tow mode) keeps adhesion and is allowed a crawl cap
+    // by the brain — otherwise it strands on the sand for the whole tow
+    // hold (seen: a towed car crept 8 px deeper off the top road while the
+    // 2 s hold ran, adhesion force-disabled for 'tow').
+    if (ai.adhere == null) ai.adhere = false;
+    const servicing = ai.brain.mode === 'refuel' || ai.brain.mode === 'repair';
+    if (servicing) {
+      ai.adhere = false;
+    } else if (terrainAt(ai.container.x, ai.container.y) !== 'road'
+        && (ai.speed > 20 || ai.brain.mode === 'tow')) {
+      ai.adhere = true;
     }
+    let turnRate = 1.9;
+    let adhering = false;
+    if (ai.adhere) {
+      const x0 = ai.container.x, y0 = ai.container.y;
+      const near = nearestRingPoint(x0, y0);
+      const bestBand = near.band;
+      const bestX = near.x, bestY = near.y;
+      if (bestBand) {
+        // Canonical clockwise heading for this band (AI_RING order): top
+        // road east, right road south, bottom road west, left road north.
+        // Merging along it — never perpendicular to the road, and never
+        // along the brain's aim or the car's own facing — kills both
+        // failure modes found in testing: the serpentine limit cycle (a
+        // position-only release let go mid-transit, the along-road aim then
+        // swung the car back across the band) and the backwards merge (a
+        // knocked-over car facing against traffic crawled the centerline
+        // in reverse forever, never releasing).
+        const horiz = bestBand.w >= bestBand.h;
+        const dirX = horiz ? (bestBand.y < WORLD.height / 2 ? 1 : -1) : 0;
+        const dirY = horiz ? 0 : (bestBand.x < WORLD.width / 2 ? -1 : 1);
+        const canon = Math.atan2(dirX, -dirY);
+        const lat = horiz ? Math.abs(y0 - bestY) : Math.abs(x0 - bestX);
+        const alignErr = Math.abs(wrapAngle(canon - ai.heading));
+        if (lat < 18 && alignErr < 0.55 && terrainAt(x0, y0) === 'road') {
+          ai.adhere = false; // settled back in the lane: the brain drives again
+        } else {
+          adhering = true;
+          // Lookahead point 140 px ahead on the centerline in the traffic
+          // direction, clamped to the band span so it never points off the
+          // loop's end (a car recovering near a band end would otherwise
+          // chase the aim off the map — seen at the bottom road's west end).
+          // Merging back ALONG the road keeps the whole recovery on sealed
+          // ground and ends with a heading that matches it.
+          const L = 140;
+          if (horiz) {
+            ai.aimX = Phaser.Math.Clamp(x0 + dirX * L, bestBand.x + 25, bestBand.x + bestBand.w - 25);
+            ai.aimY = bestY;
+          } else {
+            ai.aimX = bestX;
+            ai.aimY = Phaser.Math.Clamp(y0 + dirY * L, bestBand.y + 25, bestBand.y + bestBand.h - 25);
+          }
+          turnRate = 2.6;
+        }
+      }
+    }
+
+    const dx = ai.aimX - ai.container.x;
+    const dy = ai.aimY - ai.container.y;
 
     let diff = wrapAngle(Math.atan2(dx, -dy) - ai.heading);
     let avoid = 0;
@@ -870,16 +1079,57 @@ function updateTraffic(scene, traffic, locals, dt) {
       if (j !== i) check(traffic[j].container.x, traffic[j].container.y);
     }
 
-    diff += avoid;
-    ai.heading += Phaser.Math.Clamp(diff, -1.9 * dt, 1.9 * dt);
+    // Lane-aware avoidance: on the narrow 100 px ring band there is no room
+    // to sling around a car ahead — the bulge pushes the follower onto the
+    // sand edge, adhesion pulls it back, the bulge starts again: a limit
+    // cycle that railroaded cars along the whole bottom road (seen following
+    // at ~60 px, touching the edge every ~130 frames). The bulge direction
+    // is sign(avoid) * (cos h, sin h); when the nearest ring band has no
+    // room to swerve that way, drop the swerve and let the speed easing
+    // hold the distance instead.
+    if (avoid !== 0) {
+      const band = nearestRingPoint(ai.container.x, ai.container.y).band;
+      if (band) {
+        const horiz = band.w >= band.h;
+        const s = Math.sign(avoid)
+          * (horiz ? Math.sin(ai.heading) : Math.cos(ai.heading));
+        const room = horiz
+          ? (s > 0 ? band.y + band.h - ai.container.y : ai.container.y - band.y)
+          : (s > 0 ? band.x + band.w - ai.container.x : ai.container.x - band.x);
+        if (room < 34) avoid = 0;
+      }
+    }
 
-    const targetSpeed = ai.cruise * slow * (1 - ai.damage * 0.3);
+    if (adhering) avoid = 0; // back on track: no more bulging until on dirt
+    diff += avoid;
+    ai.heading += Phaser.Math.Clamp(diff, -turnRate * dt, turnRate * dt);
+
+    const targetSpeed = ai.cruise * slow * (1 - ai.damage * 0.3)
+      * (ai.cap == null ? 1 : ai.cap)
+      // adhered cars slow down for a big heading error: chasing the fixed
+      // centerline point at full speed with a turning radius larger than the
+      // distance to it never converges — the car just orbits the point (seen
+      // at the gas apron edge). Crawling through the turn closes the gap.
+      * (adhering ? Phaser.Math.Clamp(1 - Math.abs(diff) * 0.7, 0.3, 1) : 1);
     ai.speed += (targetSpeed - ai.speed) * Math.min(1, dt * 2.5);
     ai.vx = Math.sin(ai.heading) * ai.speed;
     ai.vy = -Math.cos(ai.heading) * ai.speed;
-    ai.container.x += ai.vx * dt;
-    ai.container.y += ai.vy * dt;
+    if (ai.kx == null) { ai.kx = 0; ai.ky = 0; }
+    ai.container.x += (ai.vx + ai.kx) * dt;
+    ai.container.y += (ai.vy + ai.ky) * dt;
+    // cannon knock decays quickly; the car steers itself back onto the loop
+    const knock = Math.exp(-3.5 * dt);
+    ai.kx *= knock;
+    ai.ky *= knock;
     ai.container.rotation = ai.heading;
+
+    // repair sheen (§6.8): the damage tint tracks the bar while the car is
+    // under service, so a repaired car comes out clean
+    if (ai.brain.servicing) {
+      if (ai.damage > 0.6) ai.sprite.setTint(0xb0a090);
+      else if (ai.damage > 0.02) ai.sprite.setTint(0xd8c8b8);
+      else ai.sprite.clearTint();
+    }
 
     if (ai.crashCooldown > 0) ai.crashCooldown -= dt;
   }

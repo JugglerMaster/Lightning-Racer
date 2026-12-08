@@ -64,6 +64,10 @@ function createHud(scene, seat, twoPlayer) {
 
   // ability dial letter (right of the boost bar; dial itself is drawn on gfx)
   hud.abilityText = text(0, 0, touch ? 9 : 8, '#1a1410').setOrigin(0.5).setVisible(false);
+  // ability key hint (§6.6): the seat's current 'ability' bind, shown above
+  // the dial so the activation key is always visible (default F, seat 2 G,
+  // rebindable in the controls panel)
+  hud.abilityKeyText = text(0, 0, touch ? 9 : 7, '#c8b48a').setOrigin(0.5).setVisible(false);
 
   hud.speedText = scene.add.text(L.gaugeCx, L.speedY, '0', {
     fontFamily: 'monospace', fontSize: L.speedSize + 'px', color: '#f0e2c0', align: 'center',
@@ -87,6 +91,7 @@ function createHud(scene, seat, twoPlayer) {
   hud.objects = [
     hud.gfx, hud.carText, hud.fuelText, hud.dmgText, hud.boostText,
     hud.speedText, hud.mphText, hud.promptText, hud.popupText, hud.abilityText,
+    hud.abilityKeyText,
   ];
 
   // ---- AI driver badge (shown while an AI mode drives this seat) ----
@@ -254,8 +259,16 @@ function updateHud(hud, local, traffic, dt, remotes, netInfo) {
           .setColor(active ? '#0e2a10' : '#1a1410')
           .setVisible(true);
       }
+      // activation key label: whatever this seat's ability action is bound to
+      // right now (prettyKeyName lives in keys.js, loaded before first frame)
+      const bind = window.DustKeys ? DustKeys.bindsFor(hud.seat).ability : null;
+      hud.abilityKeyText
+        .setPosition(ax, ay - ar - 9)
+        .setText(bind && bind.code ? '[' + prettyKeyName(bind.code) + ']' : '')
+        .setVisible(true);
     } else {
       hud.abilityText.setVisible(false);
+      hud.abilityKeyText.setVisible(false);
     }
   }
 

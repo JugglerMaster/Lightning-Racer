@@ -685,6 +685,21 @@ class DustValleyScene extends Phaser.Scene {
       frequency: -1,
     }).setDepth(9);
 
+    // charge trail (§6.6): gold sparks fired along Boulder's heading while
+    // CHARGE is up — speedX/speedY are re-aimed per frame in carEffects
+    this.chargeTrail = this.add.particles(0, 0, 'dust', {
+      lifespan: 340,
+      speed: 0,
+      speedX: 0,
+      speedY: 0,
+      scale: { start: 1.2, end: 0 },
+      alpha: { start: 0.85, end: 0 },
+      tint: 0xffd24a,
+      blendMode: 'ADD',
+      quantity: 1,
+      frequency: -1,
+    }).setDepth(9);
+
     // heavy damage: five times the smoke, blown out in all directions
     this.damageSmoke = this.add.particles(0, 0, 'dust', {
       lifespan: 750,
@@ -840,6 +855,11 @@ class DustValleyScene extends Phaser.Scene {
     const x = Number(msg.x);
     const y = Number(msg.y);
     if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+    // A hidden tab has its physics loop paused (rAF stopped), but the
+    // WebSocket keeps delivering: applying blasts now would pile knockback
+    // impulses up unseen and launch the car the instant the tab wakes.
+    // Skip them — the car was frozen either way.
+    if (document.hidden) return;
     // the shooter already saw its own burst at detonate time — only emit the
     // visual here for everyone else
     const mine = this.locals.some((l) => l.net && l.net.playerId === msg.by);
