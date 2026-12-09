@@ -1,0 +1,292 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>WebGL Test · Dust Valley</title>
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #0c0906;
+      color: #c8b48a;
+      font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+    }
+    main {
+      width: min(460px, calc(100% - 32px));
+      padding: 24px 0 40px;
+    }
+    h1 {
+      margin: 0 0 4px;
+      font-size: 18px;
+      letter-spacing: 3px;
+      color: #f0b060;
+      text-align: center;
+    }
+    .sub {
+      margin: 0 0 18px;
+      font-size: 10px;
+      letter-spacing: 2px;
+      text-align: center;
+      color: #8a7a62;
+    }
+    .panel {
+      background: #151009;
+      border: 1px solid #3a2f1d;
+      border-radius: 6px;
+      padding: 14px 16px;
+      margin-bottom: 14px;
+    }
+    .row {
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 3px 0;
+      font-size: 11px;
+      line-height: 1.5;
+      border-bottom: 1px dotted #2a2214;
+    }
+    .row:last-child { border-bottom: 0; }
+    .row .k { color: #8a7a62; letter-spacing: 1px; white-space: nowrap; }
+    .row .v { text-align: right; word-break: break-word; color: #e8d8b8; }
+    .ok { color: #9ac86a; }
+    .bad { color: #e07a5a; }
+    #stage {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+    }
+    #gl {
+      width: 240px;
+      height: 180px;
+      background: #000;
+      border: 1px solid #3a2f1d;
+      border-radius: 4px;
+    }
+    #frames { font-size: 10px; letter-spacing: 1px; color: #8a7a62; }
+    .hint {
+      margin-top: 10px;
+      font-size: 10px;
+      line-height: 1.6;
+      letter-spacing: 1px;
+      color: #8a7a62;
+      text-align: center;
+    }
+    a.back {
+      display: block;
+      text-align: center;
+      margin-top: 18px;
+      font-size: 10px;
+      letter-spacing: 2px;
+      color: #8a7a62;
+      text-decoration: underline dotted;
+    }
+    a.back:hover { color: #c8b48a; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>WEBGL TEST</h1>
+  <p class="sub">GRAPHICS DIAGNOSTICS · DUST VALLEY</p>
+
+  <div class="panel" id="report"><div class="row"><span class="k">STATUS</span><span class="v">checking…</span></div></div>
+
+  <div class="panel" id="stage">
+    <canvas id="gl" width="240" height="180"></canvas>
+    <div id="frames">frames: 0</div>
+  </div>
+  <p class="hint" id="hint">The triangle should spin and the background should slowly change colour.<br>That means WebGL is alive and being composited.</p>
+
+  <a class="back" href="/">&larr; BACK TO DUST VALLEY</a>
+</main>
+
+<script>
+(function () {
+  'use strict';
+
+  var report = document.getElementById('report');
+  var framesEl = document.getElementById('frames');
+  var hint = document.getElementById('hint');
+  var rows = [];
+
+  function row(k, v, cls) {
+    rows.push('<div class="row"><span class="k">' + k + '</span><span class="v' +
+      (cls ? ' ' + cls : '') + '">' + v + '</span></div>');
+  }
+  function flush() { report.innerHTML = rows.join(''); }
+
+  function probe(type) {
+    try {
+      var c = document.createElement('canvas');
+      c.width = 64; c.height = 64;
+      return c.getContext(type);
+    } catch (e) { return null; }
+  }
+
+  // probe both flavours independently — a browser can have one without the
+  // other (and some block one of them via settings)
+  var gl2 = probe('webgl2');
+  var gl1 = probe('webgl') || probe('experimental-webgl');
+
+  row('CONTEXT', gl2 ? 'WebGL 2' : gl1 ? 'WebGL 1' : 'none', gl2 || gl1 ? 'ok' : 'bad');
+  row('WEBGL2', gl2 ? 'available' : 'no', gl2 ? 'ok' : 'bad');
+  row('WEBGL1', gl1 ? 'available' : 'no', gl1 ? 'ok' : 'bad');
+
+  var gl = gl2 || gl1;
+  if (!gl) {
+    row('RENDER', 'no WebGL context', 'bad');
+    flush();
+    hint.innerHTML = 'WebGL is not available in this browser — the game would fall back to Canvas.<br>' +
+      'Enable hardware acceleration / graphics acceleration<br>' +
+      'in the browser settings, then reload this page.';
+    return;
+  }
+
+  // capabilities — the unmasked renderer/vendor is what actually matters
+  // (the masked one lies on some browsers); fall back gracefully when the
+  // debug extension is withheld
+  var dbg = gl.getExtension('WEBGL_debug_renderer_info');
+  function param(p) {
+    try {
+      var v = gl.getParameter(p);
+      if (v && typeof v.length === 'number' && !(typeof v === 'string')) return Array.prototype.join.call(v, ' × ');
+      return v == null ? 'hidden' : String(v);
+    } catch (e) { return 'hidden'; }
+  }
+  row('VERSION', param(gl.VERSION));
+  row('GLSL', param(gl.SHADING_LANGUAGE_VERSION));
+  row('RENDERER', dbg ? param(dbg.UNMASKED_RENDERER_WEBGL) : param(gl.RENDERER));
+  row('VENDOR', dbg ? param(dbg.UNMASKED_VENDOR_WEBGL) : param(gl.VENDOR));
+  row('MAX TEXTURE', param(gl.MAX_TEXTURE_SIZE));
+  row('MAX RENDERBUFFER', param(gl.MAX_RENDERBUFFER_SIZE));
+  row('MAX VIEWPORT', param(gl.MAX_VIEWPORT_DIMS));
+  row('POINT SIZE', param(gl.ALIASED_POINT_SIZE_RANGE));
+
+  // Canvas 2D sanity check — Phaser falls back to it when WebGL is missing,
+  // and a broken 2D context there would mean nothing renders at all
+  try {
+    var c2 = document.createElement('canvas');
+    row('CANVAS 2D', c2.getContext('2d') ? 'available' : 'no', c2.getContext('2d') ? 'ok' : 'bad');
+  } catch (e) {
+    row('CANVAS 2D', 'no', 'bad');
+  }
+
+  // live render on the visible canvas: proof the whole pipeline works, not
+  // just that a context can be created
+  var view = document.getElementById('gl');
+  var g = null;
+  try {
+    g = view.getContext(gl2 ? 'webgl2' : 'webgl', { antialias: true }) ||
+        view.getContext('webgl', { antialias: true });
+  } catch (e) { g = null; }
+  if (!g) {
+    row('LIVE RENDER', 'visible canvas failed', 'bad');
+    flush();
+    return;
+  }
+  gl = g;
+
+  var vs = 'attribute vec2 aPos;attribute vec3 aCol;uniform float uRot;' +
+    'varying vec3 vCol;' +
+    'void main(){float c=cos(uRot),s=sin(uRot);' +
+    'vec2 p=vec2(c*aPos.x-s*aPos.y,s*aPos.x+c*aPos.y);' +
+    'vCol=aCol;gl_Position=vec4(p*0.78,0.0,1.0);}';
+  var fs = 'precision mediump float;varying vec3 vCol;' +
+    'void main(){gl_FragColor=vec4(vCol,1.0);}';
+
+  function shader(type, src) {
+    var s = gl.createShader(type);
+    gl.shaderSource(s, src);
+    gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+      throw new Error(gl.getShaderInfoLog(s) || 'shader error');
+    }
+    return s;
+  }
+
+  var prog, uRot;
+  try {
+    prog = gl.createProgram();
+    gl.attachShader(prog, shader(gl.VERTEX_SHADER, vs));
+    gl.attachShader(prog, shader(gl.FRAGMENT_SHADER, fs));
+    gl.linkProgram(prog);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+      throw new Error(gl.getProgramInfoLog(prog) || 'link error');
+    }
+  } catch (e) {
+    row('LIVE RENDER', 'shader failed: ' + e.message, 'bad');
+    flush();
+    return;
+  }
+
+  // one upward triangle, three warm colours
+  var buf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([
+     0.00,  0.90,  1.00, 0.72, 0.28,
+    -0.82, -0.58,  0.92, 0.34, 0.20,
+     0.82, -0.58,  0.55, 0.80, 0.35,
+  ]), gl.STATIC_DRAW);
+
+  gl.useProgram(prog);
+  var aPos = gl.getAttribLocation(prog, 'aPos');
+  var aCol = gl.getAttribLocation(prog, 'aCol');
+  uRot = gl.getUniformLocation(prog, 'uRot');
+  gl.enableVertexAttribArray(aPos);
+  gl.enableVertexAttribArray(aCol);
+  gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 20, 0);
+  gl.vertexAttribPointer(aCol, 3, gl.FLOAT, false, 20, 8);
+  gl.clearColor(0.05, 0.04, 0.03, 1);
+
+  var lost = false;
+  view.addEventListener('webglcontextlost', function (ev) {
+    ev.preventDefault();
+    lost = true;
+    row('LIVE RENDER', 'context lost mid-run', 'bad');
+    flush();
+  });
+
+  function hsl2rgb(h, s, l) {
+    var q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+    var p = 2 * l - q;
+    function f(t) {
+      if (t < 0) t += 1;
+      if (t > 1) t -= 1;
+      if (t < 1 / 6) return p + (q - p) * 6 * t;
+      if (t < 1 / 2) return q;
+      if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6;
+      return p;
+    }
+    return [f(h + 1 / 3), f(h), f(h - 1 / 3)];
+  }
+
+  var frames = 0;
+  var t0 = performance.now();
+  function tick(now) {
+    if (lost) return;
+    var t = (now - t0) / 1000;
+    var c = hsl2rgb((t * 0.05) % 1, 0.45, 0.14);
+    gl.clearColor(c[0], c[1], c[2], 1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.uniform1f(uRot, t * 1.5);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    frames++;
+    if (frames % 15 === 0) {
+      framesEl.textContent = 'frames: ' + frames + ' · ~' +
+        Math.round(frames / Math.max(0.001, t)) + ' fps';
+    }
+    requestAnimationFrame(tick);
+  }
+  row('LIVE RENDER', 'running', 'ok');
+  flush();
+  requestAnimationFrame(tick);
+})();
+</script>
+</body>
+</html>

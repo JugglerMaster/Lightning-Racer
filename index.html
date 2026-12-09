@@ -193,6 +193,9 @@
       text-decoration: underline dotted;
     }
     #join .offline:hover { color: #c8b48a; background: transparent; }
+    #join a.offline { display: inline-block; }
+    #join a.offline:visited { color: #8a7a62; }
+    #join a.offline:hover { color: #c8b48a; }
     #joinStatus {
       min-height: 15px;
       margin-top: 12px;
@@ -439,6 +442,7 @@
       <div class="max">UP TO 10 DRIVERS &middot; SAME WORLD</div>
       <button id="offlineBtn" class="offline" type="button">play offline instead</button>
       <button id="controlsBtn" class="offline" type="button">controls / key bindings</button>
+      <a class="offline" href="/webgl-test.html">webgl test</a>
     </form>
   </div>
 

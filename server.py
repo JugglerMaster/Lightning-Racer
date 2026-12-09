@@ -1193,13 +1193,17 @@ async def no_cache_js(request, handler):
     """Always revalidate JS and the page shell so dev changes land on the
     next page load on every client (phones included)."""
     response = await handler(request)
-    if request.path.startswith("/js/") or request.path in ("/", "/index.html"):
+    if request.path.startswith("/js/") or request.path in ("/", "/index.html", "/webgl-test.html"):
         response.headers["Cache-Control"] = "no-cache"
     return response
 
 
 async def index(request):
     return web.FileResponse(BASE / "index.html")
+
+
+async def webgl_test(request):
+    return web.FileResponse(BASE / "webgl-test.html")
 
 
 async def websocket_handler(request):
@@ -1287,6 +1291,7 @@ async def stop_background(app):
 def create_app():
     app = web.Application(middlewares=[no_cache_js])
     app.router.add_get("/", index)
+    app.router.add_get("/webgl-test.html", webgl_test)
     app.router.add_get("/ws", websocket_handler)
     app.router.add_static("/js/", BASE / "js")
     app.on_startup.append(start_background)
@@ -1314,6 +1319,7 @@ def main():
     print("Dust Valley multiplayer", flush=True)
     print(f"  local: http://localhost:{args.port}", flush=True)
     print(f"  LAN:   http://{lan_ip()}:{args.port}", flush=True)
+    print(f"  webgl test: http://localhost:{args.port}/webgl-test.html", flush=True)
     print(f"  max players: {MAX_PLAYERS}", flush=True)
 
     try:
