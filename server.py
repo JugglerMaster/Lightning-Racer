@@ -44,6 +44,7 @@ AI_RR = 42
 CRASH_RADIUS = 650
 
 # ---- fountain plaza modes (§6 of PLAN.md) ----
+# Fallback plaza gate; overridden from assets/course.ldtk below when present.
 FOUNTAIN_X, FOUNTAIN_Y, FOUNTAIN_R = 1600, 1200, 130
 # the dirt loop, clockwise — gate 0 is the finish / start line
 RACE_GATES = [(1400, 400), (2950, 400), (2950, 1800), (1600, 1800), (350, 1800), (350, 400)]
@@ -70,17 +71,20 @@ def _course_ldtk():
     """Read course geometry from assets/course.ldtk — the same file the client
     boots from (see js/ldtk.js and tools/make-course-ldtk.mjs). Entity centres
     are px + size/2 (point entities pivot at 0.5). Returns
-    (gates, waypoints, w, h, wall, bands, spawns) or None on any problem, in
-    which case the built-in constants above stay in force. bands is None when
-    the roads layer is missing, empty or lacks a full ring — the caller then
-    keeps _ROAD_BANDS_DEFAULT. spawns is the traffic layer's AiSpawn entities
-    in file order (empty when the layer has none); the caller then keeps
-    _AI_DEFS_DEFAULT."""
+    (gates, waypoints, w, h, wall, bands, spawns, fountain) or None on any
+    problem, in which case the built-in constants above stay in force. bands
+    is None when the roads layer is missing, empty or lacks a full ring — the
+    caller then keeps _ROAD_BANDS_DEFAULT. spawns is the traffic layer's
+    AiSpawn entities in file order (empty when the layer has none); the caller
+    then keeps _AI_DEFS_DEFAULT. fountain is the services layer's
+    kind='fountain' InteractPoint as (x, y, radius) or None when missing or
+    malformed; the caller then keeps FOUNTAIN_X/Y/R."""
     path = BASE / "assets" / "course.ldtk"
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         level = data["levels"][0]
         gates, waypoints, bands, spawns = [], [], [], []
+        fountain = None
         for layer in level.get("layerInstances", []):
             name = layer.get("__identifier")
             for inst in layer.get("entityInstances", []):
@@ -111,6 +115,15 @@ def _course_ldtk():
                     bands.append((inst["px"][0], inst["px"][1],
                                   inst["width"], inst["height"],
                                   vals.get("band") or "driveway"))
+                elif name == "services":
+                    # The fountain plaza gate: this kind='fountain'
+                    # InteractPoint is what js/ldtk.js exposes as
+                    # INTERACT.fountain and what js/main.js gates the mode
+                    # menu on, so handle_mode mirrors the same radius. NOT
+                    # the misc layer's Fountain entity — that is the visual
+                    # basin (r 45) the client bounces cars off (js/cars.js).
+                    if vals.get("kind") == "fountain":
+                        fountain = (cx, cy, vals.get("radius"))
         gates.sort()
         waypoints.sort()
         if not gates or not waypoints:
@@ -133,6 +146,7 @@ def _course_ldtk():
             wall,
             bands or None,
             spawns,
+            fountain,
         )
     except Exception as exc:  # missing/corrupt file: keep the defaults
         print(f"[course] assets/course.ldtk unavailable, using built-in constants: {exc}")
@@ -142,8 +156,20 @@ def _course_ldtk():
 _course = _course_ldtk()
 _ldtk_bands = None
 _ldtk_spawns = None
+_ldtk_fountain = None
 if _course:
-    RACE_GATES, AI_WAYPOINTS, WORLD_W, WORLD_H, WALL, _ldtk_bands, _ldtk_spawns = _course
+    (RACE_GATES, AI_WAYPOINTS, WORLD_W, WORLD_H, WALL,
+     _ldtk_bands, _ldtk_spawns, _ldtk_fountain) = _course
+    # Fountain plaza: take the parsed gate only when it is complete and its
+    # radius coerces cleanly (the field may serialize as int or float); any
+    # problem leaves the built-in FOUNTAIN_X/Y/R above in force.
+    if _ldtk_fountain:
+        try:
+            fx, fy, fr = _ldtk_fountain
+            fx, fy, fr = int(fx), int(fy), int(float(fr))
+            FOUNTAIN_X, FOUNTAIN_Y, FOUNTAIN_R = fx, fy, fr
+        except (TypeError, ValueError):
+            pass
     print(f"[course] loaded assets/course.ldtk: {len(RACE_GATES)} gates, "
           f"{len(AI_WAYPOINTS)} waypoints, world {WORLD_W}x{WORLD_H}")
 
