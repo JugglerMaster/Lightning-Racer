@@ -49,6 +49,7 @@ test('boots, joins and exposes the course geometry', async ({ page }) => {
       cars: w.PARKED_CARS.length,
       buildings: w.BUILDINGS.length,
       waypoints: w.AI_WAYPOINTS.map((p) => [p.x, p.y]),
+      loopNames: w.AI_GRAPH.nodes.map((n) => n.name),
       terrain: [
         w.terrainAt(1400, 400),   // on the top road
         w.terrainAt(1600, 1200),  // fountain plaza
@@ -65,7 +66,16 @@ test('boots, joins and exposes the course geometry', async ({ page }) => {
   expect(world.props).toBe(24);
   expect(world.cars).toBe(8);
   expect(world.buildings).toBe(8);
-  expect(world.waypoints).toEqual([[350, 400], [2950, 400], [2950, 1800], [350, 1800]]);
+  // The patrol loop is DERIVED from the course.ldtk roadgraph layer (the
+  // lexicographically-smallest through node first, clockwise): BC, BL, ML,
+  // TL, TC_GAS, TC_BURGER, TR, MR, BR.
+  expect(world.waypoints).toEqual([
+    [1300, 1800], [350, 1800], [350, 1100], [350, 400], [1300, 400],
+    [2200, 400], [2950, 400], [2950, 1100], [2950, 1800],
+  ]);
+  expect(world.loopNames).toEqual([
+    'BC', 'BL', 'ML', 'TL', 'TC_GAS', 'TC_BURGER', 'TR', 'MR', 'BR',
+  ]);
   expect(world.terrain).toEqual(['road', 'road', 'sand', 'wall']);
   expect(errors).toEqual([]);
 });
@@ -79,14 +89,16 @@ test('assets/course.ldtk is served and parses', async ({ page }) => {
       status: r.status,
       gates: parsed ? parsed.gates.length : -1,
       bands: parsed ? parsed.bands.length : -1,
-      waypoints: parsed ? parsed.waypoints.length : -1,
+      graphNodes: parsed ? parsed.graph.nodes.length : -1,
+      graphEdges: parsed ? parsed.graph.edges.length : -1,
       spawns: parsed ? parsed.spawns.length : -1,
     };
   });
   expect(res.status).toBe(200);
   expect(res.gates).toBe(6);
   expect(res.bands).toBe(11);
-  expect(res.waypoints).toBe(4);
+  expect(res.graphNodes).toBe(11);
+  expect(res.graphEdges).toBe(11);
   expect(res.spawns).toBe(4);
 });
 

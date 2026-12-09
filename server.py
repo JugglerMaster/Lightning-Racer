@@ -64,26 +64,341 @@ SPIN_TIME = 0.9
 SPIN_RATE = 11.0
 RACE_RESULT_HOLD = 6.0  # seconds the results stay up before free roam
 
-AI_WAYPOINTS = [(350, 400), (2950, 400), (2950, 1800), (350, 1800)]
+# ---------------------------------------------------------------- road graph
+# The AI routing backbone (Phase B of the AI-brain work): the course's road
+# network as a directed graph, authored in assets/course.ldtk's roadgraph
+# layer (RoadNode / RoadEdge entities — see js/ldtk.js). This is an exact
+# Python port of js/roadgraph.js (the BUGS.md parity rule): the patrol loop
+# is DERIVED by walking the through subgraph, errand routing is a directed
+# BFS over every edge (so a car never routes against traffic), and corner
+# slow flags come from the turn angle between consecutive legs. Determinism:
+# edges are normalised (sorted by from/to) before adjacency is built, and the
+# loop walk starts at the lexicographically smallest through node, so client
+# and server derive identical orders from the same file.
+# tools/check-parity.mjs diffs the derived loop + route tables on both sides.
+
+_SLOW_TURN = 0.85  # rad of heading change that counts as a sharp corner
+
+
+def _graph_wrap_angle(a):
+    while a > math.pi:
+        a -= 2 * math.pi
+    while a < -math.pi:
+        a += 2 * math.pi
+    return a
+
+
+# Built-in default graph — mirrors js/world.js ROAD_GRAPH_DEFAULT exactly
+# (same node names, positions, kinds, goals and edges). Used when the .ldtk
+# file carries no roadgraph layer (an old file still boots).
+_ROAD_GRAPH_DEFAULT = {
+    "nodes": [
+        # loop junctions (road centrelines), clockwise on screen
+        {"name": "TL", "x": 350, "y": 400, "kind": "junction", "goal": ""},
+        {"name": "TC_GAS", "x": 1300, "y": 400, "kind": "junction", "goal": ""},
+        {"name": "TC_BURGER", "x": 2200, "y": 400, "kind": "junction", "goal": ""},
+        {"name": "TR", "x": 2950, "y": 400, "kind": "junction", "goal": ""},
+        {"name": "MR", "x": 2950, "y": 1100, "kind": "junction", "goal": ""},
+        {"name": "BR", "x": 2950, "y": 1800, "kind": "junction", "goal": ""},
+        {"name": "BC", "x": 1300, "y": 1800, "kind": "junction", "goal": ""},
+        {"name": "BL", "x": 350, "y": 1800, "kind": "junction", "goal": ""},
+        {"name": "ML", "x": 350, "y": 1100, "kind": "junction", "goal": ""},
+        # errand stops: dead ends off the loop (service node = stop point)
+        {"name": "GAS", "x": 1300, "y": 788, "kind": "service", "goal": "refuel"},
+        {"name": "MECH", "x": 1300, "y": 1610, "kind": "service", "goal": "repair"},
+    ],
+    "edges": [
+        # the through loop (traffic flows clockwise on screen)
+        {"from": "TL", "to": "TC_GAS", "through": True},
+        {"from": "TC_GAS", "to": "TC_BURGER", "through": True},
+        {"from": "TC_BURGER", "to": "TR", "through": True},
+        {"from": "TR", "to": "MR", "through": True},
+        {"from": "MR", "to": "BR", "through": True},
+        {"from": "BR", "to": "BC", "through": True},
+        {"from": "BC", "to": "BL", "through": True},
+        {"from": "BL", "to": "ML", "through": True},
+        {"from": "ML", "to": "TL", "through": True},
+        # waypoint-only roads: driveways / errand spurs
+        {"from": "TC_GAS", "to": "GAS", "through": False},
+        {"from": "BC", "to": "MECH", "through": False},
+    ],
+}
+
+
+def _graph_validate(g):
+    """Port of js/roadgraph.js validate(): returns (ok, error)."""
+    if not isinstance(g, dict) or not isinstance(g.get("nodes"), list) \
+            or not isinstance(g.get("edges"), list):
+        return False, "graph missing nodes/edges"
+    by_name = {}
+    for n in g["nodes"]:
+        if not isinstance(n, dict):
+            return False, "node without a name"
+        name = n.get("name")
+        if not isinstance(name, str) or not name:
+            return False, "node without a name"
+        if name in by_name:
+            return False, f"duplicate node name '{name}'"
+        if not isinstance(n.get("x"), (int, float)) or not isinstance(n.get("y"), (int, float)):
+            return False, f"node '{name}' has no position"
+        if n.get("kind") not in ("junction", "service"):
+            return False, f"node '{name}' has kind '{n.get('kind')}' (want junction|service)"
+        if n.get("kind") == "service" and n.get("goal") not in ("refuel", "repair"):
+            return False, f"service node '{name}' has goal '{n.get('goal')}' (want refuel|repair)"
+        by_name[name] = n
+    # Through subgraph: exactly one outgoing and one incoming through edge
+    # per through node, forming a single cycle. A fork or a second loop
+    # would need a choice rule this simple model doesn't have — fail loudly
+    # (parity gate) instead of routing differently on one side.
+    out, inn = {}, {}
+    for e in g["edges"]:
+        if not isinstance(e, dict) or not isinstance(e.get("from"), str) \
+                or not isinstance(e.get("to"), str):
+            return False, "edge missing from/to"
+        if e["from"] not in by_name or e["to"] not in by_name:
+            return False, f"edge '{e['from']}'->'{e['to']}' references a missing node"
+        if e["from"] == e["to"]:
+            return False, f"self-edge at '{e['from']}'"
+        if not e.get("through"):
+            continue
+        if by_name[e["from"]].get("kind") == "service" \
+                or by_name[e["to"]].get("kind") == "service":
+            return False, f"through edge '{e['from']}'->'{e['to']}' touches a service node"
+        if e["from"] in out:
+            return False, f"node '{e['from']}' has two through edges out"
+        if e["to"] in inn:
+            return False, f"node '{e['to']}' has two through edges in"
+        out[e["from"]] = e["to"]
+        inn[e["to"]] = e["from"]
+    through = set()
+    for e in g["edges"]:
+        if e.get("through"):
+            through.add(e["from"])
+            through.add(e["to"])
+    if not through:
+        return False, "roadgraph has no through loop (no through edges)"
+    for nm in through:
+        if nm not in out or nm not in inn:
+            return False, f"through node '{nm}' is not a closed cycle"
+    # Single-cycle check: the walk from the smallest name must cover every
+    # through node (two disjoint cycles would each pass in/out above).
+    start = min(through)
+    cur, steps = start, 0
+    while True:
+        cur = out[cur]
+        steps += 1
+        if cur == start or steps > len(through):
+            break
+    if cur != start:
+        return False, "through subgraph has more than one cycle"
+    return True, None
+
+
+def _graph_compile(g):
+    """Port of js/roadgraph.js compile(): the query object the brains use
+    (same camelCase API as the client's compiled graph). None when validation
+    fails — callers validate first for the error message; compile re-checks
+    cheaply so it can never be misused."""
+    ok, _err = _graph_validate(g)
+    if not ok:
+        return None
+
+    by_name = {n["name"]: n for n in g["nodes"]}
+
+    # ---- the patrol loop: walk the through cycle ----
+    out = {e["from"]: e["to"] for e in g["edges"] if e.get("through")}
+    through = set()
+    for e in g["edges"]:
+        if e.get("through"):
+            through.add(e["from"])
+            through.add(e["to"])
+    start = min(through)
+    names, cur = [], start
+    while True:
+        names.append(cur)
+        cur = out[cur]
+        if cur == start or len(names) > len(through):
+            break
+    loop = [{"name": nm, "x": by_name[nm]["x"], "y": by_name[nm]["y"]} for nm in names]
+    loop_idx = {n["name"]: i for i, n in enumerate(loop)}
+
+    # Cumulative px along the loop from its first node (for ahead_idx).
+    loop_s = [0.0]
+    for i in range(1, len(loop)):
+        loop_s.append(loop_s[i - 1] + math.hypot(loop[i]["x"] - loop[i - 1]["x"],
+                                                 loop[i]["y"] - loop[i - 1]["y"]))
+
+    # ---- adjacency over ALL edges, normalised for determinism ----
+    # Sorted so BFS tie-breaks (two equal-length paths) match on both sides
+    # regardless of file order.
+    adj = {}
+    for e in sorted(g["edges"], key=lambda e: (e["from"], e["to"])):
+        adj.setdefault(e["from"], []).append(e["to"])
+
+    def service_node(goal):
+        """A service stop node for an errand goal, or None when the map has
+        none (a map without a gas pump simply never refuels)."""
+        for n in g["nodes"]:
+            if n.get("kind") == "service" and n.get("goal") == goal:
+                return n
+        return None
+
+    def nearest_idx(x, y):
+        """Nearest loop node (post-service rejoin for the player autopilot,
+        spawn placement)."""
+        best, best_d = 0, float("inf")
+        for i, n in enumerate(loop):
+            d = (n["x"] - x) ** 2 + (n["y"] - y) ** 2
+            if d < best_d:
+                best_d, best = d, i
+        return best
+
+    def ahead_idx(x, y):
+        """The index of the next loop node AHEAD of (x, y) in the traffic
+        direction: route starts and patrol targets must come from here —
+        starting from the NEAREST node when it sits behind the car makes the
+        first leg a U-turn that fights the road adhesion. The projection
+        clamps to the nearest loop segment, so a car anywhere near the loop
+        (corners, driveway mouths, slightly off-road) maps to a sensible
+        along-loop distance."""
+        n = len(loop)
+        best_s, best_d = 0.0, float("inf")
+        for i in range(n):
+            a, b = loop[i], loop[(i + 1) % n]
+            dx, dy = b["x"] - a["x"], b["y"] - a["y"]
+            len2 = dx * dx + dy * dy
+            t = ((x - a["x"]) * dx + (y - a["y"]) * dy) / len2 if len2 else 0.0
+            t = max(0.0, min(1.0, t))
+            d = math.hypot(x - (a["x"] + dx * t), y - (a["y"] + dy * t))
+            if d < best_d:
+                best_d = d
+                best_s = loop_s[i] + math.sqrt(len2) * t
+        for i in range(n):
+            if loop_s[i] > best_s + 1:  # 1 px: on the node -> go to the next
+                return i
+        return 0  # wrapped past the last node: the first node lies ahead
+
+    def route_from_name(from_name, goal_name):
+        """Directed BFS over all edges; returns the node-name path from->to
+        inclusive, or [from] when unreachable (the goal node is a dead end,
+        so an unreachable goal just means "no route" — callers treat a
+        single-name route as already arrived)."""
+        if from_name == goal_name:
+            return [from_name]
+        prev = {from_name: None}
+        q = [from_name]
+        while q:
+            nm = q.pop(0)
+            for m in adj.get(nm, []):
+                if m in prev:
+                    continue
+                prev[m] = nm
+                if m == goal_name:
+                    path, c = [], m
+                    while c:
+                        path.append(c)
+                        c = prev[c]
+                    path.reverse()
+                    return path
+                q.append(m)
+        return [from_name]
+
+    def route(x, y, goal_name):
+        """The full errand route contract the brains consume: waypoint list
+        ({name, x, y, slow}) plus a per-waypoint "slow here" flag for sharp
+        turns (the next leg turns by more than SLOW_TURN rad, e.g. a driveway
+        mouth or a 90-degree ring corner), starting from the loop node ahead
+        of (x, y) in the traffic direction — never a node behind the car,
+        which would route against traffic."""
+        rnames = route_from_name(loop[ahead_idx(x, y)]["name"], goal_name)
+        rt = [{"name": nm, "x": by_name[nm]["x"], "y": by_name[nm]["y"], "slow": False}
+              for nm in rnames]
+        for i in range(1, len(rt) - 1):
+            a1 = math.atan2(rt[i]["y"] - rt[i - 1]["y"], rt[i]["x"] - rt[i - 1]["x"])
+            a2 = math.atan2(rt[i + 1]["y"] - rt[i]["y"], rt[i + 1]["x"] - rt[i]["x"])
+            if abs(_graph_wrap_angle(a2 - a1)) > _SLOW_TURN:
+                rt[i]["slow"] = True
+        # the final waypoint is always a service stop point — creep in, never
+        # arrive at speed (an overshoot could end up behind a building); the
+        # waypoint right before it is the driveway mouth: mark it slow so the
+        # lookahead blend doesn't pull the car toward the service node while
+        # it is still on the wide ring road (which cuts the corner onto the
+        # sand) and so the car lines up on the mouth before committing to
+        # the turn.
+        if len(rt) > 1:
+            rt[-1]["slow"] = True
+        if len(rt) >= 2:
+            rt[-2]["slow"] = True
+        # standing on the start node: don't steer back to it
+        wp = 0
+        if rt and math.hypot(x - rt[0]["x"], y - rt[0]["y"]) < 130:
+            wp = 1
+        return {"route": rt, "wp": wp, "goal": goal_name, "wpTime": 0}
+
+    def exit_route(service_name):
+        """Post-service exit: from a service stop node, crawl out to the loop
+        node the errand edge left from (the driveway mouth), then continue the
+        loop from there — never the nearest loop node, which from the mouth
+        can face against traffic. Returns {mouth, rejoin, rejoinIdx, route}
+        or None when the graph gives no mouth for the service node."""
+        into = sorted((e for e in g["edges"] if e["to"] == service_name),
+                      key=lambda e: (e["from"], e["to"]))
+        if not into:
+            return None
+        mouth_idx = loop_idx.get(into[0]["from"])
+        if mouth_idx is None:
+            return None  # mouth not on the loop: bad graph
+        rejoin_idx = (mouth_idx + 1) % len(loop)
+        return {
+            "mouth": loop[mouth_idx],
+            "rejoin": loop[rejoin_idx],
+            "rejoinIdx": rejoin_idx,
+            "route": [
+                {"name": loop[mouth_idx]["name"], "x": loop[mouth_idx]["x"],
+                 "y": loop[mouth_idx]["y"], "slow": False},
+                {"name": loop[rejoin_idx]["name"], "x": loop[rejoin_idx]["x"],
+                 "y": loop[rejoin_idx]["y"], "slow": False},
+            ],
+        }
+
+    return {
+        "g": g,
+        "nodes": loop,          # the ordered patrol loop [{name, x, y}]
+        "loopS": loop_s,
+        "adj": adj,
+        "byName": by_name,
+        "loopIdx": loop_idx,
+        "serviceNode": service_node,
+        "nearestIdx": nearest_idx,
+        "aheadIdx": ahead_idx,
+        "routeFromName": route_from_name,
+        "route": route,
+        "exitRoute": exit_route,
+    }
 
 
 def _course_ldtk():
     """Read course geometry from assets/course.ldtk — the same file the client
     boots from (see js/ldtk.js and tools/make-course-ldtk.mjs). Entity centres
     are px + size/2 (point entities pivot at 0.5). Returns
-    (gates, waypoints, w, h, wall, bands, spawns, fountain) or None on any
-    problem, in which case the built-in constants above stay in force. bands
-    is None when the roads layer is missing, empty or lacks a full ring — the
-    caller then keeps _ROAD_BANDS_DEFAULT. spawns is the traffic layer's
-    AiSpawn entities in file order (empty when the layer has none); the caller
-    then keeps _AI_DEFS_DEFAULT. fountain is the services layer's
-    kind='fountain' InteractPoint as (x, y, radius) or None when missing or
-    malformed; the caller then keeps FOUNTAIN_X/Y/R."""
+    (gates, graph, w, h, wall, bands, spawns, fountain) or None on any
+    problem, in which case the built-in constants above stay in force. graph
+    is the roadgraph layer's {nodes, edges} or None when the layer is missing
+    or empty (the caller then keeps the built-in default graph); an INVALID
+    graph rejects the whole file, mirroring the client's applyCourse throw —
+    half-applying a course whose routing disagrees between sides is worse
+    than falling back. bands is None when the roads layer is missing, empty
+    or lacks a full ring — the caller then keeps _ROAD_BANDS_DEFAULT. spawns
+    is the traffic layer's AiSpawn entities in file order (empty when the
+    layer has none); the caller then keeps _AI_DEFS_DEFAULT. fountain is the
+    services layer's kind='fountain' InteractPoint as (x, y, radius) or None
+    when missing or malformed; the caller then keeps FOUNTAIN_X/Y/R."""
     path = BASE / "assets" / "course.ldtk"
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         level = data["levels"][0]
-        gates, waypoints, bands, spawns = [], [], [], []
+        gates, bands, spawns = [], [], []
+        graph = {"nodes": [], "edges": []}
         fountain = None
         for layer in level.get("layerInstances", []):
             name = layer.get("__identifier")
@@ -96,11 +411,10 @@ def _course_ldtk():
                     gates.append((vals.get("index", 0), cx, cy))
                 elif name == "traffic":
                     kind = inst.get("__identifier")
-                    if kind == "Waypoint":
-                        waypoints.append((vals.get("index", 0), cx, cy))
-                    elif kind == "AiSpawn":
+                    if kind == "AiSpawn":
                         # Float fields can serialize as ints (heading 0);
-                        # the defaults mirror js/ldtk.js.
+                        # the defaults mirror js/ldtk.js. wp indexes the
+                        # patrol loop DERIVED from the roadgraph layer.
                         spawns.append({
                             "key": vals.get("key") or "ai_comet",
                             "name": vals.get("name") or "",
@@ -108,6 +422,26 @@ def _course_ldtk():
                             "heading": float(vals.get("heading") or 0),
                             "cruise": int(vals.get("cruise") or 120),
                             "wp": int(vals.get("wp") or 0),
+                        })
+                elif name == "roadgraph":
+                    # The AI routing backbone (Phase B): RoadNodes are named
+                    # points on road centrelines; RoadEdges are directed
+                    # connections (through = patrol loop, else waypoint-only
+                    # road). Position is decorative for edges (the fields
+                    # carry the topology); nodes carry the routing coords.
+                    kind = inst.get("__identifier")
+                    if kind == "RoadNode":
+                        graph["nodes"].append({
+                            "name": vals.get("name"),
+                            "kind": vals.get("kind"),
+                            "goal": vals.get("goal") or "",
+                            "x": cx, "y": cy,
+                        })
+                    elif kind == "RoadEdge":
+                        graph["edges"].append({
+                            "from": vals.get("from"),
+                            "to": vals.get("to"),
+                            "through": bool(vals.get("through")),
                         })
                 elif name == "roads":
                     # RoadBand rects pivot at (0, 0), so px is the top-left
@@ -125,9 +459,21 @@ def _course_ldtk():
                     if vals.get("kind") == "fountain":
                         fountain = (cx, cy, vals.get("radius"))
         gates.sort()
-        waypoints.sort()
-        if not gates or not waypoints:
+        if not gates:
             return None
+        # The road graph is required to be VALID when the file carries one
+        # (the single source of truth for AI routing): an invalid graph
+        # rejects the whole file, mirroring the client's applyCourse throw,
+        # so the two sides can never silently route differently. A file with
+        # no roadgraph layer (or an empty one) keeps the built-in default.
+        if graph["nodes"]:
+            ok, err = _graph_validate(graph)
+            if not ok:
+                print(f"[course] assets/course.ldtk roadgraph invalid, "
+                      f"using built-in constants: {err}")
+                return None
+        else:
+            graph = None
         # All four ring bands must be present: update_ai steers by
         # ROAD_BANDS[:4] and the client refuses a course missing any ring
         # band (js/world.js applyCourse), so fall back to the defaults.
@@ -140,7 +486,7 @@ def _course_ldtk():
                 wall = int(f["__value"])
         return (
             [(g[1], g[2]) for g in gates],
-            [(w[1], w[2]) for w in waypoints],
+            graph,
             int(level.get("pxWid", WORLD_W)),
             int(level.get("pxHei", WORLD_H)),
             wall,
@@ -157,8 +503,9 @@ _course = _course_ldtk()
 _ldtk_bands = None
 _ldtk_spawns = None
 _ldtk_fountain = None
+_ldtk_graph = None
 if _course:
-    (RACE_GATES, AI_WAYPOINTS, WORLD_W, WORLD_H, WALL,
+    (RACE_GATES, _ldtk_graph, WORLD_W, WORLD_H, WALL,
      _ldtk_bands, _ldtk_spawns, _ldtk_fountain) = _course
     # Fountain plaza: take the parsed gate only when it is complete and its
     # radius coerces cleanly (the field may serialize as int or float); any
@@ -171,22 +518,64 @@ if _course:
         except (TypeError, ValueError):
             pass
     print(f"[course] loaded assets/course.ldtk: {len(RACE_GATES)} gates, "
-          f"{len(AI_WAYPOINTS)} waypoints, world {WORLD_W}x{WORLD_H}")
+          f"world {WORLD_W}x{WORLD_H}")
+
+# The compiled road graph: the file's roadgraph layer when it carries one,
+# the built-in default otherwise (an old file without the layer still boots).
+# .nodes is the ordered patrol loop the AI traffic drives; route()/exitRoute()
+# do the errand routing. Mirrors js/world.js AI_GRAPH (parity rule).
+AI_GRAPH_SOURCE = "file" if _ldtk_graph else "default"
+AI_GRAPH = _graph_compile(_ldtk_graph) if _ldtk_graph \
+    else _graph_compile(_ROAD_GRAPH_DEFAULT)
+# The patrol loop's coordinates — what update_ai aims at node by node.
+AI_WAYPOINTS = [(n["x"], n["y"]) for n in AI_GRAPH["nodes"]]
+print(f"[course] road graph: {AI_GRAPH_SOURCE}, "
+      f"{len(AI_GRAPH['nodes'])} loop nodes")
 
 # Service errand (§6 parity with the offline traffic brain): the server AI has
 # no fuel, so the errand is repair-only — a wrecked car breaks off patrol,
 # drives to the mechanic bay, heals there and rejoins the loop in the traffic
 # direction. Without this, cannon damage is permanent and a shot-up car crawls
-# for the rest of the session.
+# for the rest of the session. The bay / mouth / queue / exit route all come
+# from the road graph's 'repair' service node (Phase B), so a map without a
+# garage simply never triggers the errand (_MECH_STOP is None) and a map with
+# a differently-shaped errand road still routes correctly.
 AI_SERVICE_DAMAGE = 0.30   # damage at which the car heads for the bay (client TRAF_DMG_TRIGGER)
 AI_SERVICE_RATE = 0.55     # damage healed per second in the bay (client TRAF_SERVICE_RATE)
-AI_MECH_BAY = (1300, 1610)    # stop point inside the bay (client AI_NODES.MECH)
-AI_MECH_MOUTH = (1300, 1800)  # bottom-road point at the driveway mouth (client AI_NODES.BC)
-AI_MECH_QUEUE = (1430, 1800)  # stand-off 130 px EAST of the mouth: bottom-road
-                              # traffic flows west, so this is behind the mouth
-                              # on the approach and clear of a bay exit's path
-                              # (a queued car sitting IN the mouth gets shoved
-                              # by every exiting car).
+
+_MECH_STOP = AI_GRAPH["serviceNode"]("repair")
+_MECH_EXIT = AI_GRAPH["exitRoute"](_MECH_STOP["name"]) if _MECH_STOP else None
+if _MECH_STOP and _MECH_EXIT is None:
+    # The bay's errand edge does not leave the patrol loop (validation allows
+    # it): the car could never rejoin after servicing. Treat the errand as
+    # unavailable rather than crashing the exit phase — a damaged car keeps
+    # its damage, which is the visible lesser evil.
+    _MECH_STOP = None
+if _MECH_STOP:
+    AI_MECH_BAY = (_MECH_STOP["x"], _MECH_STOP["y"])          # stop point in the bay
+    AI_MECH_MOUTH = (_MECH_EXIT["mouth"]["x"],                 # loop node at the
+                     _MECH_EXIT["mouth"]["y"])                 # driveway mouth
+    AI_MECH_EXIT_ROUTE = [(p["x"], p["y"]) for p in _MECH_EXIT["route"]]
+    # Patrol resumes one loop node past the exit route's rejoin point, in the
+    # traffic direction (the old hardcoded ring assumed the four-corner map).
+    AI_MECH_REJOIN_WP = (_MECH_EXIT["rejoinIdx"] + 1) % len(AI_GRAPH["nodes"])
+    # Queue stand-off: 130 px back along the ring segment that ends at the
+    # mouth, i.e. behind the mouth on the approach (traffic flows into the
+    # mouth along that segment) and clear of a bay exit's path — a queued car
+    # sitting IN the mouth gets shoved by every exiting car.
+    _mouth_i = AI_GRAPH["loopIdx"][_MECH_EXIT["route"][0]["name"]]
+    _prev = AI_GRAPH["nodes"][(_mouth_i - 1) % len(AI_GRAPH["nodes"])]
+    _qdx = AI_MECH_MOUTH[0] - _prev["x"]
+    _qdy = AI_MECH_MOUTH[1] - _prev["y"]
+    _qlen = math.hypot(_qdx, _qdy) or 1.0
+    AI_MECH_QUEUE = (AI_MECH_MOUTH[0] - _qdx / _qlen * 130.0,
+                     AI_MECH_MOUTH[1] - _qdy / _qlen * 130.0)
+else:
+    AI_MECH_BAY = None
+    AI_MECH_MOUTH = None
+    AI_MECH_QUEUE = None
+    AI_MECH_EXIT_ROUTE = []
+    AI_MECH_REJOIN_WP = 0
 
 # Lane-indexed following (Phase A of the AI-brain work): cars hold a lateral
 # lane inside the 100 px ring band instead of stacking on the centerline.
@@ -204,24 +593,33 @@ AI_LANE_DIFF = 34.0       # lateral gap that counts as "same lane"
 AI_LANE_SLOW = 0.85       # leader slower than this share of my cruise = blocker
 
 
-def _service_route(x: float, wp: int):
-    """Ring route to the mechanic bay: the corners still to round, in traffic
-    order, up to BR — the mouth sits on the bottom road just past it. A car on
-    the bottom leg that has already passed the mouth takes the full lap rather
-    than U-turning against traffic."""
-    steps = 0 if (wp == 3 and x > 1310) else (2 - wp) % 4 + 1
-    corners = [AI_WAYPOINTS[(wp + s) % 4] for s in range(steps)]
-    return corners + [AI_MECH_MOUTH]
+def _service_route(x: float, y: float):
+    """Loop route to the mechanic bay's mouth: a directed BFS over the road
+    graph (never against traffic) starting from the loop node AHEAD of (x, y)
+    in the traffic direction — never one behind it, whose first leg would be a
+    U-turn fighting the road adhesion — up to but NOT including the bay itself
+    (the to_bay phase creeps the last leg in). Mirrors the client's
+    aiBuildRoute -> AI_GRAPH.route(); a car anywhere on the loop routes to the
+    mouth without the old four-corner modular math."""
+    if not _MECH_STOP:
+        return []
+    r = AI_GRAPH["route"](x, y, _MECH_STOP["name"])
+    pts = [(p["x"], p["y"]) for p in r["route"][:-1]]
+    return pts or [AI_MECH_MOUTH]
 
 
 # Built-in spawn table. The traffic layer's AiSpawn entities override it when
 # the .ldtk file parses (see _course_ldtk). Either way the ids are "a" + file
 # order — network snapshots key AI cars by them (js/remote.js renders them).
+# wp indexes the patrol loop derived from the BUILT-IN default graph, exactly
+# like js/world.js computes its AI_SPAWN defaults at boot (the file's own
+# spawns carry their own loop indices instead).
+_DEFAULT_GRAPH = _graph_compile(_ROAD_GRAPH_DEFAULT)
 _AI_DEFS_DEFAULT = [
-    {"id": "a0", "key": "ai_comet", "name": "Comet", "x": 900, "y": 400, "heading": math.pi / 2, "cruise": 175, "wp": 1},
-    {"id": "a1", "key": "ai_boulder", "name": "Boulder", "x": 2950, "y": 700, "heading": math.pi, "cruise": 115, "wp": 2},
-    {"id": "a2", "key": "ai_mosey", "name": "Mosey", "x": 2500, "y": 1800, "heading": -math.pi / 2, "cruise": 140, "wp": 3},
-    {"id": "a3", "key": "ai_ridge", "name": "Ridge", "x": 350, "y": 1200, "heading": 0, "cruise": 150, "wp": 0},
+    {"id": "a0", "key": "ai_comet", "name": "Comet", "x": 900, "y": 400, "heading": math.pi / 2, "cruise": 175, "wp": _DEFAULT_GRAPH["nearestIdx"](900, 400)},
+    {"id": "a1", "key": "ai_boulder", "name": "Boulder", "x": 2950, "y": 700, "heading": math.pi, "cruise": 115, "wp": _DEFAULT_GRAPH["nearestIdx"](2950, 700)},
+    {"id": "a2", "key": "ai_mosey", "name": "Mosey", "x": 2500, "y": 1800, "heading": -math.pi / 2, "cruise": 140, "wp": _DEFAULT_GRAPH["nearestIdx"](2500, 1800)},
+    {"id": "a3", "key": "ai_ridge", "name": "Ridge", "x": 350, "y": 1200, "heading": 0, "cruise": 150, "wp": _DEFAULT_GRAPH["nearestIdx"](350, 1200)},
 ]
 
 
@@ -1020,15 +1418,18 @@ class Game:
             if spinning:
                 ai["spin"] = max(0.0, ai["spin"] - dt)
                 ai["heading"] += ai["spin_dir"] * SPIN_RATE * dt
-            # ---- service errand (repair). Phases: to_mech (ring route to the
+            # ---- service errand (repair). Phases: to_mech (graph route to the
             # driveway mouth) -> to_bay (creep in) -> dwell (heal in place) ->
-            # exit (crawl out over a two-leg route and rejoin at BL->TL). The
-            # bay holds a single car at a time; others queue in the mouth.
+            # exit (crawl out over the graph's exit route and rejoin the loop
+            # in the traffic direction). The bay holds a single car at a time;
+            # others queue in the mouth. A map without a 'repair' service node
+            # never triggers the errand.
             svc = ai.get("service")
-            if svc is None and ai["damage"] >= AI_SERVICE_DAMAGE:
+            if svc is None and _MECH_STOP is not None \
+                    and ai["damage"] >= AI_SERVICE_DAMAGE:
                 ai["service"] = svc = {
                     "phase": "to_mech",
-                    "route": _service_route(ai["x"], ai["wp"]),
+                    "route": _service_route(ai["x"], ai["y"]),
                     "i": 0,
                 }
             cap = 1.0        # service speed gate, folded into the target
@@ -1107,12 +1508,14 @@ class Game:
                     if ai["damage"] <= 0.004:
                         # Repaired. The bay is a dead end and the car faces
                         # away from the ring, so rejoining is a crawling
-                        # U-turn out of the mouth, then the bottom-road corner
-                        # that continues the clockwise flow (never the nearest
-                        # corner: from here that is against traffic). Mirrors
-                        # the client's post-service exit.
+                        # U-turn out of the mouth, then the loop node that
+                        # continues the traffic flow from there (never the
+                        # nearest loop node: from a mouth that faces against
+                        # traffic that would send the car the wrong way
+                        # round). The exit route comes from the road graph —
+                        # mirrors the client's post-service exit.
                         svc["phase"] = "exit"
-                        svc["route"] = [AI_MECH_MOUTH, AI_WAYPOINTS[3]]
+                        svc["route"] = AI_MECH_EXIT_ROUTE
                         svc["i"] = 0
                 else:  # exit
                     tx, ty = route[svc["i"]]
@@ -1123,8 +1526,9 @@ class Game:
                             svc["i"] = 1
                         else:
                             # Back on the ring past the mouth: resume the
-                            # patrol with the next corner clockwise (TL).
-                            ai["wp"] = 0
+                            # patrol one loop node past the exit route's
+                            # rejoin point, in the traffic direction.
+                            ai["wp"] = AI_MECH_REJOIN_WP
                             ai["service"] = None
                             svc = None
                     if svc is not None:
@@ -1135,7 +1539,9 @@ class Game:
                         # Leg 1 runs along the ring: adhesion stays on there.
                         in_bay = svc["i"] == 0
             if svc is None:
-                wp = AI_WAYPOINTS[ai["wp"]]
+                # Patrol the derived loop node by node (mod guards a bad
+                # hand-edited wp field instead of crashing the tick)
+                wp = AI_WAYPOINTS[ai["wp"] % len(AI_WAYPOINTS)]
                 dx = wp[0] - ai["x"]
                 dy = wp[1] - ai["y"]
                 if math.hypot(dx, dy) < 60:

@@ -4,10 +4,10 @@
 		"app": "LDtk",
 		"createdBy": "Lightning Racer tools/make-course-ldtk.mjs"
 	},
-	"iid": "course-iid-0080",
+	"iid": "course-iid-0099",
 	"jsonVersion": "1.3.0",
 	"worldLayout": "Free",
-	"nextUid": 117,
+	"nextUid": 119,
 	"defaultGridSize": 16,
 	"defaultEntityWidth": 32,
 	"defaultEntityHeight": 32,
@@ -67,11 +67,17 @@
 			{
 				"uid": 107,
 				"type": "Entities",
-				"identifier": "traffic",
+				"identifier": "roadgraph",
 				"gridSize": 16
 			},
 			{
 				"uid": 108,
+				"type": "Entities",
+				"identifier": "traffic",
+				"gridSize": 16
+			},
+			{
+				"uid": 109,
 				"type": "Entities",
 				"identifier": "misc",
 				"gridSize": 16
@@ -295,14 +301,30 @@
 				"showLabels": false
 			},
 			{
-				"identifier": "Waypoint",
+				"identifier": "RoadNode",
 				"uid": "2007",
 				"fieldDefs": [
 					{
-						"identifier": "index",
+						"identifier": "name",
 						"uid": "1016",
-						"__type": "Int",
-						"doc": "loop order; AI_SPAWN.wp points at these",
+						"__type": "String",
+						"doc": "unique node name; RoadEdges reference it",
+						"isArray": false,
+						"canBeNull": false
+					},
+					{
+						"identifier": "kind",
+						"uid": "1017",
+						"__type": "String",
+						"doc": "junction (loop / routing) | service (errand stop)",
+						"isArray": false,
+						"canBeNull": false
+					},
+					{
+						"identifier": "goal",
+						"uid": "1018",
+						"__type": "String",
+						"doc": "refuel|repair — service nodes only",
 						"isArray": false,
 						"canBeNull": false
 					}
@@ -313,18 +335,58 @@
 				"height": 32,
 				"pivotX": 0.5,
 				"pivotY": 0.5,
-				"color": "#c0c0c0",
+				"color": "#8a4ac0",
+				"tags": [],
+				"showName": false,
+				"showLabels": false
+			},
+			{
+				"identifier": "RoadEdge",
+				"uid": "2008",
+				"fieldDefs": [
+					{
+						"identifier": "from",
+						"uid": "1019",
+						"__type": "String",
+						"doc": "source node name",
+						"isArray": false,
+						"canBeNull": false
+					},
+					{
+						"identifier": "to",
+						"uid": "1020",
+						"__type": "String",
+						"doc": "target node name",
+						"isArray": false,
+						"canBeNull": false
+					},
+					{
+						"identifier": "through",
+						"uid": "1021",
+						"__type": "Bool",
+						"doc": "true = patrol loop edge; false = waypoint-only road",
+						"isArray": false,
+						"canBeNull": false
+					}
+				],
+				"resizableX": false,
+				"resizableY": false,
+				"width": 32,
+				"height": 32,
+				"pivotX": 0.5,
+				"pivotY": 0.5,
+				"color": "#c0c040",
 				"tags": [],
 				"showName": false,
 				"showLabels": false
 			},
 			{
 				"identifier": "AiSpawn",
-				"uid": "2008",
+				"uid": "2009",
 				"fieldDefs": [
 					{
 						"identifier": "key",
-						"uid": "1017",
+						"uid": "1022",
 						"__type": "String",
 						"doc": "ai car texture key",
 						"isArray": false,
@@ -332,7 +394,7 @@
 					},
 					{
 						"identifier": "name",
-						"uid": "1018",
+						"uid": "1023",
 						"__type": "String",
 						"doc": "driver name",
 						"isArray": false,
@@ -340,7 +402,7 @@
 					},
 					{
 						"identifier": "cruise",
-						"uid": "1019",
+						"uid": "1024",
 						"__type": "Int",
 						"doc": "cruise speed px/s",
 						"isArray": false,
@@ -348,15 +410,15 @@
 					},
 					{
 						"identifier": "wp",
-						"uid": "1020",
+						"uid": "1025",
 						"__type": "Int",
-						"doc": "waypoint index this AI follows",
+						"doc": "patrol loop index this AI follows (derived from roadgraph)",
 						"isArray": false,
 						"canBeNull": false
 					},
 					{
 						"identifier": "heading",
-						"uid": "1021",
+						"uid": "1026",
 						"__type": "Float",
 						"doc": "spawn heading in radians",
 						"isArray": false,
@@ -376,11 +438,11 @@
 			},
 			{
 				"identifier": "Fountain",
-				"uid": "2009",
+				"uid": "2010",
 				"fieldDefs": [
 					{
 						"identifier": "radius",
-						"uid": "1022",
+						"uid": "1027",
 						"__type": "Int",
 						"doc": "fountain circle radius in px",
 						"isArray": false,
@@ -403,7 +465,7 @@
 	"levels": [
 		{
 			"identifier": "DustValley",
-			"iid": "course-iid-0071",
+			"iid": "course-iid-0089",
 			"worldX": 0,
 			"worldY": 0,
 			"worldDepth": 0,
@@ -424,8 +486,8 @@
 				{
 					"__identifier": "roads",
 					"__type": "Entities",
-					"iid": "course-iid-0072",
-					"levelId": 109,
+					"iid": "course-iid-0090",
+					"levelId": 110,
 					"layerDefUid": 101,
 					"__cWid": 200,
 					"__cHei": 150,
@@ -837,8 +899,8 @@
 				{
 					"__identifier": "gates",
 					"__type": "Entities",
-					"iid": "course-iid-0073",
-					"levelId": 110,
+					"iid": "course-iid-0091",
+					"levelId": 111,
 					"layerDefUid": 102,
 					"__cWid": 200,
 					"__cHei": 150,
@@ -1070,8 +1132,8 @@
 				{
 					"__identifier": "buildings",
 					"__type": "Entities",
-					"iid": "course-iid-0074",
-					"levelId": 111,
+					"iid": "course-iid-0092",
+					"levelId": 112,
 					"layerDefUid": 103,
 					"__cWid": 200,
 					"__cHei": 150,
@@ -1519,8 +1581,8 @@
 				{
 					"__identifier": "props",
 					"__type": "Entities",
-					"iid": "course-iid-0075",
-					"levelId": 112,
+					"iid": "course-iid-0093",
+					"levelId": 113,
 					"layerDefUid": 104,
 					"__cWid": 200,
 					"__cHei": 150,
@@ -2256,8 +2318,8 @@
 				{
 					"__identifier": "cars",
 					"__type": "Entities",
-					"iid": "course-iid-0076",
-					"levelId": 113,
+					"iid": "course-iid-0094",
+					"levelId": 114,
 					"layerDefUid": 105,
 					"__cWid": 200,
 					"__cHei": 150,
@@ -2561,8 +2623,8 @@
 				{
 					"__identifier": "services",
 					"__type": "Entities",
-					"iid": "course-iid-0077",
-					"levelId": 114,
+					"iid": "course-iid-0095",
+					"levelId": 115,
 					"layerDefUid": 106,
 					"__cWid": 200,
 					"__cHei": 150,
@@ -2744,10 +2806,10 @@
 					]
 				},
 				{
-					"__identifier": "traffic",
+					"__identifier": "roadgraph",
 					"__type": "Entities",
-					"iid": "course-iid-0078",
-					"levelId": 115,
+					"iid": "course-iid-0096",
+					"levelId": 116,
 					"layerDefUid": 107,
 					"__cWid": 200,
 					"__cHei": 150,
@@ -2761,7 +2823,7 @@
 						{
 							"iid": "course-iid-0062",
 							"defUid": 2007,
-							"__identifier": "Waypoint",
+							"__identifier": "RoadNode",
 							"px": [
 								334,
 								384
@@ -2779,10 +2841,22 @@
 							"__tags": [],
 							"fieldInstances": [
 								{
-									"__identifier": "index",
-									"__value": 0,
-									"__type": "Int",
+									"__identifier": "name",
+									"__value": "TL",
+									"__type": "String",
 									"defUid": 1016
+								},
+								{
+									"__identifier": "kind",
+									"__value": "junction",
+									"__type": "String",
+									"defUid": 1017
+								},
+								{
+									"__identifier": "goal",
+									"__value": "",
+									"__type": "String",
+									"defUid": 1018
 								}
 							],
 							"width": 32,
@@ -2791,7 +2865,91 @@
 						{
 							"iid": "course-iid-0063",
 							"defUid": 2007,
-							"__identifier": "Waypoint",
+							"__identifier": "RoadNode",
+							"px": [
+								1284,
+								384
+							],
+							"__worldX": 1284,
+							"__worldY": 384,
+							"__grid": [
+								80,
+								24
+							],
+							"__pivot": [
+								0.5,
+								0.5
+							],
+							"__tags": [],
+							"fieldInstances": [
+								{
+									"__identifier": "name",
+									"__value": "TC_GAS",
+									"__type": "String",
+									"defUid": 1016
+								},
+								{
+									"__identifier": "kind",
+									"__value": "junction",
+									"__type": "String",
+									"defUid": 1017
+								},
+								{
+									"__identifier": "goal",
+									"__value": "",
+									"__type": "String",
+									"defUid": 1018
+								}
+							],
+							"width": 32,
+							"height": 32
+						},
+						{
+							"iid": "course-iid-0064",
+							"defUid": 2007,
+							"__identifier": "RoadNode",
+							"px": [
+								2184,
+								384
+							],
+							"__worldX": 2184,
+							"__worldY": 384,
+							"__grid": [
+								137,
+								24
+							],
+							"__pivot": [
+								0.5,
+								0.5
+							],
+							"__tags": [],
+							"fieldInstances": [
+								{
+									"__identifier": "name",
+									"__value": "TC_BURGER",
+									"__type": "String",
+									"defUid": 1016
+								},
+								{
+									"__identifier": "kind",
+									"__value": "junction",
+									"__type": "String",
+									"defUid": 1017
+								},
+								{
+									"__identifier": "goal",
+									"__value": "",
+									"__type": "String",
+									"defUid": 1018
+								}
+							],
+							"width": 32,
+							"height": 32
+						},
+						{
+							"iid": "course-iid-0065",
+							"defUid": 2007,
+							"__identifier": "RoadNode",
 							"px": [
 								2934,
 								384
@@ -2809,19 +2967,73 @@
 							"__tags": [],
 							"fieldInstances": [
 								{
-									"__identifier": "index",
-									"__value": 1,
-									"__type": "Int",
+									"__identifier": "name",
+									"__value": "TR",
+									"__type": "String",
 									"defUid": 1016
+								},
+								{
+									"__identifier": "kind",
+									"__value": "junction",
+									"__type": "String",
+									"defUid": 1017
+								},
+								{
+									"__identifier": "goal",
+									"__value": "",
+									"__type": "String",
+									"defUid": 1018
 								}
 							],
 							"width": 32,
 							"height": 32
 						},
 						{
-							"iid": "course-iid-0064",
+							"iid": "course-iid-0066",
 							"defUid": 2007,
-							"__identifier": "Waypoint",
+							"__identifier": "RoadNode",
+							"px": [
+								2934,
+								1084
+							],
+							"__worldX": 2934,
+							"__worldY": 1084,
+							"__grid": [
+								183,
+								68
+							],
+							"__pivot": [
+								0.5,
+								0.5
+							],
+							"__tags": [],
+							"fieldInstances": [
+								{
+									"__identifier": "name",
+									"__value": "MR",
+									"__type": "String",
+									"defUid": 1016
+								},
+								{
+									"__identifier": "kind",
+									"__value": "junction",
+									"__type": "String",
+									"defUid": 1017
+								},
+								{
+									"__identifier": "goal",
+									"__value": "",
+									"__type": "String",
+									"defUid": 1018
+								}
+							],
+							"width": 32,
+							"height": 32
+						},
+						{
+							"iid": "course-iid-0067",
+							"defUid": 2007,
+							"__identifier": "RoadNode",
 							"px": [
 								2934,
 								1784
@@ -2839,19 +3051,73 @@
 							"__tags": [],
 							"fieldInstances": [
 								{
-									"__identifier": "index",
-									"__value": 2,
-									"__type": "Int",
+									"__identifier": "name",
+									"__value": "BR",
+									"__type": "String",
 									"defUid": 1016
+								},
+								{
+									"__identifier": "kind",
+									"__value": "junction",
+									"__type": "String",
+									"defUid": 1017
+								},
+								{
+									"__identifier": "goal",
+									"__value": "",
+									"__type": "String",
+									"defUid": 1018
 								}
 							],
 							"width": 32,
 							"height": 32
 						},
 						{
-							"iid": "course-iid-0065",
+							"iid": "course-iid-0068",
 							"defUid": 2007,
-							"__identifier": "Waypoint",
+							"__identifier": "RoadNode",
+							"px": [
+								1284,
+								1784
+							],
+							"__worldX": 1284,
+							"__worldY": 1784,
+							"__grid": [
+								80,
+								112
+							],
+							"__pivot": [
+								0.5,
+								0.5
+							],
+							"__tags": [],
+							"fieldInstances": [
+								{
+									"__identifier": "name",
+									"__value": "BC",
+									"__type": "String",
+									"defUid": 1016
+								},
+								{
+									"__identifier": "kind",
+									"__value": "junction",
+									"__type": "String",
+									"defUid": 1017
+								},
+								{
+									"__identifier": "goal",
+									"__value": "",
+									"__type": "String",
+									"defUid": 1018
+								}
+							],
+							"width": 32,
+							"height": 32
+						},
+						{
+							"iid": "course-iid-0069",
+							"defUid": 2007,
+							"__identifier": "RoadNode",
 							"px": [
 								334,
 								1784
@@ -2869,18 +3135,635 @@
 							"__tags": [],
 							"fieldInstances": [
 								{
-									"__identifier": "index",
-									"__value": 3,
-									"__type": "Int",
+									"__identifier": "name",
+									"__value": "BL",
+									"__type": "String",
 									"defUid": 1016
+								},
+								{
+									"__identifier": "kind",
+									"__value": "junction",
+									"__type": "String",
+									"defUid": 1017
+								},
+								{
+									"__identifier": "goal",
+									"__value": "",
+									"__type": "String",
+									"defUid": 1018
 								}
 							],
 							"width": 32,
 							"height": 32
 						},
 						{
-							"iid": "course-iid-0066",
+							"iid": "course-iid-0070",
+							"defUid": 2007,
+							"__identifier": "RoadNode",
+							"px": [
+								334,
+								1084
+							],
+							"__worldX": 334,
+							"__worldY": 1084,
+							"__grid": [
+								21,
+								68
+							],
+							"__pivot": [
+								0.5,
+								0.5
+							],
+							"__tags": [],
+							"fieldInstances": [
+								{
+									"__identifier": "name",
+									"__value": "ML",
+									"__type": "String",
+									"defUid": 1016
+								},
+								{
+									"__identifier": "kind",
+									"__value": "junction",
+									"__type": "String",
+									"defUid": 1017
+								},
+								{
+									"__identifier": "goal",
+									"__value": "",
+									"__type": "String",
+									"defUid": 1018
+								}
+							],
+							"width": 32,
+							"height": 32
+						},
+						{
+							"iid": "course-iid-0071",
+							"defUid": 2007,
+							"__identifier": "RoadNode",
+							"px": [
+								1284,
+								772
+							],
+							"__worldX": 1284,
+							"__worldY": 772,
+							"__grid": [
+								80,
+								48
+							],
+							"__pivot": [
+								0.5,
+								0.5
+							],
+							"__tags": [],
+							"fieldInstances": [
+								{
+									"__identifier": "name",
+									"__value": "GAS",
+									"__type": "String",
+									"defUid": 1016
+								},
+								{
+									"__identifier": "kind",
+									"__value": "service",
+									"__type": "String",
+									"defUid": 1017
+								},
+								{
+									"__identifier": "goal",
+									"__value": "refuel",
+									"__type": "String",
+									"defUid": 1018
+								}
+							],
+							"width": 32,
+							"height": 32
+						},
+						{
+							"iid": "course-iid-0072",
+							"defUid": 2007,
+							"__identifier": "RoadNode",
+							"px": [
+								1284,
+								1594
+							],
+							"__worldX": 1284,
+							"__worldY": 1594,
+							"__grid": [
+								80,
+								100
+							],
+							"__pivot": [
+								0.5,
+								0.5
+							],
+							"__tags": [],
+							"fieldInstances": [
+								{
+									"__identifier": "name",
+									"__value": "MECH",
+									"__type": "String",
+									"defUid": 1016
+								},
+								{
+									"__identifier": "kind",
+									"__value": "service",
+									"__type": "String",
+									"defUid": 1017
+								},
+								{
+									"__identifier": "goal",
+									"__value": "repair",
+									"__type": "String",
+									"defUid": 1018
+								}
+							],
+							"width": 32,
+							"height": 32
+						},
+						{
+							"iid": "course-iid-0073",
 							"defUid": 2008,
+							"__identifier": "RoadEdge",
+							"px": [
+								809,
+								384
+							],
+							"__worldX": 809,
+							"__worldY": 384,
+							"__grid": [
+								51,
+								24
+							],
+							"__pivot": [
+								0.5,
+								0.5
+							],
+							"__tags": [],
+							"fieldInstances": [
+								{
+									"__identifier": "from",
+									"__value": "TL",
+									"__type": "String",
+									"defUid": 1019
+								},
+								{
+									"__identifier": "to",
+									"__value": "TC_GAS",
+									"__type": "String",
+									"defUid": 1020
+								},
+								{
+									"__identifier": "through",
+									"__value": true,
+									"__type": "Bool",
+									"defUid": 1021
+								}
+							],
+							"width": 32,
+							"height": 32
+						},
+						{
+							"iid": "course-iid-0074",
+							"defUid": 2008,
+							"__identifier": "RoadEdge",
+							"px": [
+								1734,
+								384
+							],
+							"__worldX": 1734,
+							"__worldY": 384,
+							"__grid": [
+								108,
+								24
+							],
+							"__pivot": [
+								0.5,
+								0.5
+							],
+							"__tags": [],
+							"fieldInstances": [
+								{
+									"__identifier": "from",
+									"__value": "TC_GAS",
+									"__type": "String",
+									"defUid": 1019
+								},
+								{
+									"__identifier": "to",
+									"__value": "TC_BURGER",
+									"__type": "String",
+									"defUid": 1020
+								},
+								{
+									"__identifier": "through",
+									"__value": true,
+									"__type": "Bool",
+									"defUid": 1021
+								}
+							],
+							"width": 32,
+							"height": 32
+						},
+						{
+							"iid": "course-iid-0075",
+							"defUid": 2008,
+							"__identifier": "RoadEdge",
+							"px": [
+								2559,
+								384
+							],
+							"__worldX": 2559,
+							"__worldY": 384,
+							"__grid": [
+								160,
+								24
+							],
+							"__pivot": [
+								0.5,
+								0.5
+							],
+							"__tags": [],
+							"fieldInstances": [
+								{
+									"__identifier": "from",
+									"__value": "TC_BURGER",
+									"__type": "String",
+									"defUid": 1019
+								},
+								{
+									"__identifier": "to",
+									"__value": "TR",
+									"__type": "String",
+									"defUid": 1020
+								},
+								{
+									"__identifier": "through",
+									"__value": true,
+									"__type": "Bool",
+									"defUid": 1021
+								}
+							],
+							"width": 32,
+							"height": 32
+						},
+						{
+							"iid": "course-iid-0076",
+							"defUid": 2008,
+							"__identifier": "RoadEdge",
+							"px": [
+								2934,
+								734
+							],
+							"__worldX": 2934,
+							"__worldY": 734,
+							"__grid": [
+								183,
+								46
+							],
+							"__pivot": [
+								0.5,
+								0.5
+							],
+							"__tags": [],
+							"fieldInstances": [
+								{
+									"__identifier": "from",
+									"__value": "TR",
+									"__type": "String",
+									"defUid": 1019
+								},
+								{
+									"__identifier": "to",
+									"__value": "MR",
+									"__type": "String",
+									"defUid": 1020
+								},
+								{
+									"__identifier": "through",
+									"__value": true,
+									"__type": "Bool",
+									"defUid": 1021
+								}
+							],
+							"width": 32,
+							"height": 32
+						},
+						{
+							"iid": "course-iid-0077",
+							"defUid": 2008,
+							"__identifier": "RoadEdge",
+							"px": [
+								2934,
+								1434
+							],
+							"__worldX": 2934,
+							"__worldY": 1434,
+							"__grid": [
+								183,
+								90
+							],
+							"__pivot": [
+								0.5,
+								0.5
+							],
+							"__tags": [],
+							"fieldInstances": [
+								{
+									"__identifier": "from",
+									"__value": "MR",
+									"__type": "String",
+									"defUid": 1019
+								},
+								{
+									"__identifier": "to",
+									"__value": "BR",
+									"__type": "String",
+									"defUid": 1020
+								},
+								{
+									"__identifier": "through",
+									"__value": true,
+									"__type": "Bool",
+									"defUid": 1021
+								}
+							],
+							"width": 32,
+							"height": 32
+						},
+						{
+							"iid": "course-iid-0078",
+							"defUid": 2008,
+							"__identifier": "RoadEdge",
+							"px": [
+								2109,
+								1784
+							],
+							"__worldX": 2109,
+							"__worldY": 1784,
+							"__grid": [
+								132,
+								112
+							],
+							"__pivot": [
+								0.5,
+								0.5
+							],
+							"__tags": [],
+							"fieldInstances": [
+								{
+									"__identifier": "from",
+									"__value": "BR",
+									"__type": "String",
+									"defUid": 1019
+								},
+								{
+									"__identifier": "to",
+									"__value": "BC",
+									"__type": "String",
+									"defUid": 1020
+								},
+								{
+									"__identifier": "through",
+									"__value": true,
+									"__type": "Bool",
+									"defUid": 1021
+								}
+							],
+							"width": 32,
+							"height": 32
+						},
+						{
+							"iid": "course-iid-0079",
+							"defUid": 2008,
+							"__identifier": "RoadEdge",
+							"px": [
+								809,
+								1784
+							],
+							"__worldX": 809,
+							"__worldY": 1784,
+							"__grid": [
+								51,
+								112
+							],
+							"__pivot": [
+								0.5,
+								0.5
+							],
+							"__tags": [],
+							"fieldInstances": [
+								{
+									"__identifier": "from",
+									"__value": "BC",
+									"__type": "String",
+									"defUid": 1019
+								},
+								{
+									"__identifier": "to",
+									"__value": "BL",
+									"__type": "String",
+									"defUid": 1020
+								},
+								{
+									"__identifier": "through",
+									"__value": true,
+									"__type": "Bool",
+									"defUid": 1021
+								}
+							],
+							"width": 32,
+							"height": 32
+						},
+						{
+							"iid": "course-iid-0080",
+							"defUid": 2008,
+							"__identifier": "RoadEdge",
+							"px": [
+								334,
+								1434
+							],
+							"__worldX": 334,
+							"__worldY": 1434,
+							"__grid": [
+								21,
+								90
+							],
+							"__pivot": [
+								0.5,
+								0.5
+							],
+							"__tags": [],
+							"fieldInstances": [
+								{
+									"__identifier": "from",
+									"__value": "BL",
+									"__type": "String",
+									"defUid": 1019
+								},
+								{
+									"__identifier": "to",
+									"__value": "ML",
+									"__type": "String",
+									"defUid": 1020
+								},
+								{
+									"__identifier": "through",
+									"__value": true,
+									"__type": "Bool",
+									"defUid": 1021
+								}
+							],
+							"width": 32,
+							"height": 32
+						},
+						{
+							"iid": "course-iid-0081",
+							"defUid": 2008,
+							"__identifier": "RoadEdge",
+							"px": [
+								334,
+								734
+							],
+							"__worldX": 334,
+							"__worldY": 734,
+							"__grid": [
+								21,
+								46
+							],
+							"__pivot": [
+								0.5,
+								0.5
+							],
+							"__tags": [],
+							"fieldInstances": [
+								{
+									"__identifier": "from",
+									"__value": "ML",
+									"__type": "String",
+									"defUid": 1019
+								},
+								{
+									"__identifier": "to",
+									"__value": "TL",
+									"__type": "String",
+									"defUid": 1020
+								},
+								{
+									"__identifier": "through",
+									"__value": true,
+									"__type": "Bool",
+									"defUid": 1021
+								}
+							],
+							"width": 32,
+							"height": 32
+						},
+						{
+							"iid": "course-iid-0082",
+							"defUid": 2008,
+							"__identifier": "RoadEdge",
+							"px": [
+								1284,
+								578
+							],
+							"__worldX": 1284,
+							"__worldY": 578,
+							"__grid": [
+								80,
+								36
+							],
+							"__pivot": [
+								0.5,
+								0.5
+							],
+							"__tags": [],
+							"fieldInstances": [
+								{
+									"__identifier": "from",
+									"__value": "TC_GAS",
+									"__type": "String",
+									"defUid": 1019
+								},
+								{
+									"__identifier": "to",
+									"__value": "GAS",
+									"__type": "String",
+									"defUid": 1020
+								},
+								{
+									"__identifier": "through",
+									"__value": false,
+									"__type": "Bool",
+									"defUid": 1021
+								}
+							],
+							"width": 32,
+							"height": 32
+						},
+						{
+							"iid": "course-iid-0083",
+							"defUid": 2008,
+							"__identifier": "RoadEdge",
+							"px": [
+								1284,
+								1689
+							],
+							"__worldX": 1284,
+							"__worldY": 1689,
+							"__grid": [
+								80,
+								106
+							],
+							"__pivot": [
+								0.5,
+								0.5
+							],
+							"__tags": [],
+							"fieldInstances": [
+								{
+									"__identifier": "from",
+									"__value": "BC",
+									"__type": "String",
+									"defUid": 1019
+								},
+								{
+									"__identifier": "to",
+									"__value": "MECH",
+									"__type": "String",
+									"defUid": 1020
+								},
+								{
+									"__identifier": "through",
+									"__value": false,
+									"__type": "Bool",
+									"defUid": 1021
+								}
+							],
+							"width": 32,
+							"height": 32
+						}
+					]
+				},
+				{
+					"__identifier": "traffic",
+					"__type": "Entities",
+					"iid": "course-iid-0097",
+					"levelId": 117,
+					"layerDefUid": 108,
+					"__cWid": 200,
+					"__cHei": 150,
+					"__gridSize": 16,
+					"visible": true,
+					"opacity": 1,
+					"pxOffsetX": 0,
+					"pxOffsetY": 0,
+					"seed": 0,
+					"entityInstances": [
+						{
+							"iid": "course-iid-0084",
+							"defUid": 2009,
 							"__identifier": "AiSpawn",
 							"px": [
 								884,
@@ -2902,39 +3785,39 @@
 									"__identifier": "key",
 									"__value": "ai_comet",
 									"__type": "String",
-									"defUid": 1017
+									"defUid": 1022
 								},
 								{
 									"__identifier": "name",
 									"__value": "Comet",
 									"__type": "String",
-									"defUid": 1018
+									"defUid": 1023
 								},
 								{
 									"__identifier": "cruise",
 									"__value": 175,
 									"__type": "Int",
-									"defUid": 1019
+									"defUid": 1024
 								},
 								{
 									"__identifier": "wp",
-									"__value": 1,
+									"__value": 4,
 									"__type": "Int",
-									"defUid": 1020
+									"defUid": 1025
 								},
 								{
 									"__identifier": "heading",
 									"__value": 1.5707963267948966,
 									"__type": "Float",
-									"defUid": 1021
+									"defUid": 1026
 								}
 							],
 							"width": 32,
 							"height": 32
 						},
 						{
-							"iid": "course-iid-0067",
-							"defUid": 2008,
+							"iid": "course-iid-0085",
+							"defUid": 2009,
 							"__identifier": "AiSpawn",
 							"px": [
 								2934,
@@ -2956,39 +3839,39 @@
 									"__identifier": "key",
 									"__value": "ai_boulder",
 									"__type": "String",
-									"defUid": 1017
+									"defUid": 1022
 								},
 								{
 									"__identifier": "name",
 									"__value": "Boulder",
 									"__type": "String",
-									"defUid": 1018
+									"defUid": 1023
 								},
 								{
 									"__identifier": "cruise",
 									"__value": 115,
 									"__type": "Int",
-									"defUid": 1019
+									"defUid": 1024
 								},
 								{
 									"__identifier": "wp",
-									"__value": 2,
+									"__value": 6,
 									"__type": "Int",
-									"defUid": 1020
+									"defUid": 1025
 								},
 								{
 									"__identifier": "heading",
 									"__value": 3.141592653589793,
 									"__type": "Float",
-									"defUid": 1021
+									"defUid": 1026
 								}
 							],
 							"width": 32,
 							"height": 32
 						},
 						{
-							"iid": "course-iid-0068",
-							"defUid": 2008,
+							"iid": "course-iid-0086",
+							"defUid": 2009,
 							"__identifier": "AiSpawn",
 							"px": [
 								2484,
@@ -3010,39 +3893,39 @@
 									"__identifier": "key",
 									"__value": "ai_mosey",
 									"__type": "String",
-									"defUid": 1017
+									"defUid": 1022
 								},
 								{
 									"__identifier": "name",
 									"__value": "Mosey",
 									"__type": "String",
-									"defUid": 1018
+									"defUid": 1023
 								},
 								{
 									"__identifier": "cruise",
 									"__value": 140,
 									"__type": "Int",
-									"defUid": 1019
+									"defUid": 1024
 								},
 								{
 									"__identifier": "wp",
-									"__value": 3,
+									"__value": 8,
 									"__type": "Int",
-									"defUid": 1020
+									"defUid": 1025
 								},
 								{
 									"__identifier": "heading",
 									"__value": -1.5707963267948966,
 									"__type": "Float",
-									"defUid": 1021
+									"defUid": 1026
 								}
 							],
 							"width": 32,
 							"height": 32
 						},
 						{
-							"iid": "course-iid-0069",
-							"defUid": 2008,
+							"iid": "course-iid-0087",
+							"defUid": 2009,
 							"__identifier": "AiSpawn",
 							"px": [
 								334,
@@ -3064,31 +3947,31 @@
 									"__identifier": "key",
 									"__value": "ai_ridge",
 									"__type": "String",
-									"defUid": 1017
+									"defUid": 1022
 								},
 								{
 									"__identifier": "name",
 									"__value": "Ridge",
 									"__type": "String",
-									"defUid": 1018
+									"defUid": 1023
 								},
 								{
 									"__identifier": "cruise",
 									"__value": 150,
 									"__type": "Int",
-									"defUid": 1019
+									"defUid": 1024
 								},
 								{
 									"__identifier": "wp",
-									"__value": 0,
+									"__value": 2,
 									"__type": "Int",
-									"defUid": 1020
+									"defUid": 1025
 								},
 								{
 									"__identifier": "heading",
 									"__value": 0,
 									"__type": "Float",
-									"defUid": 1021
+									"defUid": 1026
 								}
 							],
 							"width": 32,
@@ -3099,9 +3982,9 @@
 				{
 					"__identifier": "misc",
 					"__type": "Entities",
-					"iid": "course-iid-0079",
-					"levelId": 116,
-					"layerDefUid": 108,
+					"iid": "course-iid-0098",
+					"levelId": 118,
+					"layerDefUid": 109,
 					"__cWid": 200,
 					"__cHei": 150,
 					"__gridSize": 16,
@@ -3112,8 +3995,8 @@
 					"seed": 0,
 					"entityInstances": [
 						{
-							"iid": "course-iid-0070",
-							"defUid": 2009,
+							"iid": "course-iid-0088",
+							"defUid": 2010,
 							"__identifier": "Fountain",
 							"px": [
 								1584,
@@ -3135,7 +4018,7 @@
 									"__identifier": "radius",
 									"__value": 45,
 									"__type": "Int",
-									"defUid": 1022
+									"defUid": 1027
 								}
 							],
 							"width": 32,

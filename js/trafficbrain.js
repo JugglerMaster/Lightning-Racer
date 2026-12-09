@@ -2,11 +2,11 @@
 // The traffic-car errand brain (§6.8): offline AI traffic gets the same
 // self-service routine as the per-seat autopilot (js/autopilot.js) — patrol
 // the dirt loop until fuel or damage runs low, route itself to the gas pump
-// or the mechanic shop over the same waypoint graph (BFS, directed with the
-// traffic flow so it never drives against oncoming traffic), stop, refuel /
-// repair, and get back on the loop. Out of fuel anywhere except the pump it
-// calls its own tow (the game's free-tow rule: coast to a stop, hold for 2 s,
-// land at the pump).
+// or the mechanic shop over the course's road graph (assets/course.ldtk
+// roadgraph layer — directed BFS along the traffic flow, so it never drives
+// against oncoming traffic), stop, refuel / repair, and get back on the loop.
+// Out of fuel anywhere except the pump it calls its own tow (the game's free
+// tow rule: coast to a stop, hold for 2 s, land at the pump).
 //
 // The brain never touches the car's physics directly. Each frame it sets:
 //   ai.aimX / ai.aimY  — the point updateTraffic steers toward
@@ -32,8 +32,8 @@ function trafficBrainFresh() {
     route: null,      // transit waypoint list ({name, x, y, slow})
     wp: 0,            // index into route
     wpTime: 0,        // seconds on the current waypoint (skip safety net)
-    goal: null,       // 'GAS' | 'MECH' while transiting
-    postService: null, // 'GAS' | 'MECH' while making the exit drive after service
+    goal: null,       // service node name while transiting (e.g. 'GAS')
+    postService: null, // service node name during the exit drive after service
     towTimer: 0,      // seconds coasted to a stop while out of fuel
     servicing: false, // stopped and being refueled / repaired right now
   };
@@ -70,6 +70,11 @@ function trafficBrainUpdate(ai, scene, traffic, dt) {
   const dMech = Math.hypot(x - INTERACT.mechanic.x, y - INTERACT.mechanic.y);
   b.servicing = false;
 
+  // Service stops come from the road graph; a map without a pump / garage
+  // simply never triggers that errand.
+  const gasStop = AI_GRAPH.serviceNode('refuel');
+  const mechStop = AI_GRAPH.serviceNode('repair');
+
   // ---- fuel burn: the engine drinks while the car is on the move ----
   if ((b.mode === 'patrol' || b.mode === 'transit') && ai.fuel > 0) {
     ai.fuel = Math.max(0, ai.fuel - (ai.fuelDrain || 0.006) * dt);
@@ -81,7 +86,7 @@ function trafficBrainUpdate(ai, scene, traffic, dt) {
     if (dGas < 100) {
       if (b.mode !== 'refuel') {
         b.mode = 'refuel';
-        b.goal = 'GAS';
+        b.goal = gasStop ? gasStop.name : null;
         b.route = null;
       }
     } else if (b.mode !== 'tow') {
@@ -92,13 +97,13 @@ function trafficBrainUpdate(ai, scene, traffic, dt) {
 
   // ---- goal picking (only while mobile) ----
   if (b.mode === 'patrol') {
-    const wantGas = ai.fuel < TRAF_FUEL_TRIGGER;
-    const wantMech = ai.damage > TRAF_DMG_TRIGGER;
+    const wantGas = ai.fuel < TRAF_FUEL_TRIGGER && gasStop;
+    const wantMech = ai.damage > TRAF_DMG_TRIGGER && mechStop;
     if (wantGas) b.mode = dGas < 90 ? 'refuel' : 'transit';
     else if (wantMech) b.mode = dMech < 90 ? 'repair' : 'transit';
     if (b.mode === 'transit') {
-      const goal = wantGas ? 'GAS' : 'MECH';
-      Object.assign(b, aiBuildRoute(null, x, y, goal));
+      const goal = wantGas ? gasStop.name : mechStop.name;
+      Object.assign(b, aiBuildRoute(x, y, goal));
       b.towTimer = 0;
     }
   } else if (b.mode === 'transit') {
@@ -106,9 +111,9 @@ function trafficBrainUpdate(ai, scene, traffic, dt) {
     // a critical fuel level always wins and, once chosen, the goal is locked;
     // the damage diversion only applies while fuel is still workable
     let want = null;
-    if (ai.fuel < 0.10) want = 'GAS';
-    else if (ai.damage > 0.55 && b.goal !== 'MECH') want = 'MECH';
-    if (want && want !== b.goal) Object.assign(b, aiBuildRoute(null, x, y, want));
+    if (ai.fuel < 0.10 && gasStop) want = gasStop.name;
+    else if (ai.damage > 0.55 && mechStop) want = mechStop.name;
+    if (want && want !== b.goal) Object.assign(b, aiBuildRoute(x, y, want));
   }
 
   switch (b.mode) {
@@ -123,15 +128,20 @@ function trafficBrainUpdate(ai, scene, traffic, dt) {
       if (speed < 8) {
         b.towTimer += dt;
         if (b.towTimer >= TRAF_TOW_HOLD) {
-          ai.container.x = AI_NODES.GAS.x;
-          ai.container.y = AI_NODES.GAS.y;
-          ai.heading = Math.PI;
+          const pump = aiServiceStop('refuel');
+          ai.container.x = pump.x;
+          ai.container.y = pump.y;
+          // face away from the road the errand edge came in on (the fixed
+          // south-facing landing assumed a pump south of the top ring road)
+          const exit = gasStop && AI_GRAPH.exitRoute(gasStop.name);
+          const mouth = exit ? exit.mouth : { x: pump.x, y: pump.y - 1 };
+          ai.heading = Math.atan2(pump.x - mouth.x, -(pump.y - mouth.y));
           ai.speed = 0;
           ai.vx = 0;
           ai.vy = 0;
           ai.fuel = 0.4;
           b.mode = 'refuel';
-          b.goal = 'GAS';
+          b.goal = gasStop ? gasStop.name : null;
           b.towTimer = 0;
         }
       }
@@ -140,27 +150,24 @@ function trafficBrainUpdate(ai, scene, traffic, dt) {
 
     case 'refuel':
     case 'repair': {
-      const stop = b.mode === 'refuel' ? AI_NODES.GAS : AI_NODES.MECH;
+      const stop = aiServiceStop(b.mode);
       const done = b.mode === 'refuel' ? ai.fuel >= 0.999 : ai.damage <= 0.004;
       if (done) {
-        // Serviced: rejoin the patrol loop. The pump / bay is a dead end and
-        // the car is parked facing away from the ring, so rejoining is a
-        // U-turn — and a full-speed 180° needs ~180 px of lateral room that
-        // the 70 px driveway does not have (the car noses into the sand, the
-        // road-adhesion term fights the brain and it mills around the apron
-        // edge for seconds). So: creep out (the postService cap below) over a
-        // two-leg route — the driveway mouth first, then the ring corner that
-        // continues the clockwise flow from there. Never the nearest corner:
-        // from the gas mouth that is the opposite direction of traffic.
-        b.postService = b.mode === 'refuel' ? 'GAS' : 'MECH';
-        const gasExit = b.postService === 'GAS';
-        const mouth = gasExit ? AI_NODES.TC_GAS : AI_NODES.BC;
-        const corner = gasExit ? AI_NODES.TR : AI_NODES.BL;
+        // Serviced: rejoin the patrol loop via the road graph's exit route —
+        // crawl out to the loop node the errand edge left from (the driveway
+        // mouth), then continue the loop in the traffic direction from there.
+        // Never the nearest loop node: from a mouth that faces against the
+        // flow that would send the car the wrong way round. The pump / bay is
+        // a dead end and the car is parked facing away from the ring, so
+        // rejoining is a U-turn — and a full-speed 180° needs ~180 px of
+        // lateral room that the driveway does not have (the car noses into
+        // the sand, the road-adhesion term fights the brain and it mills
+        // around the apron edge for seconds). Hence the postService crawl cap.
+        const svcNode = AI_GRAPH.serviceNode(b.mode);
+        const exit = svcNode && AI_GRAPH.exitRoute(svcNode.name);
+        b.postService = svcNode ? svcNode.name : null;
         b.mode = 'transit';
-        b.route = [
-          { name: 'EXIT', x: mouth.x, y: mouth.y, slow: false },
-          { name: 'RING', x: corner.x, y: corner.y, slow: false },
-        ];
+        b.route = exit ? exit.route : null;
         b.wp = 0;
         b.wpTime = 0;
         b.goal = null;
@@ -209,23 +216,26 @@ function trafficBrainUpdate(ai, scene, traffic, dt) {
     case 'transit':
     default: {
       if (!b.route || b.wp >= b.route.length) {
-        // route finished (or lost): enter service, or fall back to patrol
-        const service = b.goal && AI_GOAL_SERVICE[b.goal];
+        // route finished (or lost): enter service, or fall back to patrol.
+        // The service mode is the goal node's own 'goal' field from the road
+        // graph — no per-map goal-name table to keep in sync.
+        const goalNode = AI_GRAPH.byName[b.goal];
+        const service = goalNode && goalNode.kind === 'service' ? goalNode.goal : null;
         if (service) {
           b.mode = service;
         } else {
           b.mode = 'patrol';
+          // post-service exit done: rejoin the loop where the exit route
+          // ended — its last waypoint is a loop node already in the traffic
+          // direction. (The old hardcoded corner indices assumed the four-
+          // corner ring; the nearest loop node is the fallback when the exit
+          // route was lost.)
+          const last = b.route && b.route.length ? b.route[b.route.length - 1] : null;
+          ai.wpIndex = last && AI_GRAPH.loopIdx[last.name] !== undefined
+            ? AI_GRAPH.loopIdx[last.name]
+            : trafficNearestWp(x, y);
           b.route = null;
           b.goal = null;
-          // post-service exit: rejoin the loop in the traffic direction.
-          // AI_WAYPOINTS are the four ring corners [TL, TR, BR, BL]; the gas
-          // mouth sits on the top road between TL and TR (continue to BR) and
-          // the mechanic mouth on the bottom road between BR and BL (continue
-          // to TL). Falling back to the nearest corner would send the car the
-          // wrong way round the loop, against oncoming traffic.
-          ai.wpIndex = b.postService === 'GAS' ? 2
-            : b.postService === 'MECH' ? 0
-            : trafficNearestWp(x, y);
           b.postService = null;
         }
         break;

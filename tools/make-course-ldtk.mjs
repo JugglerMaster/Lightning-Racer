@@ -1,5 +1,7 @@
 // tools/make-course-ldtk.mjs
-// Regenerates assets/course.ldtk from the built-in constants in js/world.js.
+// Regenerates assets/course.ldtk from the built-in constants in js/world.js
+// (including its default road graph — the roadgraph layer the AI brains
+// derive the patrol loop and errand routes from).
 //
 // The .ldtk file is the single source of truth for course geometry: the game
 // (js/ldtk.js + js/world.js) and the server (server.py load_course) both read
@@ -18,9 +20,14 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 // world.js is a classic browser script: top-level consts plus a world()
 // factory. Run it in a bare vm context and grab the factory's result.
+// roadgraph.js loads first — world.js compiles its default road graph at
+// boot (the graph the roadgraph layer is generated from).
 const ctx = vm.createContext({ console, Math });
+vm.runInNewContext(readFileSync(path.join(ROOT, 'js', 'roadgraph.js'), 'utf8'), ctx,
+  { filename: 'js/roadgraph.js' });
 const src = readFileSync(path.join(ROOT, 'js', 'world.js'), 'utf8');
-const W = vm.runInNewContext(`${src}\n;world();`, ctx, { filename: 'js/world.js' });
+const W = vm.runInNewContext(`${src}\n;({ ...world(), ROAD_GRAPH_DEFAULT });`, ctx,
+  { filename: 'js/world.js' });
 
 // ---- deterministic ids (stable diffs when regenerating) ----
 let uidCounter = 100;
@@ -78,14 +85,21 @@ ENT.InteractPoint = entityDef('InteractPoint', { pivot: [0.5, 0.5], color: '#4aa
   field('label', 'String', 'interaction label'),
   field('radius', 'Int', 'interaction radius in px'),
 ] });
-ENT.Waypoint = entityDef('Waypoint', { pivot: [0.5, 0.5], color: '#c0c0c0', fields: [
-  field('index', 'Int', 'loop order; AI_SPAWN.wp points at these'),
+ENT.RoadNode = entityDef('RoadNode', { pivot: [0.5, 0.5], color: '#8a4ac0', fields: [
+  field('name', 'String', 'unique node name; RoadEdges reference it'),
+  field('kind', 'String', 'junction (loop / routing) | service (errand stop)'),
+  field('goal', 'String', 'refuel|repair — service nodes only'),
+] });
+ENT.RoadEdge = entityDef('RoadEdge', { pivot: [0.5, 0.5], color: '#c0c040', fields: [
+  field('from', 'String', 'source node name'),
+  field('to', 'String', 'target node name'),
+  field('through', 'Bool', 'true = patrol loop edge; false = waypoint-only road'),
 ] });
 ENT.AiSpawn = entityDef('AiSpawn', { pivot: [0.5, 0.5], color: '#c08040', fields: [
   field('key', 'String', 'ai car texture key'),
   field('name', 'String', 'driver name'),
   field('cruise', 'Int', 'cruise speed px/s'),
-  field('wp', 'Int', 'waypoint index this AI follows'),
+  field('wp', 'Int', 'patrol loop index this AI follows (derived from roadgraph)'),
   field('heading', 'Float', 'spawn heading in radians'),
 ] });
 ENT.Fountain = entityDef('Fountain', { pivot: [0.5, 0.5], color: '#60a0c0', fields: [
@@ -99,6 +113,7 @@ const LAYERS = [
   { uid: uid(), identifier: 'props' },
   { uid: uid(), identifier: 'cars' },
   { uid: uid(), identifier: 'services' },
+  { uid: uid(), identifier: 'roadgraph' },
   { uid: uid(), identifier: 'traffic' },
   { uid: uid(), identifier: 'misc' },
 ];
@@ -162,9 +177,22 @@ for (const kind of ['gas', 'mechanic', 'burger', 'fountain']) {
     ['kind', kind], ['label', it.label], ['radius', it.r],
   ]));
 }
-W.AI_WAYPOINTS.forEach((wp, i) => {
-  layerEntities.traffic.push(point(ENT.Waypoint, wp.x, wp.y, [['index', i]]));
-});
+// road graph: nodes sit ON road centrelines (so routing waypoints stick to
+// sealed ground by construction); edges are directed. Edge position is the
+// midpoint — decorative; the from/to/through fields carry the topology.
+const graphNodes = W.ROAD_GRAPH_DEFAULT.nodes;
+const graphById = Object.fromEntries(graphNodes.map((n) => [n.name, n]));
+for (const n of graphNodes) {
+  layerEntities.roadgraph.push(point(ENT.RoadNode, n.x, n.y, [
+    ['name', n.name], ['kind', n.kind], ['goal', n.goal || ''],
+  ]));
+}
+for (const e of W.ROAD_GRAPH_DEFAULT.edges) {
+  const a = graphById[e.from], b = graphById[e.to];
+  layerEntities.roadgraph.push(point(ENT.RoadEdge, (a.x + b.x) / 2, (a.y + b.y) / 2, [
+    ['from', e.from], ['to', e.to], ['through', !!e.through],
+  ]));
+}
 for (const s of W.AI_SPAWN) {
   layerEntities.traffic.push(point(ENT.AiSpawn, s.x, s.y, [
     ['key', s.key], ['name', s.name], ['cruise', s.cruise], ['wp', s.wp], ['heading', s.heading],

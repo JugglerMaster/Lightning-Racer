@@ -1,10 +1,11 @@
 # tools/dump-course-state.py
 # The server half of tools/check-parity.mjs: import the real server.py (with
 # its real _course_ldtk() parse of assets/course.ldtk) and print the course
-# geometry it ended up using as one JSON object — RACE_GATES, AI_WAYPOINTS,
-# world size/wall, ROAD_BANDS, AI_DEFS, FOUNTAIN_X/Y/R — plus which of those
-# came from the file and which are the built-in fallbacks (source: false).
-# Import-time "[course]" chatter is swallowed so stdout stays pure JSON.
+# geometry it ended up using as one JSON object — RACE_GATES, the derived
+# road-graph loop + route tables, world size/wall, ROAD_BANDS, AI_DEFS,
+# FOUNTAIN_X/Y/R — plus which of those came from the file and which are the
+# built-in fallbacks (source: false). Import-time "[course]" chatter is
+# swallowed so stdout stays pure JSON.
 #
 # Usage:  python tools/dump-course-state.py
 import contextlib
@@ -18,9 +19,35 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 with contextlib.redirect_stdout(io.StringIO()):
     import server  # noqa: E402
 
+# Road-graph derivations (Phase B parity surface): the ordered patrol loop,
+# the directed BFS route table (every loop node -> every service node) and
+# the post-service exit routes. Both sides must derive these identically.
+_graph = server.AI_GRAPH
+_services = [n for n in _graph["g"]["nodes"] if n.get("kind") == "service"]
+routes = {
+    n["name"]: {
+        s["name"]: _graph["routeFromName"](n["name"], s["name"])
+        for s in _services
+    }
+    for n in _graph["nodes"]
+}
+exits = {}
+for s in _services:
+    ex = _graph["exitRoute"](s["name"])
+    exits[s["name"]] = None if ex is None else {
+        "mouth": ex["mouth"]["name"],
+        "rejoin": ex["rejoin"]["name"],
+        "rejoinIdx": ex["rejoinIdx"],
+    }
+
 print(json.dumps({
     "gates": server.RACE_GATES,
     "waypoints": server.AI_WAYPOINTS,
+    "graph_source": server.AI_GRAPH_SOURCE,
+    "loop": [[n["name"], n["x"], n["y"]] for n in _graph["nodes"]],
+    "services": [[s["name"], s.get("goal"), s["x"], s["y"]] for s in _services],
+    "routes": routes,
+    "exits": exits,
     "world_w": server.WORLD_W,
     "world_h": server.WORLD_H,
     "wall": server.WALL,

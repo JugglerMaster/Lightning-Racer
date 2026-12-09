@@ -43,6 +43,8 @@ const byRect = (rs) => [...rs].sort((a, b) =>
 // js/ldtk.js and js/world.js are classic browser scripts with no exports —
 // run them in a bare vm context the way tools/make-course-ldtk.mjs does.
 // ldtk.js assigns window.DustLdk, so the context gets a window shim.
+// world.js compiles its road graph at load (RoadGraph is a classic-script
+// global from js/roadgraph.js), so that loads into the same context first.
 function loadClient(json) {
   const ldtk = vm.createContext({ console, Math, window: {} });
   vm.runInNewContext(read('js/ldtk.js'), ldtk, { filename: 'js/ldtk.js' });
@@ -53,11 +55,16 @@ function loadClient(json) {
   // built-in world.js constants. Fresh context per run: a partial apply
   // must not leak into the fallback measurement.
   const worldSrc = read('js/world.js');
-  const runWorld = (tail) => vm.runInNewContext(
-    `${worldSrc}\n${tail}`,
-    vm.createContext({ console, Math, __course: parsed }),
-    { filename: 'js/world.js' },
-  );
+  const roadSrc = read('js/roadgraph.js');
+  const runWorld = (tail) => {
+    const ctx = vm.createContext({ console, Math, __course: parsed });
+    vm.runInNewContext(roadSrc, ctx, { filename: 'js/roadgraph.js' });
+    return vm.runInNewContext(
+      `${worldSrc}\n${tail}`,
+      ctx,
+      { filename: 'js/world.js' },
+    );
+  };
   try {
     return { parsed, geometry: runWorld('applyCourse(__course);\nworld();'), applied: true, error: null };
   } catch (err) {
@@ -88,27 +95,92 @@ function compare({ parsed, geometry, applied, error }, server) {
   if (cw.wall !== server.wall) worldProblems.push(`wall: client ${show(cw.wall)} vs server ${show(server.wall)}`);
   add('world', worldProblems, `${cw.width}x${cw.height}, wall ${cw.wall}`);
 
-  // ---- gates + waypoints: sorted by index, compared as (x, y) lists ----
-  for (const [name, ents, clientPts] of [
-    ['gates', parsed.gates, geometry.RACE_GATES.map((g) => [g.x, g.y])],
-    ['waypoints', parsed.waypoints, geometry.AI_WAYPOINTS.map((w) => [w.x, w.y])],
-  ]) {
-    const problems = [];
-    // Indexes must be 0..n-1 exactly once: the client sorts stably by index
-    // while the server breaks ties by (x, y), so duplicates would order the
-    // two sides differently.
-    if (!ents.map((e) => e.index).every((i, k) => i === k)) {
-      problems.push(`${name} indexes are not 0..${ents.length - 1} in order — duplicate indexes would order the client (file order) and the server (x, y tie-break) differently`);
+  // ---- gates: sorted by index, compared as (x, y) lists ----
+  const gateProblems = [];
+  const gatePts = geometry.RACE_GATES.map((g) => [g.x, g.y]);
+  // Indexes must be 0..n-1 exactly once: the client sorts stably by index
+  // while the server breaks ties by (x, y), so duplicates would order the
+  // two sides differently.
+  if (!parsed.gates.map((e) => e.index).every((i, k) => i === k)) {
+    gateProblems.push(`gates indexes are not 0..${parsed.gates.length - 1} in order — duplicate indexes would order the client (file order) and the server (x, y tie-break) differently`);
+  }
+  if (gatePts.length !== server.gates.length) gateProblems.push(`count: client ${gatePts.length} vs server ${server.gates.length}`);
+  for (let i = 0; i < Math.min(gatePts.length, server.gates.length); i++) {
+    if (!close(gatePts[i][0], server.gates[i][0]) || !close(gatePts[i][1], server.gates[i][1])) {
+      gateProblems.push(`#${i}: client ${fmtPt(gatePts[i])} vs server ${fmtPt(server.gates[i])}`);
     }
-    const srv = name === 'gates' ? server.gates : server.waypoints;
-    if (clientPts.length !== srv.length) problems.push(`count: client ${clientPts.length} vs server ${srv.length}`);
-    for (let i = 0; i < Math.min(clientPts.length, srv.length); i++) {
-      if (!close(clientPts[i][0], srv[i][0]) || !close(clientPts[i][1], srv[i][1])) {
-        problems.push(`#${i}: client ${fmtPt(clientPts[i])} vs server ${fmtPt(srv[i])}`);
+  }
+  add('gates', gateProblems, `${gatePts.length} by index`);
+
+  // ---- road graph (Phase B): the AI routing backbone. js/roadgraph.js and
+  // the server.py port must derive the SAME patrol loop, route table and
+  // exit routes from the same file — any divergence means the two brains
+  // drive the cars differently. Also compare the graph SOURCE: one side
+  // silently routing on built-in defaults while the other reads the file is
+  // the exact drift shape this gate exists for. ----
+  const graphProblems = [];
+  const cg = geometry.AI_GRAPH;
+  const cSource = parsed.graph.nodes.length ? 'file' : 'default';
+  if (cSource !== server.graph_source) {
+    graphProblems.push(`graph source: client ${cSource} vs server ${server.graph_source}`);
+  }
+  if (cg.nodes.length !== server.loop.length) {
+    graphProblems.push(`loop length: client ${cg.nodes.length} vs server ${server.loop.length}`);
+  }
+  for (let i = 0; i < Math.min(cg.nodes.length, server.loop.length); i++) {
+    const c = cg.nodes[i];
+    const s = server.loop[i];
+    if (c.name !== s[0]) graphProblems.push(`loop #${i}: client node '${c.name}' vs server '${s[0]}'`);
+    else if (!close(c.x, s[1]) || !close(c.y, s[2])) {
+      graphProblems.push(`loop #${i} '${c.name}': client ${fmtPt([c.x, c.y])} vs server ${fmtPt([s[1], s[2]])}`);
+    }
+  }
+  // Route table: every loop node -> every service node, directed BFS path
+  // (node names in order). Exits: mouth / rejoin per service node.
+  const srvRoute = server.routes || {};
+  for (const from of server.loop.map((n) => n[0])) {
+    const row = srvRoute[from] || {};
+    for (const goal of Object.keys(row)) {
+      const cPath = cg.routeFromName(from, goal);
+      const sPath = row[goal];
+      if (cPath.length !== sPath.length) {
+        graphProblems.push(`route ${from}->${goal}: client ${cPath.join('>')} (${cPath.length}) vs server ${sPath.join('>')} (${sPath.length})`);
+      } else if (cPath.some((n, k) => n !== sPath[k])) {
+        graphProblems.push(`route ${from}->${goal}: client ${cPath.join('>')} vs server ${sPath.join('>')}`);
       }
     }
-    add(name, problems, `${clientPts.length} by index`);
   }
+  for (const [svcName, sExit] of Object.entries(server.exits || {})) {
+    const cExit = cg.exitRoute(svcName);
+    if (!cExit && !sExit) continue;
+    if (!cExit || !sExit) {
+      graphProblems.push(`exit ${svcName}: client ${cExit ? 'has one' : 'none'} vs server ${sExit ? 'has one' : 'none'}`);
+      continue;
+    }
+    if (cExit.mouth.name !== sExit.mouth || cExit.rejoin.name !== sExit.rejoin
+        || cExit.rejoinIdx !== sExit.rejoinIdx) {
+      graphProblems.push(`exit ${svcName}: client ${cExit.mouth.name}->${cExit.rejoin.name} (idx ${cExit.rejoinIdx}) vs server ${sExit.mouth}->${sExit.rejoin} (idx ${sExit.rejoinIdx})`);
+    }
+  }
+  // Service nodes themselves: name / goal / position must match (the route
+  // and exit tables above are only comparable when the stops agree).
+  const cServices = cg.g.nodes
+    .filter((n) => n.kind === 'service')
+    .map((n) => [n.name, n.goal, n.x, n.y]);
+  if (cServices.length !== server.services.length) {
+    graphProblems.push(`service nodes: client ${cServices.length} vs server ${server.services.length}`);
+  }
+  for (let i = 0; i < Math.min(cServices.length, server.services.length); i++) {
+    const c = cServices[i];
+    const s = server.services[i];
+    if (c[0] !== s[0] || c[1] !== s[1]) {
+      graphProblems.push(`service #${i}: client ${show(c[0])}/${show(c[1])} vs server ${show(s[0])}/${show(s[1])}`);
+    } else if (!close(c[2], s[2]) || !close(c[3], s[3])) {
+      graphProblems.push(`service '${c[0]}': client ${fmtPt([c[2], c[3]])} vs server ${fmtPt([s[2], s[3]])}`);
+    }
+  }
+  add('graph', graphProblems,
+    `source ${cSource}, loop ${cg.nodes.length}, services ${cServices.length}, exits ${Object.keys(server.exits || {}).length}`);
 
   // ---- road bands: multiset of (x, y, w, h) rects (the server drops the
   // band names). The client also requires the four ring bands — applyCourse

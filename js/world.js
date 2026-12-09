@@ -132,19 +132,61 @@ let DESERT_PROPS = [
   { key: 'rock',   x: 1050, y: 1650 },
 ];
 
-// AI traffic loop (road centres)
-let AI_WAYPOINTS = [
-  { x: 350,  y: 400 },
-  { x: 2950, y: 400 },
-  { x: 2950, y: 1800 },
-  { x: 350,  y: 1800 },
-];
+// AI routing backbone (Phase B of the AI-brain work). The patrol loop and
+// every errand route are DERIVED from this road graph — a directed network
+// of RoadNodes on road centrelines and RoadEdges (through = the patrol loop
+// through traffic drives; non-through = waypoint-only roads like driveways
+// that the loop never shortcuts through). No ring or corner-count assumed:
+// any topology works, and assets/course.ldtk's roadgraph layer overrides
+// this default. js/roadgraph.js holds the shared derivation; server.py
+// mirrors it exactly (parity rule).
+const ROAD_GRAPH_DEFAULT = {
+  nodes: [
+    // loop junctions (road centrelines), clockwise on screen
+    { name: 'TL', x: 350, y: 400, kind: 'junction' },
+    { name: 'TC_GAS', x: 1300, y: 400, kind: 'junction' },
+    { name: 'TC_BURGER', x: 2200, y: 400, kind: 'junction' },
+    { name: 'TR', x: 2950, y: 400, kind: 'junction' },
+    { name: 'MR', x: 2950, y: 1100, kind: 'junction' },
+    { name: 'BR', x: 2950, y: 1800, kind: 'junction' },
+    { name: 'BC', x: 1300, y: 1800, kind: 'junction' },
+    { name: 'BL', x: 350, y: 1800, kind: 'junction' },
+    { name: 'ML', x: 350, y: 1100, kind: 'junction' },
+    // errand stops: dead ends off the loop (service node = stop point)
+    { name: 'GAS', x: 1300, y: 788, kind: 'service', goal: 'refuel' },
+    { name: 'MECH', x: 1300, y: 1610, kind: 'service', goal: 'repair' },
+  ],
+  edges: [
+    // the through loop (traffic flows clockwise on screen)
+    { from: 'TL', to: 'TC_GAS', through: true },
+    { from: 'TC_GAS', to: 'TC_BURGER', through: true },
+    { from: 'TC_BURGER', to: 'TR', through: true },
+    { from: 'TR', to: 'MR', through: true },
+    { from: 'MR', to: 'BR', through: true },
+    { from: 'BR', to: 'BC', through: true },
+    { from: 'BC', to: 'BL', through: true },
+    { from: 'BL', to: 'ML', through: true },
+    { from: 'ML', to: 'TL', through: true },
+    // waypoint-only roads: driveways / errand spurs
+    { from: 'TC_GAS', to: 'GAS', through: false },
+    { from: 'BC', to: 'MECH', through: false },
+  ],
+};
+
+// The compiled active graph (RoadGraph.compile output): .nodes is the
+// ordered patrol loop, .route/.exitRoute/.aheadIdx/.nearestIdx do the
+// routing. applyCourse() swaps in the file's graph; the default stands
+// until then. (Not named ROAD — that's the road-band rect object above.)
+let AI_GRAPH = RoadGraph.compile(ROAD_GRAPH_DEFAULT);
+let AI_WAYPOINTS = AI_GRAPH.nodes.map((n) => ({ x: n.x, y: n.y }));
 
 let AI_SPAWN = [
-  { x: 900,  y: 400,  heading: Math.PI / 2,  key: 'ai_comet',   name: 'Comet',   cruise: 175, wp: 1 },
-  { x: 2950, y: 700,  heading: Math.PI,      key: 'ai_boulder', name: 'Boulder', cruise: 115, wp: 2 },
-  { x: 2500, y: 1800, heading: -Math.PI / 2, key: 'ai_mosey',   name: 'Mosey',   cruise: 140, wp: 3 },
-  { x: 350,  y: 1200, heading: 0,            key: 'ai_ridge',   name: 'Ridge',   cruise: 150, wp: 0 },
+  // wp = index into the derived patrol loop, chosen as the loop node nearest
+  // the spawn point so the four cars start spread around the loop
+  { x: 900, y: 400, heading: Math.PI / 2, key: 'ai_comet', name: 'Comet', cruise: 175, wp: AI_GRAPH.nearestIdx(900, 400) },
+  { x: 2950, y: 700, heading: Math.PI, key: 'ai_boulder', name: 'Boulder', cruise: 115, wp: AI_GRAPH.nearestIdx(2950, 700) },
+  { x: 2500, y: 1800, heading: -Math.PI / 2, key: 'ai_mosey', name: 'Mosey', cruise: 140, wp: AI_GRAPH.nearestIdx(2500, 1800) },
+  { x: 350, y: 1200, heading: 0, key: 'ai_ridge', name: 'Ridge', cruise: 150, wp: AI_GRAPH.nearestIdx(350, 1200) },
 ];
 
 // ---------------------------------------------------------------- LDtk course
@@ -199,7 +241,19 @@ function applyCourse(c) {
   if (!band('top') || !band('bottom') || !band('left') || !band('right')) {
     throw new Error('course file missing a road band');
   }
-  if (!c.gates.length || !c.waypoints.length) throw new Error('course file missing gates/waypoints');
+  if (!c.gates.length) throw new Error('course file missing gates');
+  // The road graph is required when the file carries one (the single source
+  // of truth for AI routing): an invalid graph throws so the boot gate falls
+  // back to the built-in constants instead of half-applying the course. A
+  // file with no roadgraph layer at all keeps the defaults above (an old
+  // file still boots); the parity gate fails if the two sides disagree
+  // about which source was used.
+  if (c.graph && c.graph.nodes.length) {
+    const check = RoadGraph.validate(c.graph);
+    if (!check.ok) throw new Error(`course roadgraph invalid: ${check.error}`);
+    AI_GRAPH = RoadGraph.compile(c.graph);
+  }
+  AI_WAYPOINTS = AI_GRAPH.nodes.map((n) => ({ x: n.x, y: n.y }));
 
   WORLD.width = c.world.width;
   WORLD.height = c.world.height;
@@ -231,9 +285,11 @@ function applyCourse(c) {
   }
   PARKED_CARS = c.cars.map((p) => ({ x: p.x, y: p.y, rotation: p.rotation, key: p.key }));
   DESERT_PROPS = c.props.map((p) => ({ key: p.key, x: p.x, y: p.y }));
-  AI_WAYPOINTS = c.waypoints.map((w) => ({ x: w.x, y: w.y }));
   AI_SPAWN = c.spawns.map((s) => ({
-    x: s.x, y: s.y, heading: s.heading, key: s.key, name: s.name, cruise: s.cruise, wp: s.wp,
+    x: s.x, y: s.y, heading: s.heading, key: s.key, name: s.name, cruise: s.cruise,
+    // wp indexes the DERIVED loop; an old file without the field falls back
+    // to the loop node nearest the spawn point
+    wp: Number.isInteger(s.wp) ? s.wp : AI_GRAPH.nearestIdx(s.x, s.y),
   }));
   if (c.fountain) {
     FOUNTAIN.x = c.fountain.x;
@@ -257,7 +313,8 @@ function terrainAt(x, y) {
 function world() {
   return {
     WORLD, ROAD, DRIVEWAYS, FOUNTAIN_ROAD, FOUNTAIN, BUILDINGS, INTERACT,
-    RACE_GATES, GATE_LINES, FINISH_BAND, PARKED_CARS, DESERT_PROPS, AI_WAYPOINTS, AI_SPAWN,
+    RACE_GATES, GATE_LINES, FINISH_BAND, PARKED_CARS, DESERT_PROPS,
+    AI_GRAPH, AI_WAYPOINTS, AI_SPAWN,
     terrainAt, roadBands,
   };
 }

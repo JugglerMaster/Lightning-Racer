@@ -100,21 +100,42 @@ window.DustLdk = (function () {
     }
 
     // ---- traffic ----
-    const waypoints = [];
     const spawns = [];
     for (const inst of ents('traffic')) {
-      const c = centre(inst);
-      if (inst.__identifier === 'Waypoint') {
-        // AI_SPAWN.wp indexes into the waypoint loop, so layer order is not
-        // enough: sort by the explicit index field.
-        waypoints.push({ x: c.x, y: c.y, index: fieldValue(inst, 'index') || 0 });
-      } else if (inst.__identifier === 'AiSpawn') {
+      if (inst.__identifier === 'AiSpawn') {
+        const c = centre(inst);
         spawns.push({
           key: fieldValue(inst, 'key'), name: fieldValue(inst, 'name'),
           x: c.x, y: c.y,
           heading: fieldValue(inst, 'heading') || 0,
           cruise: fieldValue(inst, 'cruise') || 120,
-          wp: fieldValue(inst, 'wp') || 0,
+          // wp indexes the patrol loop DERIVED from the roadgraph layer
+          wp: fieldValue(inst, 'wp'),
+        });
+      }
+    }
+
+    // ---- road graph (Phase B): the AI routing backbone ----
+    // RoadNodes are named points on road centrelines; RoadEdges are directed
+    // connections (through = patrol loop, else waypoint-only road). Position
+    // is decorative for edges (the fields carry the topology); nodes carry
+    // the routing coordinates. An absent / empty layer yields empty arrays —
+    // world.js then keeps its built-in default graph.
+    const graph = { nodes: [], edges: [] };
+    for (const inst of ents('roadgraph')) {
+      if (inst.__identifier === 'RoadNode') {
+        const c = centre(inst);
+        graph.nodes.push({
+          name: fieldValue(inst, 'name'),
+          kind: fieldValue(inst, 'kind'),
+          goal: fieldValue(inst, 'goal'),
+          x: c.x, y: c.y,
+        });
+      } else if (inst.__identifier === 'RoadEdge') {
+        graph.edges.push({
+          from: fieldValue(inst, 'from'),
+          to: fieldValue(inst, 'to'),
+          through: !!fieldValue(inst, 'through'),
         });
       }
     }
@@ -128,8 +149,7 @@ window.DustLdk = (function () {
       }
     }
 
-    waypoints.sort((a, b) => a.index - b.index);
-    return { world, bands, gates, buildings, props, cars, services, waypoints, spawns, fountain };
+    return { world, bands, gates, buildings, props, cars, services, graph, spawns, fountain };
   }
 
   return { parse };

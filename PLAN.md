@@ -988,12 +988,52 @@ when `room < 34` on the narrow 100 px band. Approved sequence: **A → B → C**
   2.4 s (was: 134 s tail-riding), overlap ≤ 0.3 %, spawn bunching
   self-resolves in 0.2 s.
 
-### Phase B — corner slow/apex waypoints authored in LDtk `[ ]`
+### Phase B — LDtk-native road graph: corners, errands, waypoint roads `[x]`
 
-Author corner approach / apex / exit waypoints with slow flags in
-`assets/course.ldtk`; both brains read them (parity-gated via
-`tools/check-parity.mjs`) so cars take corners at a sensible speed instead
-of bunching at the apex.
+Instead of hand-authoring corner waypoints, the course now carries a small
+**road graph** in a `roadgraph` LDtk layer — map-agnostic, so future maps
+with layouts that don't have four distinct corners work with no code
+rewrites:
+
+- `RoadNode` (`name`, `kind: junction|service`, `goal: refuel|repair`) and
+  `RoadEdge` (`from`, `to`, `through: Bool`). `through: false` marks a
+  **waypoint road** (driveways etc.): routable for errands, excluded from
+  through traffic and the patrol loop.
+- The patrol loop is **derived** by walking the `through` subgraph (must be
+  a single directed cycle; a violation is a parity FAIL). `AiSpawn.wp` is
+  an index into it, so re-authoring the loop never strands a spawn.
+- Corner slow is **automatic**: `route()` flags a waypoint slow when the
+  turn between its legs exceeds 0.85 rad (`SLOW_TURN`, identical constant
+  both sides). A slow waypoint gets a brake cap (client `ai.cap` 0.55 /
+  autopilot 85 px/s inside 150 px), loses its lookahead blend so the car
+  takes the corner at the apex, and the exit route marks the driveway mouth
+  and bay approach slow the same way.
+- Errands are directed **BFS to a node with a matching `goal`** — no
+  hardcoded corner math, no per-map goal-name table; the service mode is
+  the goal node's own `goal` field. The stop point resolves through the
+  shared `aiServiceStop()` helper (`js/autopilot.js`) with the
+  `INTERACT.gas`/`INTERACT.mechanic` fallback.
+- **Parity-gated**: `tools/check-parity.mjs` diffs graph source, loop
+  (names + coords), the loop→service route table and exits on both sides.
+  A file with no `roadgraph` layer keeps the built-in default graph on both
+  sides with a parity-visible source flag (`'file'` vs `'default'`); a file
+  *with* an invalid graph throws/falls back and FAILs parity.
+- Landed in: `js/roadgraph.js` (new), `js/world.js`, `js/ldtk.js`,
+  `js/autopilot.js`, `js/trafficbrain.js`, `index.html`, the `server.py`
+  mirror (validate/compile/route/exitRoute/aheadIdx port),
+  `tools/make-course-ldtk.mjs` + regenerated `assets/course.ldtk`
+  (11 nodes / 11 edges, 9-node loop), `tools/check-parity.mjs`,
+  `tools/dump-course-state.py`, `tools/sim-ai.py`.
+- `tools/sim-ai.py` pass/fail change: the raw "<42 px frame count" criterion
+  was dropped in favour of **sustained per-pair contact** (fail > 0.5 s
+  continuous inside the 42 px floor). A clean lane-change pass legitimately
+  brings two cars to ~42-55 px — the lanes sit 52 px apart (`AI_LANE_OFF` =
+  26) and mid-change the lateral gap dips under the floor for a few frames;
+  trace comparison against pre-Phase-B code showed identical transient
+  passes in both. Measured worst continuous contact across
+  patrol/convoy/damaged is ≤ 0.23 s, so 0.5 s keeps 2x margin.
+- Verified: parity 7/7 OK, `npm test` 5/5, sim-ai patrol / convoy / damaged
+  all pass (max block 3.2 s, max sustained contact 0.23 s).
 
 ### Phase C — authored passing lanes / merge markers in LDtk `[ ]`
 
@@ -1024,8 +1064,9 @@ geometry.
 11. ~~**9 Blaze — the flying orange hot rod**~~ — done (roster slot 6, #88,
     FLIGHT ability + flight probe)
 12. **10 AI brains: lanes, corners, passing** — Phase A (lane-indexed
-    following) done; Phase B (corner waypoints in LDtk) and Phase C
-    (passing lanes / merge markers) ride the LDtk pipeline + parity check
+    following) and Phase B (LDtk road graph: derived patrol loop,
+    automatic corner slow, graph BFS errands) done; Phase C (passing lanes /
+    merge markers) rides the same graph layer + parity check
 
 ## Verification checklist (per feature)
 
