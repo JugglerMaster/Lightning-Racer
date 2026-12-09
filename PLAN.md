@@ -953,6 +953,56 @@ boulder-gold and silk-cyan tints.
 
 ---
 
+## 10. AI brains: lanes, corners, passing `[ ]` — in progress
+
+Reported symptom (2026-12-08, online play): the AI traffic **convoy-rides** —
+a fast car tails a slow one around the loop forever. Root cause: the brains
+read only bare waypoints and the ring bands; every car aims at the same
+centerline, and the only overtaking tool (the obstacle swerve) is dropped
+when `room < 34` on the narrow 100 px band. Approved sequence: **A → B → C**.
+
+### Phase A — lane-indexed following `[x]` (brain-only, no LDtk changes)
+
+- Lanes at **±26 px** from each band's centerline; right of travel is home
+  (the ring runs clockwise, so right = ring-inside). Cars spawn spread 2/2.
+  Car half-width ~11 px leaves a 13 px edge margin, and the 52 px lane-to-
+  lane gap clears the 42 px `AI_RR` separation.
+- A faster car stuck behind a slower one **in the same lane** (lane-centric
+  blocker: |lat| < 34 px, leader < 85 % of its cruise, within 120 px) flips
+  `laneTarget` to the other lane — but only if that lane is clear, so two
+  slow cars never deadlock. A 2.5 s commit timer stops flapping; the car
+  returns home only once **both** lanes ahead are clear.
+- The lane change is a proportional steering term (`shift/40 · 0.75` rad,
+  self-nulling as the car converges) that is **never** dropped by the
+  `room < 34` swerve check — that check kills the bulge, the lane term is
+  how the car actually changes lanes.
+- Follow-slowdown (`slow`) now applies **same-lane only**; an adjacent-lane
+  leader no longer drags a faster car down.
+- Skipped while on a service errand, mid-adhesion merge, or off the ring
+  band, where the old centerline rules govern.
+- Mirrored exactly in `server.py` `update_ai` and `js/cars.js`
+  `updateTraffic` (the BUGS.md parity rule); `tools/sim-ai.py` gained a
+  per-pair **block-time** metric (fail > 12 s) that measures the convoy
+  symptom geometrically, independent of the implementation.
+- Verified: patrol / convoy / damaged scenarios pass — max block time
+  2.4 s (was: 134 s tail-riding), overlap ≤ 0.3 %, spawn bunching
+  self-resolves in 0.2 s.
+
+### Phase B — corner slow/apex waypoints authored in LDtk `[ ]`
+
+Author corner approach / apex / exit waypoints with slow flags in
+`assets/course.ldtk`; both brains read them (parity-gated via
+`tools/check-parity.mjs`) so cars take corners at a sensible speed instead
+of bunching at the apex.
+
+### Phase C — authored passing lanes / merge markers in LDtk `[ ]`
+
+Authored passing lanes and merge markers (plus spawn offsets) in the LDtk
+file so blind merges and driveway mouths get course knowledge, not just
+geometry.
+
+---
+
 ## Build order
 
 1. ~~**0.1 boost**~~ — done (verified: browser probes + user driving test)
@@ -968,14 +1018,14 @@ boulder-gold and silk-cyan tints.
 7. ~~**5 network particles**~~ — done (verified: two-tab relay probes,
    crash-exclusion + bystander-burst formula check)
 8. **0.2 map expansion** (whenever; Burger Dog already exists by then)
-9. **7 Sparkle — purple gust car** (independent of everything above; the
-   traffic phase rides the LDtk pipeline + parity check)
-10. **8 Racing numbers on every car** (small; land alongside §7 so Sparkle's
-    #5 ships with the roster)
-11. **9 Blaze — the flying orange hot rod** (after §7+§8 land: the roster's
-    sixth slot, its #88 and the GLYPHS 0–9 set all ride along; the flight
-    mechanics — extended phasing, damage immunity, landing resolution —
-    are the new heavy part; the 3D hot rod follows the carkit pattern)
+9. ~~**7 Sparkle — purple gust car**~~ — done (traffic phase rides the LDtk
+   pipeline + parity check)
+10. ~~**8 Racing numbers on every car**~~ — done (landed alongside §7)
+11. ~~**9 Blaze — the flying orange hot rod**~~ — done (roster slot 6, #88,
+    FLIGHT ability + flight probe)
+12. **10 AI brains: lanes, corners, passing** — Phase A (lane-indexed
+    following) done; Phase B (corner waypoints in LDtk) and Phase C
+    (passing lanes / merge markers) ride the LDtk pipeline + parity check
 
 ## Verification checklist (per feature)
 

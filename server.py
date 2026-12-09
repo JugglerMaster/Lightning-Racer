@@ -188,6 +188,21 @@ AI_MECH_QUEUE = (1430, 1800)  # stand-off 130 px EAST of the mouth: bottom-road
                               # (a queued car sitting IN the mouth gets shoved
                               # by every exiting car).
 
+# Lane-indexed following (Phase A of the AI-brain work): cars hold a lateral
+# lane inside the 100 px ring band instead of stacking on the centerline.
+# Lanes sit at +/- AI_LANE_OFF px from the band centerline — car half-width
+# ~11 px leaves a 13 px margin to the edge, and the 52 px lane-to-lane gap
+# clears the 42 px AI_RR separation, so adjacent-lane cars never shove each
+# other. The preferred lane is the RIGHT of the traffic direction (the ring
+# runs clockwise, so right = ring-inside); a faster car stuck behind a slower
+# one in the same lane steps to the other lane to pass, and only returns once
+# both lanes ahead are clear. Mirrored by updateTraffic (js/cars.js).
+AI_LANE_OFF = 26.0        # lateral lane offset from the band centerline
+AI_LANE_COMMIT = 2.5      # s a lane change is committed before reconsidering
+AI_LANE_RANGE = 60.0      # |lat| within which lane logic applies (band half 50)
+AI_LANE_DIFF = 34.0       # lateral gap that counts as "same lane"
+AI_LANE_SLOW = 0.85       # leader slower than this share of my cruise = blocker
+
 
 def _service_route(x: float, wp: int):
     """Ring route to the mechanic bay: the corners still to round, in traffic
@@ -257,6 +272,29 @@ def road_at(x, y):
     """True when (x, y) sits on a dirt band (ring, driveways, plaza)."""
     return any(bx <= x <= bx + bw and by <= y <= by + bh
                for bx, by, bw, bh in ROAD_BANDS)
+
+
+def _ring_frame(x, y):
+    """Nearest ring band (ROAD_BANDS[:4]) and its traffic frame: the nearest
+    centerline point, the canonical clockwise travel direction, and the
+    distance to it. right = (-dir_y, dir_x) points at the ring's inside
+    (clockwise loop + right-hand traffic), which is how the lane offsets are
+    measured. Returns None when no ring band is near."""
+    best, best_d, cx, cy = None, float("inf"), x, y
+    for bx, by, bw, bh in ROAD_BANDS[:4]:
+        horiz = bw >= bh
+        pcx = min(max(x, bx), bx + bw) if horiz else bx + bw / 2
+        pcy = by + bh / 2 if horiz else min(max(y, by), by + bh)
+        d = math.hypot(pcx - x, pcy - y)
+        if d < best_d:
+            best_d, best, cx, cy = d, (bx, by, bw, bh), pcx, pcy
+    if best is None:
+        return None
+    bx, by, _bw, _bh = best
+    horiz = _bw >= _bh
+    dir_x = (1 if by < WORLD_H / 2 else -1) if horiz else 0
+    dir_y = 0 if horiz else (-1 if bx < WORLD_W / 2 else 1)
+    return best, cx, cy, dir_x, dir_y, best_d
 
 # Staging grid (§6.3): a 2x5 formation on the top road facing east (the race
 # direction). Rows sit inside the road band (y 350..450), columns are 35 px
@@ -415,6 +453,12 @@ class Game:
                 "hit_ready": 0.0,
                 # service errand state: None, or {"phase", "route", "i"}
                 "service": None,
+                # Lane-indexed following (Phase A): preferred lateral lane,
+                # signed in the ring band's traffic frame (+ = right of
+                # travel = ring-inside). Cars start spread across the two
+                # lanes; the pass logic in update_ai moves them as needed.
+                "laneTarget": AI_LANE_OFF if len(self.ai) % 2 == 0 else -AI_LANE_OFF,
+                "laneTimer": 0.0,
             })
             self.ai.append(ai)
         self.next_id = 1
@@ -1176,33 +1220,73 @@ class Game:
             avoid = 0.0
             slow = 1.0
 
-            def check(ox, oy):
-                nonlocal avoid, slow
+            # Lane-indexed following (Phase A): the ring frame for this car —
+            # None while on a service errand, mid-adhesion merge, or off the
+            # ring band, where lanes do not apply and the old centerline
+            # rules govern. lat is the car's signed offset from the band
+            # centerline in the traffic frame (+ = right of travel).
+            frame = None
+            lat = 0.0
+            if svc is None and not adhering:
+                fr = _ring_frame(ai["x"], ai["y"])
+                if fr is not None and fr[5] <= AI_LANE_RANGE:
+                    frame = fr
+                    _, fcx, fcy, fdir_x, fdir_y, _ = fr
+                    lat = ((ai["x"] - fcx) * -fdir_y
+                           + (ai["y"] - fcy) * fdir_x)
+
+            blocked_home = False   # slower car in the +lane (ring-inside)
+            blocked_away = False   # slower car in the -lane (ring-outside)
+
+            def check(ox, oy, speed):
+                nonlocal avoid, slow, blocked_home, blocked_away
                 ddx = ox - ai["x"]
                 ddy = oy - ai["y"]
                 dist = math.hypot(ddx, ddy)
-                if dist > 85 or dist < 0.01:
+                if dist > 120 or dist < 0.01:
                     return
                 fx = math.sin(ai["heading"])
                 fy = -math.cos(ai["heading"])
                 if ddx * fx + ddy * fy <= 0:
                     return
                 side = ddx * math.cos(ai["heading"]) + ddy * math.sin(ai["heading"])
-                avoid -= (1 if side >= 0 else -1) * (1 - dist / 85) * 0.7
-                # Car-following: match the leader's pace at a bumper-clearing
-                # gap. The old 0.45 + dist/120 floor let a fast car (Comet
-                # 175) sit 30 px off a slow one (Boulder 115) at 74% throttle
-                # — noses interleaved, and the pack rode the loop as one
-                # clump for the rest of the session. (dist-24)/64 puts that
-                # equilibrium ~66 px apart; the 0.35 floor still lets a
-                # queued car creep up to a stopped leader instead of freezing.
-                slow = min(slow, clamp((dist - 24) / 64, 0.35, 1.0))
+                if dist <= 85:
+                    avoid -= (1 if side >= 0 else -1) * (1 - dist / 85) * 0.7
+                if frame is None:
+                    # Car-following (old rule, off-ring and service errands):
+                    # match the leader's pace at a bumper-clearing gap. The
+                    # old 0.45 + dist/120 floor let a fast car (Comet 175)
+                    # sit 30 px off a slow one (Boulder 115) at 74% throttle
+                    # — noses interleaved, and the pack rode the loop as one
+                    # clump for the rest of the session. (dist-24)/64 puts
+                    # that equilibrium ~66 px apart; the 0.35 floor still
+                    # lets a queued car creep up to a stopped leader instead
+                    # of freezing.
+                    slow = min(slow, clamp((dist - 24) / 64, 0.35, 1.0))
+                    return
+                _, fcx, fcy, fdir_x, fdir_y, _ = frame
+                lat_o = (ox - fcx) * -fdir_y + (oy - fcy) * fdir_x
+                # Lane blockers are lane-centric, not me-centric: a slower
+                # leader ahead sitting in either lane flags that lane, even
+                # while I am mid-merge between them — a car 35 px off my nose
+                # in the lane I am converging on still blocks it (the old
+                # position-gated check let merge-ins clip exactly that tail).
+                if speed < ai["cruise"] * AI_LANE_SLOW:
+                    if abs(lat_o - AI_LANE_OFF) < AI_LANE_DIFF:
+                        blocked_home = True
+                    if abs(lat_o + AI_LANE_OFF) < AI_LANE_DIFF:
+                        blocked_away = True
+                # Following drag is position-centric: only a leader physically
+                # in my lane drags my speed. An adjacent-lane car I am passing
+                # (or that is passing me) must not slow me down.
+                if abs(lat_o - lat) < AI_LANE_DIFF:
+                    slow = min(slow, clamp((dist - 24) / 64, 0.35, 1.0))
 
             for player in players:
-                check(player.x, player.y)
+                check(player.x, player.y, math.hypot(player.vx, player.vy))
             for other in self.ai:
                 if other is not ai:
-                    check(other["x"], other["y"])
+                    check(other["x"], other["y"], other["speed"])
 
             # Lane-aware avoidance (mirrors the client): on the narrow 100 px
             # ring band there is no room to sling around a car ahead — the
@@ -1237,6 +1321,30 @@ class Game:
                                 else (ai["x"] - near_band[0]))
                     if room < 34:
                         avoid = 0.0
+
+            # Lane decision (Phase A): step aside when this lane holds a
+            # slower car, and only return home once both lanes ahead are
+            # clear. The commit timer stops flapping; "both lanes clear"
+            # stops the ping-pong a pair of slow cars would otherwise cause.
+            if frame is not None:
+                ai["laneTimer"] = max(0.0, ai["laneTimer"] - dt)
+                here = blocked_home if ai["laneTarget"] > 0 else blocked_away
+                there = blocked_away if ai["laneTarget"] > 0 else blocked_home
+                if here and not there:
+                    ai["laneTarget"] = (-AI_LANE_OFF if ai["laneTarget"] > 0
+                                        else AI_LANE_OFF)
+                    ai["laneTimer"] = AI_LANE_COMMIT
+                elif not here and not blocked_home and ai["laneTimer"] <= 0.0:
+                    ai["laneTarget"] = AI_LANE_OFF
+                # Proportional lane-keeper: steer toward laneTarget in the
+                # band's right frame. It self-nulls as the car converges
+                # (first-order, no overshoot), and |lat| <= AI_LANE_OFF keeps
+                # the swing inside the band — so unlike the obstacle bulge
+                # above it is never dropped by the room<34 check: that check
+                # kills the swerve, the lane term is how the car actually
+                # changes lanes on the narrow band.
+                shift = clamp((ai["laneTarget"] - lat) / 40.0, -1.0, 1.0)
+                avoid += shift * 0.75
 
             if adhering:
                 avoid = 0.0

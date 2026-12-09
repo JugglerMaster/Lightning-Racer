@@ -4,6 +4,25 @@ Running list of known bugs and fix notes. Add new items at the top.
 
 ## Fixed
 
+- **AI traffic convoy-rides** (reported 2026-12-08, online play; fixed
+  2026-12-09): the pack no longer overlaps — gap-keeping following and 42 px
+  separation put ~66 px between cars — but a fast car behind a slow one used
+  to trail it at that gap forever, because the only overtaking tool (the
+  obstacle swerve) is dropped when `room < 34` on the narrow 100 px band.
+  Fixed with **lane-indexed following** (Phase A): each car holds a lateral
+  lane at ±26 px from the band centerline (right of travel = ring-inside is
+  home), and a faster car stuck behind a slower one in the same lane steps
+  to the other lane — 2.5 s commit timer against flapping, both lanes must
+  be clear before returning home, and the lane-keeper steering term is
+  never dropped by the `room < 34` swerve check, so overtaking actually
+  happens. Follow-slowdown now applies same-lane only; lane blockers are
+  lane-centric so a merge-in still flags the lane it is converging on.
+  Skipped while on a service errand, mid-adhesion merge, or off the ring.
+  Mirrored exactly in `server.py` `update_ai` and `js/cars.js`
+  `updateTraffic` (parity rule); `tools/sim-ai.py` now tracks per-pair
+  block time — the convoy symptom dies in ≤ 2.4 s instead of riding forever
+  (patrol/convoy/damaged scenarios all pass, overlap ≤ 0.3%).
+
 - **Damage "ticks" on the car body** (reported 2026-12-08): as a car took
   damage, white/dark line segments ("ticks") were drawn across the body,
   one more tier per damage step. These were the `drawScratches()` graphics
@@ -14,12 +33,4 @@ Running list of known bugs and fix notes. Add new items at the top.
 
 ## Open
 
-- **AI traffic still convoy-rides** (reported 2026-12-08, online play;
-  partially fixed in `24ac6ca`, kept open deliberately): the pack no longer
-  overlaps — gap-keeping following (`slow = clamp((dist-24)/64, 0.35, 1)`)
-  and 42 px separation put ~66 px between cars — but a fast car behind a
-  slow one now just trails it at that gap forever. Remaining work: lateral
-  lane offsets so traffic can spread across the 100 px band and pass (the
-  lane-aware swerve is currently dropped when `room < 34`, so there is no
-  overtaking on the ring). Check with `tools/sim-ai.py` after any change to
-  `update_ai` / `updateTraffic` — they must stay in parity.
+(none)

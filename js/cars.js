@@ -77,6 +77,21 @@ const ROSTER = [
 const SPIN_TIME = 0.9;
 const SPIN_RATE = 11;
 
+// Lane-indexed following (Phase A of the AI-brain work) — mirrors the
+// server's AI_LANE_* constants in server.py and the lane logic in its
+// update_ai. Cars hold a lateral lane inside the 100 px ring band instead of
+// stacking on the centerline: lanes at +/- AI_LANE_OFF px (car half-width
+// ~11 px leaves a 13 px margin to the edge, and the 52 px lane-to-lane gap
+// clears the 42 px AI_RR separation). The preferred lane is the right of
+// traffic (the ring runs clockwise, so right = ring-inside); a faster car
+// stuck behind a slower one in the same lane steps to the other lane to
+// pass, and only returns once both lanes ahead are clear.
+const AI_LANE_OFF = 26;       // lateral lane offset from the band centerline
+const AI_LANE_COMMIT = 2.5;   // s a lane change is committed before reconsidering
+const AI_LANE_RANGE = 60;     // |lat| within which lane logic applies (band half 50)
+const AI_LANE_DIFF = 34;      // lateral gap that counts as "same lane"
+const AI_LANE_SLOW = 0.85;    // leader slower than this share of my cruise = blocker
+
 // Shared game state: scene-wide facts, not per-seat
 function createGameState() {
   return {
@@ -1284,6 +1299,12 @@ function createTraffic(scene) {
       aimY: spawn.y,
       cap: 1,
       brain: trafficBrainFresh(),
+      // Lane-indexed following (Phase A): preferred lateral lane, signed in
+      // the ring band's traffic frame (+ = right of travel = ring-inside).
+      // Cars start spread across the two lanes; the pass logic in
+      // updateTraffic moves them as needed. Mirrors the server's Game init.
+      laneTarget: list.length % 2 === 0 ? AI_LANE_OFF : -AI_LANE_OFF,
+      laneTimer: 0,
     });
   }
   return list;
@@ -1310,6 +1331,22 @@ function nearestRingPoint(x, y) {
     if (d < bestD) { bestD = d; bestBand = band; bestX = cx; bestY = cy; }
   }
   return { band: bestBand, x: bestX, y: bestY, d: bestD };
+}
+
+// The ring traffic frame at (x, y): the nearest centerline point plus that
+// band's canonical clockwise travel direction. right = (-dirY, dirX) points
+// at the ring's inside (clockwise loop + right-hand traffic), which is how
+// the lane offsets are measured. Mirrors the server's _ring_frame.
+function ringFrame(x, y) {
+  const near = nearestRingPoint(x, y);
+  if (!near.band) return null;
+  const band = near.band;
+  const horiz = band.w >= band.h;
+  return {
+    cx: near.x, cy: near.y, d: near.d,
+    dirX: horiz ? (band.y < WORLD.height / 2 ? 1 : -1) : 0,
+    dirY: horiz ? 0 : (band.x < WORLD.width / 2 ? -1 : 1),
+  };
 }
 
 function updateTraffic(scene, traffic, locals, dt) {
@@ -1406,32 +1443,75 @@ function updateTraffic(scene, traffic, locals, dt) {
     let avoid = 0;
     let slow = 1;
 
-    const check = (ox, oy) => {
+    // Lane-indexed following (Phase A): the ring frame for this car — null
+    // while off the ring band, mid-adhesion merge, or on a service errand,
+    // where lanes do not apply and the old centerline rules govern. lat is
+    // the car's signed offset from the band centerline in the traffic frame
+    // (+ = right of travel). Mirrors the server's update_ai (svc is None and
+    // not adhering maps to patrol mode and not adhering).
+    if (ai.laneTarget == null) ai.laneTarget = i % 2 === 0 ? AI_LANE_OFF : -AI_LANE_OFF;
+    if (ai.laneTimer == null) ai.laneTimer = 0;
+    let frame = null;
+    let lat = 0;
+    if (!adhering && ai.brain.mode === 'patrol') {
+      const fr = ringFrame(ai.container.x, ai.container.y);
+      if (fr && fr.d <= AI_LANE_RANGE) {
+        frame = fr;
+        lat = (ai.container.x - fr.cx) * -fr.dirY
+            + (ai.container.y - fr.cy) * fr.dirX;
+      }
+    }
+    let blockedHome = false;  // slower car in the +lane (ring-inside)
+    let blockedAway = false;  // slower car in the -lane (ring-outside)
+
+    const check = (ox, oy, speed) => {
       const ddx = ox - ai.container.x;
       const ddy = oy - ai.container.y;
       const dist = Math.hypot(ddx, ddy);
-      if (dist > 85 || dist < 0.01) return;
+      if (dist > 120 || dist < 0.01) return;
       const fx = Math.sin(ai.heading);
       const fy = -Math.cos(ai.heading);
-      const ahead = ddx * fx + ddy * fy;
-      if (ahead <= 0) return;
+      if (ddx * fx + ddy * fy <= 0) return;
       const side = ddx * Math.cos(ai.heading) + ddy * Math.sin(ai.heading);
-      avoid -= Math.sign(side || 1) * (1 - dist / 85) * 0.7;
-      // Car-following, mirrors the server (update_ai's check): match the
-      // leader's pace at a bumper-clearing gap. The old 0.45 floor let a
-      // fast car sit ~30 px off a slow one at 74% throttle — the pack rode
-      // the loop as one stacked clump (seen in online play; the same math
-      // ran offline). (dist-24)/64 puts that equilibrium ~66 px apart; the
-      // 0.35 floor still lets a queued car creep up to a stopped leader.
-      slow = Math.min(slow, Phaser.Math.Clamp((dist - 24) / 64, 0.35, 1));
+      if (dist <= 85) {
+        avoid -= Math.sign(side || 1) * (1 - dist / 85) * 0.7;
+      }
+      if (frame === null) {
+        // Car-following (old rule, off-ring and service errands): match the
+        // leader's pace at a bumper-clearing gap. The old 0.45 floor let a
+        // fast car sit ~30 px off a slow one at 74% throttle — the pack rode
+        // the loop as one stacked clump (seen in online play; the same math
+        // ran offline). (dist-24)/64 puts that equilibrium ~66 px apart; the
+        // 0.35 floor still lets a queued car creep up to a stopped leader.
+        slow = Math.min(slow, Phaser.Math.Clamp((dist - 24) / 64, 0.35, 1));
+        return;
+      }
+      const lat_o = (ox - frame.cx) * -frame.dirY + (oy - frame.cy) * frame.dirX;
+      // Lane blockers are lane-centric, not me-centric: a slower leader
+      // ahead sitting in either lane flags that lane, even while I am
+      // mid-merge between them — a car 35 px off my nose in the lane I am
+      // converging on still blocks it (the old position-gated check let
+      // merge-ins clip exactly that tail).
+      if (speed < ai.cruise * AI_LANE_SLOW) {
+        if (Math.abs(lat_o - AI_LANE_OFF) < AI_LANE_DIFF) blockedHome = true;
+        if (Math.abs(lat_o + AI_LANE_OFF) < AI_LANE_DIFF) blockedAway = true;
+      }
+      // Following drag is position-centric: only a leader physically in my
+      // lane drags my speed. An adjacent-lane car I am passing (or that is
+      // passing me) must not slow me down.
+      if (Math.abs(lat_o - lat) < AI_LANE_DIFF) {
+        slow = Math.min(slow, Phaser.Math.Clamp((dist - 24) / 64, 0.35, 1));
+      }
     };
 
     // AI yields to every local seat's car, not just one
     for (const local of locals) {
-      check(local.player.container.x, local.player.container.y);
+      check(local.player.container.x, local.player.container.y,
+            Math.hypot(local.player.vx, local.player.vy));
     }
     for (let j = 0; j < traffic.length; j++) {
-      if (j !== i) check(traffic[j].container.x, traffic[j].container.y);
+      if (j !== i) check(traffic[j].container.x, traffic[j].container.y,
+                         traffic[j].speed);
     }
 
     // Lane-aware avoidance: on the narrow 100 px ring band there is no room
@@ -1453,6 +1533,30 @@ function updateTraffic(scene, traffic, locals, dt) {
           : (s > 0 ? band.x + band.w - ai.container.x : ai.container.x - band.x);
         if (room < 34) avoid = 0;
       }
+    }
+
+    // Lane decision (Phase A): step aside when this lane holds a slower
+    // car, and only return home once both lanes ahead are clear. The commit
+    // timer stops flapping; "both lanes clear" stops the ping-pong a pair of
+    // slow cars would otherwise cause. Mirrors the server's update_ai.
+    if (frame !== null) {
+      ai.laneTimer = Math.max(0, ai.laneTimer - dt);
+      const here = ai.laneTarget > 0 ? blockedHome : blockedAway;
+      const there = ai.laneTarget > 0 ? blockedAway : blockedHome;
+      if (here && !there) {
+        ai.laneTarget = ai.laneTarget > 0 ? -AI_LANE_OFF : AI_LANE_OFF;
+        ai.laneTimer = AI_LANE_COMMIT;
+      } else if (!here && !blockedHome && ai.laneTimer <= 0) {
+        ai.laneTarget = AI_LANE_OFF;
+      }
+      // Proportional lane-keeper: steer toward laneTarget in the band's
+      // right frame. It self-nulls as the car converges (first-order, no
+      // overshoot), and |lat| <= AI_LANE_OFF keeps the swing inside the
+      // band — so unlike the obstacle bulge above it is never dropped by
+      // the room<34 check: that check kills the swerve, the lane term is
+      // how the car actually changes lanes on the narrow band.
+      const shift = Phaser.Math.Clamp((ai.laneTarget - lat) / 40, -1, 1);
+      avoid += shift * 0.75;
     }
 
     if (adhering) avoid = 0; // back on track: no more bulging until on dirt
