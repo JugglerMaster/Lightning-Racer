@@ -38,7 +38,8 @@ function createRemoteManager(scene) {
   function makePlayer(info) {
     const container = scene.add.container(info.x, info.y).setDepth(6);
     const shadow = scene.add.ellipse(1, 3, 24, 34, 0x000000, 0.18);
-    const sprite = scene.add.sprite(0, 0, info.car || 'car_comet').setOrigin(0.5, 0.5);
+    const sprite = scene.add.sprite(0, 0, info.car || 'car_comet').setOrigin(0.5, 0.5)
+      .setScale(CAR_BASE_SCALE);
     container.add([shadow, sprite]);
 
     const tag = scene.add.text(info.x, info.y - 26, info.name || 'DRIVER', NAME_STYLE)
@@ -74,7 +75,8 @@ function createRemoteManager(scene) {
   function makeAi(info) {
     const container = scene.add.container(info.x, info.y).setDepth(5);
     const shadow = scene.add.ellipse(1, 3, 24, 34, 0x000000, 0.18);
-    const sprite = scene.add.sprite(0, 0, info.key || 'ai_comet').setOrigin(0.5, 0.5);
+    const sprite = scene.add.sprite(0, 0, info.key || 'ai_comet').setOrigin(0.5, 0.5)
+      .setScale(CAR_BASE_SCALE);
     container.add([shadow, sprite]);
     return {
       id: info.id,
@@ -323,7 +325,8 @@ function createRemoteManager(scene) {
         }
         if (entity.gustCloud) {
           entity.gustCloud.setVisible(true);
-          entity.gustCloud.setScale(1 + Math.sin(scene.state.elapsed * 9) * 0.05, 1);
+          entity.gustCloud.setScale(
+            CAR_BASE_SCALE * (1 + Math.sin(scene.state.elapsed * 9) * 0.05), CAR_BASE_SCALE);
           entity.gustCloud.setAlpha(0.85);
         }
       } else if (entity.gustCloud) {
@@ -338,7 +341,7 @@ function createRemoteManager(scene) {
         const lift = t < 0.4 ? t / 0.4
           : t < FLIGHT_DUR - 0.4 ? 1
             : Math.max(0, (FLIGHT_DUR - t) / 0.4);
-        entity.sprite.setScale(1 + 0.25 * lift);
+        entity.sprite.setScale(CAR_BASE_SCALE * (1 + 0.25 * lift));
         // FLIGHT wings (§9): the baked wing pair rides the proxy too — same
         // lazy image + span-pulsing flap as the local car, gone the instant
         // the ab flag drops
@@ -348,7 +351,8 @@ function createRemoteManager(scene) {
         }
         if (entity.wings) {
           entity.wings.setVisible(true);
-          entity.wings.setScale(1 + Math.sin(scene.state.elapsed * 13) * 0.05, 1);
+          entity.wings.setScale(
+            CAR_BASE_SCALE * (1 + Math.sin(scene.state.elapsed * 13) * 0.05), CAR_BASE_SCALE);
         }
         // shadow detaches with a fixed world-space offset (the proxy's
         // default alpha is 0.18, not the locals' 0.20)
@@ -361,8 +365,8 @@ function createRemoteManager(scene) {
         entity.shadow.y = -wx * sin + wy * cos;
         entity.shadow.setScale(1 - lift * 0.35);
         entity.shadow.setAlpha(0.18 * (1 - lift * 0.65));
-      } else if (entity.sprite.scale !== 1 || entity.shadow.alpha !== 0.18 || entity.wings) {
-        entity.sprite.setScale(1);
+      } else if (entity.sprite.scale !== CAR_BASE_SCALE || entity.shadow.alpha !== 0.18 || entity.wings) {
+        entity.sprite.setScale(CAR_BASE_SCALE);
         entity.shadow.rotation = 0;
         entity.shadow.x = 1;
         entity.shadow.y = 3;

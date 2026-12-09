@@ -5,6 +5,11 @@ make new 3D props for it. Two tools: **Playwright** (repeatable browser tests)
 and **skap** (3D asset → top-down sprite). Plus a short note on the course-data
 pipeline, since both tools touch it.
 
+**Before editing any file**, check the claim table in `AGENT_NOTES.md`: if
+another agent (or another session of yours) has claimed the file, wait for it
+or ask the user instead of editing. Add your own row when you start and remove
+it when you're done.
+
 ---
 
 ## Playwright — automated browser tests
@@ -158,7 +163,13 @@ the parked car via `--set body=…`) → key out the render's blue-grey grid
 background (dark, `b−r ≥ 3`, `g−r ≤ 6` — the teal car bodies have a
 strong `g−r` step so they survive the key) → keep the largest connected
 component plus satellite parts (mirrors) inside an 8 px margin → crop →
-**vertical flip** → box-filter to 22×36.
+**vertical flip** → box-filter to `SCALE` x the game grid (`--scale`,
+default 4: 88×144 cars, 176×512 gust cloud, 128×64 wings). The 4x texture
+keeps the 3D models' shading alive for rotation and any later resolution
+bump; the tool emits `CAR_SPRITE_SCALE` next to the pixel table and sprites
+scale back down by `CAR_BASE_SCALE` (= 1/scale, js/textures.js) so world
+footprints stay 22×36 etc. Car-family textures get a LINEAR filter override
+(the rest stay nearest) so turns don't step on texel edges.
 
 The flip is a mirror, not a rotation: skap's top view is nose-down (+Z at
 image bottom) *and* the roof digits are modelled top-toward-nose per the

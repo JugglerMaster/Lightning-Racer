@@ -54,7 +54,10 @@ async function waitPlaying(page) {
 // shadow fade/detachment, and the flying flag — sampled every rAF
 async function installFlightSampler(page) {
   await page.evaluate(() => {
-    window.__flight = { scaleMax: 0, alphaMin: 1, shadowMax: 0, flyingSeen: false };
+    // base = the sprite's footprint scale (1 / bake scale); every scale
+    // assertion below is relative to it, so the probe survives the baked
+    // car textures being stored at 4x the world grid
+    window.__flight = { base: CAR_BASE_SCALE, scaleMax: 0, alphaMin: 1, shadowMax: 0, flyingSeen: false };
     const samp = () => {
       const g = window.dustValley;
       const s = g && g.scene && g.scene.scenes[0];
@@ -79,7 +82,7 @@ async function installFlightSampler(page) {
 // ramp; wingsSeen = the proxy's baked wing pair showed up during the flight
 async function installBlazeScanner(page) {
   await page.evaluate(() => {
-    window.__blaze = { seen: false, tintSeen: false, maxScale: 0, wingsSeen: false };
+    window.__blaze = { base: CAR_BASE_SCALE, seen: false, tintSeen: false, maxScale: 0, wingsSeen: false };
     const walk = (list) => {
       for (const o of list) {
         if (o && o.texture && o.texture.key === 'car_blaze') {
@@ -210,6 +213,7 @@ test('Blaze flight probe: arc, drive-over, immunities, walls, landing nudges', a
     const l = window.dustValley.scene.scenes[0].locals[0];
     const p = l.player;
     return {
+      base: CAR_BASE_SCALE,
       flying: p.flying,
       scale: p.sprite.scaleX,
       shadowAlpha: p.shadow.alpha,
@@ -221,7 +225,7 @@ test('Blaze flight probe: arc, drive-over, immunities, walls, landing nudges', a
     };
   });
   expect(mid.flying, 'flying flag up mid-arc').toBe(true);
-  expect(mid.scale, 'sprite scaled up mid-cruise').toBeGreaterThan(1.15);
+  expect(mid.scale, 'sprite scaled up mid-cruise').toBeGreaterThan(mid.base * 1.15);
   expect(mid.shadowAlpha, 'shadow faded with altitude').toBeLessThan(0.12);
   expect(mid.shadowDist, 'shadow detached from the car').toBeGreaterThan(5);
   expect(mid.wingsUp, 'the baked wings ride the flyer mid-arc').toBe(true);
@@ -236,6 +240,7 @@ test('Blaze flight probe: arc, drive-over, immunities, walls, landing nudges', a
     const l = window.dustValley.scene.scenes[0].locals[0];
     const p = l.player;
     return {
+      base: CAR_BASE_SCALE,
       flying: p.flying,
       scale: p.sprite.scaleX,
       shadowAlpha: p.shadow.alpha,
@@ -246,16 +251,16 @@ test('Blaze flight probe: arc, drive-over, immunities, walls, landing nudges', a
   });
   expect(drive.x, 'passed over the parked car at x=1180').toBeGreaterThan(1230);
   expect(drive.flying, 'back on the ground').toBe(false);
-  expect(drive.scale, 'sprite snapped home').toBe(1);
+  expect(drive.scale, 'sprite snapped home').toBe(drive.base);
   expect(drive.shadowAlpha, 'shadow snapped home').toBeCloseTo(0.2, 5);
   expect(drive.wingsUp, 'wings gone the instant the arc ends').toBe(false);
   expect(drive.peak.flyingSeen).toBe(true);
-  expect(drive.peak.scaleMax, 'peak scale reached the 1.25 cruise').toBeGreaterThan(1.2);
+  expect(drive.peak.scaleMax, 'peak scale reached the 1.25 cruise').toBeGreaterThan(drive.peak.base * 1.2);
 
   // the witness saw the remote Blaze glow pale orange and ramp its scale
   const remote = await victim.evaluate(() => window.__blaze);
   expect(remote.tintSeen, 'remote pale-orange tint landed').toBe(true);
-  expect(remote.maxScale, 'remote proxy ran its own scale ramp').toBeGreaterThan(1.05);
+  expect(remote.maxScale, 'remote proxy ran its own scale ramp').toBeGreaterThan(remote.base * 1.05);
   expect(remote.wingsSeen, 'remote proxy grew its wings mid-arc').toBe(true);
 
   // ---- phase 1b: flying ignores the dirt (§9) ----

@@ -9,11 +9,19 @@
 // connected component plus any small satellite parts like mirrors), crop to
 // its bounds, flip it top-bottom (the render is a vertical mirror of the game
 // sprite: nose-down render + roof digits drawn top-toward-nose), and
-// box-filter down to the sprite's game grid. The result is raw RGBA,
+// box-filter down to SCALE x the sprite's game grid. The result is raw RGBA,
 // base64-encoded into js/car-sprites.js (synchronous putImageData at
 // boot; no binary assets, no loader ordering).
 //
+// SCALE (default 4) keeps the 3D models' detail alive: the game's world
+// footprint stays the 22 x 36 grid, but the texture carries 4x the texels,
+// so rotation and the browser's upscale sample real shading instead of 22
+// blocky pixels. Sprites scale themselves back down at creation (see
+// CAR_BASE_SCALE in js/textures.js); the tool emits CAR_SPRITE_SCALE next to
+// the pixel table so the client can derive it.
+//
 // Usage:  node tools/bake-car-sprites.mjs [--out <js file>] [--preview <dir>]
+//                                  [--scale <n>]
 // Requires the `skap` CLI on PATH.
 
 import { execSync } from 'node:child_process';
@@ -27,6 +35,12 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const OUT = join(ROOT, 'js', 'car-sprites.js');
 const SPRITE_W = 22, SPRITE_H = 36;
 const RENDER_SIZE = 512;
+// Texture texels per world pixel. 4 keeps the 512 px renders' shading alive
+// for rotation and for any later resolution bump; the game's world footprints
+// are unchanged because sprites scale back down by 1/SCALE (js/textures.js).
+const SCALE = process.argv.includes('--scale')
+  ? Math.max(1, parseInt(process.argv[process.argv.indexOf('--scale') + 1], 10) || 1)
+  : 4;
 
 // key, asset source, optional body/set param overrides (AI traffic colours,
 // parked greys + number suppression) and an optional [w, h] output grid
@@ -204,7 +218,8 @@ function bake(spec, tmpDir) {
   const img = decodePNG(readFileSync(png));
   const { keep, x0, x1, y0, y1 } = carMask(img);
   const cw = x1 - x0 + 1, ch = y1 - y0 + 1;
-  const [gw, gh] = spec.grid || [SPRITE_W, SPRITE_H];
+  const [bw, bh] = spec.grid || [SPRITE_W, SPRITE_H];
+  const gw = bw * SCALE, gh = bh * SCALE;
 
   // box-filter down, sampling with a vertical flip: the render is nose-down
   // (+Z at image bottom) while the roof digits are drawn top-toward-nose per
@@ -258,11 +273,13 @@ for (const spec of SPRITES) {
   console.log(`${spec.key}: baked from ${cw}x${ch} render crop -> ${gw}x${gh}`);
   if (previewDir) {
     mkdirSync(previewDir, { recursive: true });
-    // nearest x8 preview so the sprite is legible
-    const pw = gw * 8, ph = gh * 8;
+    // nearest preview so the sprite is legible; the factor keeps the preview
+    // pixels-per-world-pixel constant as SCALE changes
+    const pf = Math.max(1, Math.round(8 / SCALE));
+    const pw = gw * pf, ph = gh * pf;
     const prev = Buffer.alloc(pw * ph * 4);
     for (let y = 0; y < ph; y++) for (let x = 0; x < pw; x++) {
-      const s = (((y / 8) | 0) * gw + ((x / 8) | 0)) * 4;
+      const s = (((y / pf) | 0) * gw + ((x / pf) | 0)) * 4;
       const d = (y * pw + x) * 4;
       out.copy(prev, d, s, s + 4);
     }
@@ -276,9 +293,12 @@ const header = `// js/car-sprites.js
 // view, background keyed out, rotated nose-up, box-filtered to the game's
 // sprite grids (22 x 36 for the cars, 44 x 128 for the gust cloud line,
 // 32 x 16 for Blaze's wings).
-// Raw RGBA pixels, base64, decoded synchronously at boot.
-// Re-run the tool after editing any assets/cars/*.asset.js or the AI/parked
-// body colours below.
+// Raw RGBA pixels, base64, decoded synchronously at boot. Textures are
+// CAR_SPRITE_SCALE x the world grid; sprites scale back down by 1/scale
+// (js/textures.js CAR_BASE_SCALE) so world footprints stay 22 x 36 etc.
+// Re-run the tool after editing any assets/cars/*.asset.js, the SCALE below,
+// or the AI/parked body colours.
+const CAR_SPRITE_SCALE = ${SCALE};
 const CAR_SPRITE_PIXELS = {
 `;
 writeFileSync(outFile, header + entries.join(',\n') + '\n};\n');

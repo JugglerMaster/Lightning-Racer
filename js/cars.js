@@ -154,7 +154,10 @@ function createPlayer(scene, local) {
   const x = local.seat === 0 ? 500 : 560;
   const container = scene.add.container(x, 400).setDepth(10);
   const shadow = scene.add.ellipse(1, 3, 24, 34, 0x000000, 0.20);
-  const sprite = scene.add.sprite(0, 0, car.key).setOrigin(0.5, 0.5);
+  // CAR_BASE_SCALE maps the (possibly 4x baked) texture back onto the
+  // 22 x 36 world footprint -- see js/textures.js
+  const sprite = scene.add.sprite(0, 0, car.key).setOrigin(0.5, 0.5)
+    .setScale(CAR_BASE_SCALE);
   // Boulder's static scoop (§6.6): a fixed dump-truck blade riding the nose.
   // Drawn once, shown only while CHARGE is up and hidden the instant it ends
   // — the ability carries no particles at all
@@ -327,7 +330,8 @@ function updatePlayer(scene, local, dt) {
     }
     if (player.gustCloud) {
       player.gustCloud.setVisible(true);
-      player.gustCloud.setScale(1 + Math.sin(scene.state.elapsed * 9) * 0.05, 1);
+      player.gustCloud.setScale(
+        CAR_BASE_SCALE * (1 + Math.sin(scene.state.elapsed * 9) * 0.05), CAR_BASE_SCALE);
       player.gustCloud.setAlpha(0.85);
     }
   } else if (player.gustCloud) {
@@ -547,7 +551,7 @@ function updatePlayer(scene, local, dt) {
     const lift = t < 0.4 ? t / 0.4
       : t < car.ability.dur - 0.4 ? 1
         : Math.max(0, (car.ability.dur - t) / 0.4);
-    player.sprite.setScale(1 + 0.25 * lift);
+    player.sprite.setScale(CAR_BASE_SCALE * (1 + 0.25 * lift));
     // FLIGHT wings (§9): the baked skap wing pair rides under the sprite —
     // tips poking past the body line — and is gone the instant the arc ends.
     // A slow span pulse reads as a flap without moving the hitbox.
@@ -557,7 +561,8 @@ function updatePlayer(scene, local, dt) {
     }
     if (player.wings) {
       player.wings.setVisible(true);
-      player.wings.setScale(1 + Math.sin(t * 13) * 0.05, 1);
+      player.wings.setScale(
+        CAR_BASE_SCALE * (1 + Math.sin(t * 13) * 0.05), CAR_BASE_SCALE);
     }
     // the shadow detaches: it keeps a fixed world-space offset (down-and-
     // right, as if lit from the upper left) while shrinking and fading with
@@ -572,9 +577,9 @@ function updatePlayer(scene, local, dt) {
     player.shadow.y = -wx * sin + wy * cos;
     player.shadow.setScale(1 - lift * 0.35);
     player.shadow.setAlpha(0.20 * (1 - lift * 0.65));
-  } else if (player.sprite.scale !== 1 || player.shadow.alpha !== 0.2 || player.wings) {
+  } else if (player.sprite.scale !== CAR_BASE_SCALE || player.shadow.alpha !== 0.2 || player.wings) {
     // back on the ground: everything snaps home
-    player.sprite.setScale(1);
+    player.sprite.setScale(CAR_BASE_SCALE);
     player.shadow.rotation = 0;
     player.shadow.x = 1;
     player.shadow.y = 3;
@@ -1384,7 +1389,8 @@ function createTraffic(scene) {
   for (const spawn of AI_SPAWN) {
     const container = scene.add.container(spawn.x, spawn.y).setDepth(5);
     const shadow = scene.add.ellipse(1, 3, 24, 34, 0x000000, 0.18);
-    const sprite = scene.add.sprite(0, 0, spawn.key).setOrigin(0.5, 0.5);
+    const sprite = scene.add.sprite(0, 0, spawn.key).setOrigin(0.5, 0.5)
+      .setScale(CAR_BASE_SCALE);
     container.add([shadow, sprite]);
     list.push({
       container, sprite,
@@ -1779,7 +1785,8 @@ function createParkedCars(scene) {
   for (const p of PARKED_CARS) {
     scene.add.ellipse(p.x + 2, p.y + 3, 24, 34, 0x000000, 0.16)
       .setDepth(3).setRotation(p.rotation || 0);
-    const img = scene.add.image(p.x, p.y, p.key || 'parked_car').setDepth(4);
+    const img = scene.add.image(p.x, p.y, p.key || 'parked_car').setDepth(4)
+      .setScale(CAR_BASE_SCALE);
     img.setRotation(p.rotation || 0);
     list.push({ x: p.x, y: p.y, sprite: img, radius: 14 });
   }

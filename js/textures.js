@@ -592,20 +592,43 @@ function drawPause(ctx, w, h) {
   ctx.fillText('Esc to resume', w / 2, h / 2 + 22);
 }
 
+// The bake stores its textures at CAR_SPRITE_SCALE x the world grid (see
+// tools/bake-car-sprites.mjs) so the 512 px renders' shading survives into
+// the texture; sprites created from those keys scale back down by
+// CAR_BASE_SCALE so the world footprints (22 x 36 cars, 44 x 128 gust cloud,
+// 32 x 16 wings) stay exactly as they were. Both fall back to 1 when the bake
+// module is absent and the procedural paths draw at grid size.
+const CAR_BAKE_SCALE = (typeof CAR_SPRITE_SCALE === 'number' && CAR_SPRITE_SCALE > 0)
+  ? CAR_SPRITE_SCALE : 1;
+const CAR_BASE_SCALE = 1 / CAR_BAKE_SCALE;
+
 // Baked sprite from js/car-sprites.js (raw RGBA, base64), or null when the
 // module/key is unavailable -- callers then draw procedurally. The cars bake
 // on the 22 x 36 grid; Sparkle's gust cloud line (§7) on its own 44 x 128.
+// The canvas comes out at CAR_BAKE_SCALE x (w, h); callers scale the sprite.
 function bakedCarCanvas(key, w = 22, h = 36) {
   if (typeof CAR_SPRITE_PIXELS === 'undefined' || !CAR_SPRITE_PIXELS[key]) return null;
   const bin = atob(CAR_SPRITE_PIXELS[key]);
   const data = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) data[i] = bin.charCodeAt(i);
-  const canvas = makeCanvas(w, h);
+  const cw = w * CAR_BAKE_SCALE, ch = h * CAR_BAKE_SCALE;
+  const canvas = makeCanvas(cw, ch);
   const ctx = canvas.getContext('2d');
-  const img = ctx.createImageData(w, h);
+  const img = ctx.createImageData(cw, ch);
   img.data.set(data);
   ctx.putImageData(img, 0, 0);
   return canvas;
+}
+
+// Procedural fallback canvases also draw at bake scale (via the context's
+// own scale transform), so every car-family texture has the same
+// texels-per-world-pixel ratio no matter which path produced it -- the
+// spawn sites' uniform CAR_BASE_SCALE then keeps world footprints right.
+function carFallbackCanvas(w, h) {
+  const canvas = makeCanvas(w * CAR_BAKE_SCALE, h * CAR_BAKE_SCALE);
+  const ctx = ctx2d(canvas);
+  ctx.scale(CAR_BAKE_SCALE, CAR_BAKE_SCALE);
+  return { canvas, ctx };
 }
 
 function drawCarSprite(game, key, palette) {
@@ -617,8 +640,7 @@ function drawCarSprite(game, key, palette) {
     : base === 'car_ridge' ? 'jeep'
     : base === 'car_sparkle' ? 'sparkle'
       : base === 'car_blaze' ? 'hotrod' : 'sedan';
-  const canvas = makeCanvas(22, 36);
-  const ctx = ctx2d(canvas);
+  const { canvas, ctx } = carFallbackCanvas(22, 36);
   drawCarShape(ctx, 22, 36, palette, shape);
   return game.textures.addCanvas(key, canvas);
 }
@@ -666,8 +688,7 @@ function generateTextures(game) {
   if (parkedBaked) {
     game.textures.addCanvas('parked_car', parkedBaked);
   } else {
-    const parked = makeCanvas(22, 36);
-    const pkx = ctx2d(parked);
+    const { canvas: parked, ctx: pkx } = carFallbackCanvas(22, 36);
     drawParkedCar(pkx, 22, 36);
     game.textures.addCanvas('parked_car', parked);
   }
@@ -829,10 +850,16 @@ function generateTextures(game) {
   game.textures.addCanvas('skid', skid);
 
   // Crisp pixels everywhere; repeat-wrapping for the tiling ground textures.
+  // The car family is the exception: those are 4x bakes (js/car-sprites.js)
+  // and LINEAR keeps their rotation smooth instead of stepping on texel
+  // edges -- a per-texture override that survives the pixelArt config.
   const NEAREST = Phaser.Textures.FilterMode.NEAREST;
+  const LINEAR = Phaser.Textures.FilterMode.LINEAR;
+  const CAR_FAMILY = /^(car_|ai_|parked_car$|gust_cloud$|blaze_wings$)/;
   for (const key of game.textures.getTextureKeys()) {
     const tex = game.textures.get(key);
-    if (tex && tex.setFilter) tex.setFilter(NEAREST);
+    if (!tex || !tex.setFilter) continue;
+    tex.setFilter(CAR_FAMILY.test(key) ? LINEAR : NEAREST);
   }
   for (const key of ['sand', 'road', 'wall']) {
     const tex = game.textures.get(key);
