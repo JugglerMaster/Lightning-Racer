@@ -220,17 +220,19 @@ controller protocol needed.
 ### Design
 - **Touch detection:** `matchMedia('(pointer: coarse)')` or `ontouchstart`;
   `?touch=1` URL param to force it on any device for testing.
-- **Orientation:** landscape-only. In portrait, show a "rotate your device"
-  overlay. Tighten the viewport meta
-  (`user-scalable=no, maximum-scale=1`) and add `touch-action: none` on
+- **Orientation:** any — the game loads in portrait and landscape alike
+  (portrait letterboxes the FIT-scaled 640×400 canvas). Tighten the viewport
+  meta (`user-scalable=no, maximum-scale=1`) and add `touch-action: none` on
   body/canvas to kill double-tap zoom and scroll-bounce.
 - **Virtual controls (DOM overlay, multi-touch safe via Pointer Events):**
-  - Left cluster: ◀ ▶ steer.
-  - Right cluster: GAS ▲ / BRAKE ▼.
-  - Top row: E (interact), BOOST, HAND (handbrake), PAUSE.
-  - Buttons set flags on a **virtual keymap** that merges with the bindings
-    keymap from feature 1 — so `updatePlayer()` doesn't care whether input
-    came from keys or touch.
+  - Bottom-left: a single analog drive stick — knob offset = steer (x) +
+    gas/brake (y, up = forward).
+  - Bottom-right: F (car ability) + BOOST.
+  - Top row: car 1-4, E (interact), HAND (handbrake), PAUSE, MOVE/DONE.
+  - The stick feeds **analog axes** (`steerX` / `throttleY`) that cars.js
+    prefers over binary holds; buttons set flags on a **virtual keymap** that
+    merges with the bindings keymap — so `updatePlayer()` doesn't care
+    whether input came from keys, thumbs, or a stick.
 - **HUD on phones:** the FIT-scaled 640×400 canvas makes HUD text tiny; in
   touch mode render the HUD larger (or scale the canvas container) so bars
   and prompts are readable.
@@ -246,33 +248,40 @@ controller protocol needed.
 - `js/touch.js` (new): DOM overlay driven by Pointer Events with per-`pointerId`
   capture — each button keeps receiving its own pointer's up/cancel when a
   thumb slides off, and releases only when the last finger holding it lifts.
-  Hold buttons (◀ ▶ / GAS / BRAKE / E / BOOST / HAND) + tap buttons (car 1-4,
-  pause → `scene.togglePause()`). Auto-on for coarse pointers with touch
-  support; `?touch=1` forces it for testing. Portrait shows a rotate overlay;
-  the overlay hides while the join panel is up (MutationObserver on `#join`).
+  Analog drive stick (bottom-left) + hold buttons (F / BOOST / E / HAND) +
+  tap buttons (car 1-4, pause → `scene.togglePause()`). Auto-on for coarse
+  pointers with touch support; `?touch=1` forces it for testing. Loads in any
+  orientation (no rotate overlay); the overlay hides while the join panel is
+  up (MutationObserver on `#join`).
 - `js/keys.js`: `DustKeys.setVirtual()/clearVirtual()` — per-seat virtual hold
   state merged into `isDown()`, rising edge queues one-shot presses exactly
-  like the keyboard path; cleared on window blur.
+  like the keyboard path; cleared on window blur. Plus analog axes:
+  `setVirtualAxis(seat, 'steerX'|'throttleY', v)` / `axisValue()` exposed
+  through `makeInput().axis()`; the stick writes them every pointermove with
+  a 0.15 radial deadzone, `cars.js` prefers a non-zero axis over binary
+  holds (throttle + steer), and the engine tone follows the same axis.
 - Layout editing: a MOVE/DONE toggle in the top row; in edit mode every icon
-  gets a dashed outline and can be dragged anywhere (clamped into the
-  viewport, re-clamped after rotation/resize), RESET appears and drops the
-  arrangement. Positions persist per browser in
+  (the stick included) gets a dashed outline and can be dragged anywhere
+  (clamped into the viewport, re-clamped after rotation/resize), RESET appears
+  and drops the arrangement. Positions persist per browser in
   `localStorage.dustValleyTouchLayout`; held buttons are released when edits
-  start so a thumb resting on GAS can't drive mid-edit. Verified: drag +
-  persist across reload + reset, and no virtual input fires while editing.
+  start (stick knob snaps back to center) so a thumb resting on GAS can't
+  drive mid-edit. Verified: drag + persist across reload + reset, and no
+  virtual input fires while editing.
 - `index.html`: zoom / scroll-bounce / tap-highlight lockdown
   (`touch-action: none`, `user-scalable=no`, `viewport-fit=cover`), overlay
-  markup + CSS: top-left row, bottom-left steer, bottom-right pedals, plus a
-  `max-height: 400px` media query shrinking buttons on short landscape phones.
+  markup + CSS: top-left row, bottom-left stick (circular base + knob),
+  bottom-right F/BOOST cluster, plus a `max-height: 400px` media query
+  shrinking everything on short landscape phones.
 - `js/hud.js` touch mode: bigger text (speed 14→20, car/fuel/damage/boost,
   prompts, popups), online/sound/autopilot badge moved out of the top-left
   corner (the button row's turf) into a left column above the gauge, popup
   pushed to y 64, minimap labels 6→8 px. Minimap stays top-right.
-- Verified on a forced-touch tab: 12 buttons wired; synthetic PointerEvents
-  hold/release correctly; multi-touch (steer + gas together, independent
-  releases); virtual gas drives the car 0→350 px/s and coasts after release;
-  pause tap toggles paused/playing; car-select tap queues a `consumePress`;
-  screenshot shows zero overlap with the minimap and readable HUD text.
+- Verified on a forced-touch tab: synthetic PointerEvents drive the stick
+  (knob tracks the finger, axes steer + throttle the car), hold/tap buttons
+  and multi-touch release correctly; pause tap toggles paused/playing;
+  car-select tap queues a `consumePress`; screenshot shows zero overlap with
+  the minimap and readable HUD text.
 - Deferred (per design, not v1): tilt steering, haptics on crash.
 
 ### Optional later (not v1)

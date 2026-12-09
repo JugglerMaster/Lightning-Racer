@@ -36,16 +36,34 @@
       border-radius: 10px;
     }
     #touchUI button.on { background: rgba(240, 176, 96, 0.8); color: #1a1410; }
-    #tcSteer { position: fixed; left: 10px; bottom: 12px; display: flex; gap: 10px; }
-    #tcSteer button { width: 72px; height: 72px; font-size: 24px; }
-    #tcPedals { position: fixed; right: 10px; bottom: 12px; display: flex; gap: 10px; }
-    #tcPedals button { width: 78px; height: 72px; font-size: 10px; letter-spacing: 1px; }
+    /* drive stick: one knob = steer (x) + gas/brake (y), bottom-left */
+    #tcStick {
+      position: fixed; left: 12px; bottom: 14px;
+      width: 116px; height: 116px; border-radius: 50%;
+      pointer-events: auto; touch-action: none;
+      background: rgba(26, 20, 16, 0.45);
+      border: 1px solid rgba(200, 180, 138, 0.55);
+    }
+    #tcStick.on {
+      background: rgba(240, 176, 96, 0.16);
+      border-color: rgba(245, 223, 160, 0.85);
+    }
+    #tcStickKnob {
+      position: absolute; left: 50%; top: 50%;
+      width: 56px; height: 56px; margin: -28px 0 0 -28px;
+      border-radius: 50%;
+      background: rgba(240, 176, 96, 0.5);
+      border: 1px solid rgba(245, 223, 160, 0.75);
+      pointer-events: none;
+    }
+    /* F + boost: right thumb */
+    #tcRight { position: fixed; right: 10px; bottom: 14px; display: flex; gap: 10px; align-items: flex-end; }
+    #tcRight button { width: 56px; height: 64px; font-size: 13px; letter-spacing: 1px; }
+    #tcRight button[data-touch="boost"] { width: 84px; height: 72px; font-size: 10px; }
     /* top-left: the canvas minimap owns the top-right corner */
     #tcTop { position: fixed; top: 8px; left: 10px; display: flex; gap: 6px; }
     #tcTop button { width: 44px; height: 40px; font-size: 10px; letter-spacing: 1px; }
     #tcTop button[data-touch="interact"],
-    #tcTop button[data-touch="ability"],
-    #tcTop button[data-touch="boost"],
     #tcTop button[data-touch="handbrake"] { width: 56px; }
     #tcTop button[data-touch="move"] { width: 48px; }
     #tcReset { display: none; width: 56px; }
@@ -66,23 +84,15 @@
       #tcTop { gap: 4px; }
       #tcTop button { width: 38px; height: 34px; font-size: 9px; }
       #tcTop button[data-touch="interact"],
-      #tcTop button[data-touch="ability"],
-      #tcTop button[data-touch="boost"],
       #tcTop button[data-touch="handbrake"] { width: 48px; }
-      #tcSteer button { width: 60px; height: 60px; font-size: 20px; }
-      #tcPedals button { width: 64px; height: 60px; font-size: 9px; }
       #tcTop button[data-touch="move"] { width: 40px; }
       #tcReset { width: 48px; }
+      #tcStick { width: 96px; height: 96px; left: 10px; bottom: 10px; }
+      #tcStickKnob { width: 46px; height: 46px; margin: -23px 0 0 -23px; }
+      #tcRight { right: 8px; bottom: 10px; gap: 8px; }
+      #tcRight button { width: 48px; height: 56px; }
+      #tcRight button[data-touch="boost"] { width: 72px; height: 60px; font-size: 9px; }
     }
-    #rotate {
-      display: none;
-      position: fixed; inset: 0; z-index: 40;
-      align-items: center; justify-content: center; text-align: center;
-      background: #14100b; color: #f0b060;
-      font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
-      font-size: 15px; letter-spacing: 3px; line-height: 2.2;
-    }
-    #rotate.on { display: flex; }
 
     #join {
       position: fixed; inset: 0; z-index: 20;
@@ -478,23 +488,17 @@
       <button type="button" data-touch="car3">3</button>
       <button type="button" data-touch="car4">4</button>
       <button type="button" data-touch="interact">E</button>
-      <button type="button" data-touch="ability">AB</button>
-      <button type="button" data-touch="boost">BOOST</button>
       <button type="button" data-touch="handbrake">HAND</button>
       <button type="button" data-touch="pause">II</button>
       <button type="button" data-touch="move" id="tcMove">MOVE</button>
       <button type="button" data-touch="reset" id="tcReset">RESET</button>
     </div>
-    <div id="tcSteer">
-      <button type="button" data-touch="left">◀</button>
-      <button type="button" data-touch="right">▶</button>
-    </div>
-    <div id="tcPedals">
-      <button type="button" data-touch="down">BRAKE ▼</button>
-      <button type="button" data-touch="up">GAS ▲</button>
+    <div id="tcStick" data-touch="stick"><div id="tcStickKnob"></div></div>
+    <div id="tcRight">
+      <button type="button" data-touch="ability">F</button>
+      <button type="button" data-touch="boost">BOOST</button>
     </div>
   </div>
-  <div id="rotate">ROTATE YOUR DEVICE<br>— DUST VALLEY IS LANDSCAPE ONLY —</div>
 
   <script src="https://cdnjs.cloudflare.com/ajax/libs/phaser/3.90.0/phaser.min.js"></script>
   <script src="js/textures.js"></script>

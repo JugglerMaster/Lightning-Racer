@@ -1379,7 +1379,8 @@ class DustValleyScene extends Phaser.Scene {
           // player's own gas/brake pedals drive the tone
           throttle: (local.aiCmd && local.aiFull)
             ? local.aiCmd.throttle
-            : (local.input.down('up') ? 1 : 0) - (local.input.down('down') ? 1 : 0),
+            : (local.input.axis ? local.input.axis('throttleY') : 0)
+              || ((local.input.down('up') ? 1 : 0) - (local.input.down('down') ? 1 : 0)),
           damage: car.damage,
           fuel: car.fuel,
           terrain: local.player.terrain,

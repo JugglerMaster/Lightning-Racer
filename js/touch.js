@@ -1,19 +1,25 @@
 // js/touch.js
 // On-screen controls for phones and tablets (PLAN.md §3).
 //
-// Virtual buttons feed the same action names DustKeys polls, so updatePlayer()
-// and the rest of the game never learn whether input came from keys or thumbs.
+// One drive stick (bottom-left) + F and boost buttons (bottom-right) + the
+// rest of the buttons along the top. The stick is analog: its offset feeds
+// DustKeys axes 'steerX' / 'throttleY', which cars.js prefers over binary
+// holds; the buttons feed the same action names DustKeys polls, so
+// updatePlayer() and the rest of the game never learn whether input came
+// from keys or thumbs.
 // Multi-touch is tracked per pointerId: every button keeps receiving its own
 // pointer's up/cancel (via pointer capture) even when a thumb slides off it,
 // and a button only releases when the last finger holding it lifts.
 //
 // Detection: a coarse pointer that also reports touch, or ?touch=1 to force
 // the overlay on any device for testing. One phone = one seat (seat 0);
-// split-screen on a phone isn't a thing.
+// split-screen on a phone isn't a thing. The game loads in any orientation —
+// portrait just letterboxes the 640x400 canvas.
 //
-// Layout editing: tap MOVE to enter edit mode, drag any icon to reposition it,
-// tap DONE when ready. Positions persist in localStorage, so left-handed and
-// right-handed thumb setups each keep their own arrangement.
+// Layout editing: tap MOVE to enter edit mode, drag any icon (the stick
+// included) to reposition it, tap DONE when ready. Positions persist in
+// localStorage, so left-handed and right-handed thumb setups each keep their
+// own arrangement.
 
 const DustTouch = (() => {
   const params = new URLSearchParams(location.search);
@@ -161,7 +167,64 @@ const DustTouch = (() => {
     hint(on ? 'DRAG ICONS TO MOVE — TAP DONE WHEN READY' : 'TOUCH LAYOUT SAVED');
   }
 
-  // ---- hold buttons (steer, gas, brake, boost, handbrake, interact) ----
+  // ---- drive stick: one knob = steer (x) + gas/brake (y), bottom-left ----
+  // Analog: the knob's offset from center feeds DustKeys axes 'steerX' and
+  // 'throttleY' (screen-up = forward); cars.js prefers a non-zero axis over
+  // binary holds. Only one finger can own the stick at a time.
+
+  let stick = null; // { el, knob, id }
+
+  function stickMove(e) {
+    if (!stick || e.pointerId !== stick.id) return;
+    const r = stick.el.getBoundingClientRect();
+    const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+    const kr = stick.knob.getBoundingClientRect();
+    const maxR = Math.max(8, r.width / 2 - kr.width / 2);
+    let dx = e.clientX - cx, dy = e.clientY - cy;
+    const len = Math.hypot(dx, dy);
+    if (len > maxR) { dx = dx / len * maxR; dy = dy / len * maxR; }
+    stick.knob.style.transform = 'translate(' + dx + 'px,' + dy + 'px)';
+    const nx = dx / maxR, ny = -dy / maxR; // screen y runs down; up = forward
+    const dead = 0.15;
+    DustKeys.setVirtualAxis(SEAT, 'steerX', Math.abs(nx) < dead ? 0 : nx);
+    DustKeys.setVirtualAxis(SEAT, 'throttleY', Math.abs(ny) < dead ? 0 : ny);
+  }
+
+  function resetStick() {
+    if (!stick) return;
+    stick.id = null;
+    stick.el.classList.remove('on');
+    if (stick.knob) stick.knob.style.transform = '';
+    DustKeys.setVirtualAxis(SEAT, 'steerX', 0);
+    DustKeys.setVirtualAxis(SEAT, 'throttleY', 0);
+  }
+
+  function bindStick(el) {
+    const knob = el.querySelector('#tcStickKnob') || el.firstElementChild;
+    stick = { el, knob, id: null };
+    el.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      if (editing) { startDrag(el, e); return; }
+      stick.id = e.pointerId;
+      try { el.setPointerCapture(e.pointerId); } catch (err) { /* synthetic events */ }
+      el.classList.add('on');
+      stickMove(e);
+    });
+    el.addEventListener('pointermove', (e) => {
+      if (drag && drag.el === el) { moveDrag(e); return; }
+      stickMove(e);
+    });
+    const release = (e) => {
+      if (drag && drag.el === el) { endDrag(e); return; }
+      if (stick.id !== e.pointerId) return;
+      resetStick();
+    };
+    el.addEventListener('pointerup', release);
+    el.addEventListener('pointercancel', release);
+    el.addEventListener('lostpointercapture', release);
+  }
+
+  // ---- hold buttons (F ability, boost, handbrake, interact) ----
 
   function releaseElement(el) {
     const action = el.getAttribute('data-touch');
@@ -255,18 +318,11 @@ const DustTouch = (() => {
   function refresh() {
     const ui = uiEl();
     if (ui) ui.classList.toggle('on', enabled && !joinVisible());
-    updateRotate();
-  }
-
-  function updateRotate() {
-    const el = document.getElementById('rotate');
-    if (!el) return;
-    const portrait = !!(window.matchMedia && window.matchMedia('(orientation: portrait)').matches);
-    el.classList.toggle('on', enabled && portrait);
   }
 
   function clearAll() {
     abortDrag();
+    resetStick();
     for (const [el] of heldBy) releaseElement(el);
     heldBy.clear();
   }
@@ -279,7 +335,8 @@ const DustTouch = (() => {
     ui.addEventListener('contextmenu', (e) => e.preventDefault());
     for (const el of ui.querySelectorAll('[data-touch]')) {
       const action = el.getAttribute('data-touch');
-      if (action === 'pause') bindTap(el, action);
+      if (action === 'stick') bindStick(el);
+      else if (action === 'pause') bindTap(el, action);
       else if (action === 'move') bindMove(el);
       else if (action === 'reset') bindReset(el);
       else bindHold(el, action);
@@ -287,11 +344,8 @@ const DustTouch = (() => {
     }
     applyLayout();
     window.addEventListener('blur', clearAll);
-    window.addEventListener('orientationchange', () => { updateRotate(); reclampLayout(); });
+    window.addEventListener('orientationchange', reclampLayout);
     window.addEventListener('resize', reclampLayout);
-    if (window.matchMedia && window.matchMedia('(orientation: portrait)').addEventListener) {
-      window.matchMedia('(orientation: portrait)').addEventListener('change', updateRotate);
-    }
     // controls appear the moment the join panel hides (game start)
     const join = document.getElementById('join');
     if (join && window.MutationObserver) {

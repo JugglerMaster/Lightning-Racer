@@ -89,6 +89,10 @@ class KeybindManager {
     // virtual (on-screen / gamepad) state: action -> true while held, per seat.
     // Merged into isDown() so game code can't tell keys from thumbs.
     this.virtual = [Object.create(null), Object.create(null)];
+    // analog axes (touch drive stick): seat -> axis name -> value in [-1, 1].
+    // Cars read 'steerX' / 'throttleY' through makeInput().axis(); binary
+    // virtual holds take precedence-free fallback when an axis is centered.
+    this.axes = [Object.create(null), Object.create(null)];
     this.pressQueues = [new Set(), new Set()]; // actions pressed since last consume, per seat
     this.listening = null;               // {action, seat} awaiting a rebind
     this.panelOpen = false;
@@ -118,7 +122,21 @@ class KeybindManager {
     return {
       down: (action) => this.isDown(playerIdx, action),
       pressed: (action) => this.consumePress(playerIdx, action),
+      axis: (name) => this.axisValue(playerIdx, name),
     };
+  }
+
+  // analog axis value in [-1, 1] (0 when nothing is pushing it)
+  axisValue(playerIdx, name) {
+    const map = this.axes[playerIdx];
+    const v = map ? Number(map[name]) : 0;
+    return Number.isFinite(v) ? Math.max(-1, Math.min(1, v)) : 0;
+  }
+
+  setVirtualAxis(playerIdx, name, value) {
+    const map = this.axes[playerIdx] || (this.axes[playerIdx] = Object.create(null));
+    const v = Number(value);
+    map[name] = Number.isFinite(v) ? Math.max(-1, Math.min(1, v)) : 0;
   }
 
   isDown(playerIdx, action) {
@@ -143,6 +161,9 @@ class KeybindManager {
   clearVirtual() {
     for (const map of this.virtual) {
       for (const action of Object.keys(map)) map[action] = false;
+    }
+    for (const map of this.axes) {
+      for (const axis of Object.keys(map)) map[axis] = 0;
     }
   }
 

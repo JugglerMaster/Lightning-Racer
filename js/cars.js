@@ -209,9 +209,14 @@ function updatePlayer(scene, local, dt) {
   // in the collision functions below are the only interrupt)
   const charging = player.abilityActive > 0 && car.ability && car.ability.kind === 'charge';
 
+  // analog axes (touch drive stick) win over binary holds when non-zero, so
+  // a thumb-stick can feed proportional steer/throttle while keys/buttons
+  // still work exactly as before
+  const axisThrottle = inp.axis ? inp.axis('throttleY') : 0;
+  const axisSteer = inp.axis ? inp.axis('steerX') : 0;
   let throttle = charging ? 1
-    : aiFull ? ai.throttle : (inp.down('up') ? 1 : 0) + (inp.down('down') ? -1 : 0);
-  const steer = ai ? ai.steer : (inp.down('right') ? 1 : 0) + (inp.down('left') ? -1 : 0);
+    : aiFull ? ai.throttle : (axisThrottle || (inp.down('up') ? 1 : 0) + (inp.down('down') ? -1 : 0));
+  const steer = ai ? ai.steer : (axisSteer || (inp.down('right') ? 1 : 0) + (inp.down('left') ? -1 : 0));
   const handbrake = charging ? false : aiFull ? ai.handbrake : inp.down('handbrake');
 
   // boost: hold SPACE with fuel in the tank and charge in the meter — 40%
