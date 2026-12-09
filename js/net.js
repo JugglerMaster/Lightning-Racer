@@ -198,6 +198,12 @@ const DustNet = (() => {
           if (net.joined) emit('hit', msg);
           break;
         }
+        // Boulder spin-out (§6.6): the server relays this to the struck
+        // player when a charging Boulder touches them
+        case 'spin': {
+          if (net.joined) emit('spin', msg);
+          break;
+        }
         case 'crash': {
           if (net.joined) emit('crash', msg);
           break;

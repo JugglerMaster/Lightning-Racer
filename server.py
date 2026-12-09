@@ -53,6 +53,10 @@ TAG_RADIUS = 60         # tag = sustained contact inside this radius
 TAG_CONTACT = 0.15      # seconds of contact before roles swap
 TAG_ROUND = 90.0        # IT must land a tag before the round resets
 BLAST_SANITY = 300      # a blast further than this from its sender is clamped
+# Boulder spin-out (§6.6): a car struck while Boulder's CHARGE is up loses
+# steering and whips around for this long at this rate (matches the client)
+SPIN_TIME = 0.9
+SPIN_RATE = 11.0
 RACE_RESULT_HOLD = 6.0  # seconds the results stay up before free roam
 
 AI_WAYPOINTS = [(350, 400), (2950, 400), (2950, 1800), (350, 1800)]
@@ -261,6 +265,9 @@ class Game:
                 # every tick, so a plain impulse there would be overwritten)
                 "kx": 0.0,
                 "ky": 0.0,
+                # Boulder spin-out (§6.6): seconds left of the whip + direction
+                "spin": 0.0,
+                "spin_dir": 1,
                 "baseCruise": float(ai["cruise"]),
                 "damage": 0.0,
                 "hit_ready": 0.0,
@@ -579,7 +586,7 @@ class Game:
             adx = ai["x"] - x
             ady = ai["y"] - y
             d = math.hypot(adx, ady)
-            if d > 70 + AI_RADIUS:
+            if d > 350 + AI_RADIUS:
                 continue
             ai["damage"] = min(1, ai["damage"] + 0.22)
             ai["cruise"] = max(45, ai["baseCruise"] * (1 - ai["damage"] * 0.35))
@@ -765,6 +772,15 @@ class Game:
         players = self.joined_players()
 
         for ai in self.ai:
+            # ---- Boulder spin-out (§6.6): a car struck while a charging
+            # Boulder touches it whips around, out of control. Its heading is
+            # forced by the spin rate and the normal steering below is skipped;
+            # vx/vy are recomputed from the rotating heading, so the car
+            # swings out in an arc.
+            spinning = ai.get("spin", 0.0) > 0.0
+            if spinning:
+                ai["spin"] = max(0.0, ai["spin"] - dt)
+                ai["heading"] += ai["spin_dir"] * SPIN_RATE * dt
             # ---- service errand (repair). Phases: to_mech (ring route to the
             # driveway mouth) -> to_bay (creep in) -> dwell (heal in place) ->
             # exit (crawl out over a two-leg route and rejoin at BL->TL). The
@@ -1023,7 +1039,8 @@ class Game:
             if adhering:
                 avoid = 0.0
             turn = 2.6 if adhering else 1.9
-            ai["heading"] += clamp(diff + avoid, -turn * dt, turn * dt)
+            if not spinning:
+                ai["heading"] += clamp(diff + avoid, -turn * dt, turn * dt)
             target = ai["cruise"] * slow * (1 - ai["damage"] * 0.3) * cap
             if hold and math.hypot(dx, dy) < 80:
                 target = 0.0
@@ -1098,7 +1115,7 @@ class Game:
                     second.vy += uy * impulse
 
                 key = "|".join(sorted((first.id, second.id)))
-                pair = self.pairs.setdefault(key, {"bump": 0.0, "hit": 0.0})
+                pair = self.pairs.setdefault(key, {"bump": 0.0, "hit": 0.0, "spin": 0.0})
                 if now >= pair["bump"]:
                     pair["bump"] = now + 0.1
                     await self.send(first.ws, {
@@ -1121,6 +1138,20 @@ class Game:
                     await self.broadcast_crash(
                         cx, cy, closing, first.car, exclude={first.id, second.id}
                     )
+
+                # Boulder spin-out (§6.6): a charging Boulder whips the other
+                # player. The struck client applies the spin locally — its
+                # heading override flows through the normal state sync, so
+                # everyone sees the spin. The per-pair cooldown keeps a
+                # sustained contact from re-firing every tick.
+                first_charging = first.ab and first.car == "car_boulder"
+                second_charging = second.ab and second.car == "car_boulder"
+                if (first_charging or second_charging) and now >= pair["spin"]:
+                    pair["spin"] = now + 0.5
+                    if first_charging:
+                        await self.send(second.ws, {"t": "spin", "by": first.id})
+                    if second_charging:
+                        await self.send(first.ws, {"t": "spin", "by": second.id})
 
         # player <-> AI
         for player in players:
@@ -1146,6 +1177,16 @@ class Game:
                     player.vy += uy * impulse
                     ai["vx"] -= ux * impulse
                     ai["vy"] -= uy * impulse
+
+                # Boulder spin-out (§6.6): a charging Boulder whips any server
+                # AI it touches — the AI loses steering and spins out (update_ai
+                # forces its heading while the spin timer runs)
+                if player.ab and player.car == "car_boulder" and ai["spin"] <= 0.0:
+                    ai["spin"] = SPIN_TIME
+                    nx = ai["x"] - player.x
+                    ny = ai["y"] - player.y
+                    cross = nx * ai["vy"] - ny * ai["vx"]
+                    ai["spin_dir"] = 1 if cross >= 0 else -1
 
                 if now >= player.bump_ready:
                     player.bump_ready = now + 0.1

@@ -630,20 +630,30 @@ class DustValleyScene extends Phaser.Scene {
 
     buildWorld(this);
 
-    // race gate rings (§6.4): hidden until a race runs — gate 0 (finish /
-    // start) is gold, the next gate for any racer pulses
-    this.gateFx = RACE_GATES.map((g, i) => {
+    // race course markings (§6.4): a straight marking across the road at
+    // every gate instead of a ring — mid-leg gates (G0, G3) run perpendicular
+    // to travel across the full road band, corner gates (G1, G2, G4, G5) cut
+    // the 100x100 corner overlaps diagonally. Hidden until a race runs; the
+    // next gate for any racer pulses (updateRaceFx). Gate 0 (finish / start)
+    // gets the checker band below instead of a plain line.
+    this.gateFx = GATE_LINES.map((ln, i) => {
       const gfx = this.add.graphics().setDepth(2).setVisible(false);
-      gfx.lineStyle(3, i === 0 ? 0xffe066 : 0xf0e2c0, 0.9);
-      gfx.strokeCircle(g.x, g.y, 54);
-      gfx.lineStyle(1, i === 0 ? 0xffe066 : 0xf0e2c0, 0.4);
-      gfx.strokeCircle(g.x, g.y, 60);
+      if (i > 0) {
+        gfx.lineStyle(5, 0xf0e2c0, 0.14);          // soft halo
+        gfx.lineBetween(ln.x1, ln.y1, ln.x2, ln.y2);
+        gfx.lineStyle(2.5, 0xf0e2c0, 0.85);        // crisp core
+        gfx.lineBetween(ln.x1, ln.y1, ln.x2, ln.y2);
+      }
       return gfx;
     });
+    // checkered finish band: ~one car thick (the sprite is 22x36) spanning
+    // the road width, centred on the G0 line
+    this.finishBand = this.add.graphics().setDepth(2).setVisible(false);
+    this.drawFinishBand();
     this.gateFinish = this.add.text(RACE_GATES[0].x, RACE_GATES[0].y - 70, 'FINISH', {
       fontFamily: 'monospace', fontSize: '9px', color: '#ffe066',
     }).setOrigin(0.5, 1).setDepth(3).setVisible(false);
-    // pulsing rings marking each seat's next gate during a race (§6.4)
+    // pulsing lines marking each seat's next gate during a race (§6.4)
     this.gatePulse = this.add.graphics().setDepth(2.4);
     this.goFlash = 0;
 
@@ -680,21 +690,6 @@ class DustValleyScene extends Phaser.Scene {
       scale: { start: 1.1, end: 0 },
       alpha: { start: 0.95, end: 0 },
       tint: [0xffa03a, 0xff6a2a, 0xd43f2f],
-      blendMode: 'ADD',
-      quantity: 1,
-      frequency: -1,
-    }).setDepth(9);
-
-    // charge trail (§6.6): gold sparks fired along Boulder's heading while
-    // CHARGE is up — speedX/speedY are re-aimed per frame in carEffects
-    this.chargeTrail = this.add.particles(0, 0, 'dust', {
-      lifespan: 340,
-      speed: 0,
-      speedX: 0,
-      speedY: 0,
-      scale: { start: 1.2, end: 0 },
-      alpha: { start: 0.85, end: 0 },
-      tint: 0xffd24a,
       blendMode: 'ADD',
       quantity: 1,
       frequency: -1,
@@ -833,6 +828,8 @@ class DustValleyScene extends Phaser.Scene {
     net.on('bump', (msg) => this.onNetBump(seat, msg));
     net.on('hit', (msg) => this.onNetHit(seat, msg));
     net.on('crash', (msg) => this.onNetCrash(seat, msg));
+    // Boulder spin-out (§6.6): sent to the struck seat, so it's per-seat
+    net.on('spin', (msg) => this.onNetSpin(seat, msg));
     // cannon blasts are world events: one shared handler, applied to every
     // local seat by applyBlast()
     if (seat === 0) net.on('blast', (msg) => this.onNetBlast(msg));
@@ -907,6 +904,7 @@ class DustValleyScene extends Phaser.Scene {
     this.countdown = null;
     this.goFlash = 0;
     this.raceResults = null;
+    for (const local of this.locals) local.raceTrack = null;
     renderRaceResults(this);
     for (const local of this.locals) this.armStaging(local);
     this.updateGateFx();
@@ -925,7 +923,12 @@ class DustValleyScene extends Phaser.Scene {
     this.countdown = null;
     this.goFlash = 1.2;
     if (this.modeInfo && this.modeInfo.kind === 'race') this.modeInfo.phase = 'racing';
-    for (const local of this.locals) this.disarmStaging(local);
+    for (const local of this.locals) {
+      this.disarmStaging(local);
+      // fresh gate tracking for this race: the server reports gate=1/lap=1
+      // for the grid, which must seed silently rather than beep as a pass
+      local.raceTrack = null;
+    }
     this.updateGateFx();
     if (window.DustAudio) DustAudio.blip(990, { level: 0.4, duration: 0.35 });
   }
@@ -967,8 +970,11 @@ class DustValleyScene extends Phaser.Scene {
     this.countdown = null;
     this.goFlash = 0;
     this.raceResults = null;
+    for (const local of this.locals) {
+      this.disarmStaging(local);
+      local.raceTrack = null;
+    }
     renderRaceResults(this);
-    for (const local of this.locals) this.disarmStaging(local);
     this.updateGateFx();
     if (window.DustAudio) DustAudio.blip(392, { level: 0.2, duration: 0.25 });
   }
@@ -994,16 +1000,40 @@ class DustValleyScene extends Phaser.Scene {
     local.player.ghost = false;
   }
 
-  // gate rings + FINISH sign: up for every race phase except staging
+  // the checkered strip across the road at G0: a dark base with pale cells
+  // in a checker pattern, edged in gold so it reads as the start/finish from
+  // a distance (FINISH_BAND is centred on the G0 line, ~one car thick)
+  drawFinishBand() {
+    const g = this.finishBand;
+    if (!g) return;
+    g.clear();
+    const b = FINISH_BAND;
+    g.fillStyle(0x241c12, 1);
+    g.fillRect(b.x, b.y, b.w, b.h);
+    g.fillStyle(0xf2e7cf, 1);
+    for (let cy = 0; cy * b.cellH < b.h; cy++) {
+      for (let cx = 0; cx * b.cellW < b.w; cx++) {
+        if ((cx + cy) % 2 === 0) {
+          g.fillRect(b.x + cx * b.cellW, b.y + cy * b.cellH, b.cellW, b.cellH);
+        }
+      }
+    }
+    g.lineStyle(1, 0xffe066, 0.6);
+    g.strokeRect(b.x, b.y, b.w, b.h);
+  }
+
+  // gate lines + checker band + FINISH sign: up for every race phase except
+  // staging
   updateGateFx() {
     const info = this.modeInfo;
     const on = !!info && info.kind === 'race' && info.phase !== 'stage';
     for (const fx of this.gateFx) fx.setVisible(on);
+    if (this.finishBand) this.finishBand.setVisible(on);
     this.gateFinish.setVisible(on);
     if (!on && this.gatePulse) this.gatePulse.clear();
   }
 
-  // pulsing rings on each seat's next gate (§6.4): drawn every frame from the
+  // pulsing lines on each seat's next gate (§6.4): drawn every frame from the
   // seat's own snapshot row (seat 1 gold, seat 2 cyan)
   updateRaceFx() {
     const g = this.gatePulse;
@@ -1018,9 +1048,49 @@ class DustValleyScene extends Phaser.Scene {
       const id = local.net && local.net.playerId;
       const row = id ? this.remotes.row(id) : null;
       if (!row || row.fin) continue;
-      const gate = RACE_GATES[row.gate | 0] || RACE_GATES[0];
-      g.lineStyle(2, cols[i] || cols[0], 0.3 + 0.5 * pulse);
-      g.strokeCircle(gate.x, gate.y, 44 + pulse * 14);
+      const ln = GATE_LINES[row.gate | 0];
+      if (!ln) continue;
+      g.lineStyle(5, cols[i] || cols[0], 0.18 + 0.3 * pulse);
+      g.lineBetween(ln.x1, ln.y1, ln.x2, ln.y2);
+      g.lineStyle(2, cols[i] || cols[0], 0.45 + 0.5 * pulse);
+      g.lineBetween(ln.x1, ln.y1, ln.x2, ln.y2);
+    }
+  }
+
+  // checkpoint / finish audio (§6.4): each seat's gate progress is tracked
+  // from its server row. The first sight of a race is seeded silently — the
+  // server parks the grid inside gate 0's radius and reports gate=1, which
+  // would otherwise read as a false 0->1 pass at GO. From there: a gate
+  // advance with the lap unchanged is a checkpoint (short blip); a lap
+  // increase is the finish line (fanfare). The track is keyed to the seat's
+  // player id and reset at staging/GO, so a stale track (previous race, or a
+  // reconnect under a new id) re-seeds silently instead of false-beeping.
+  updateRaceBeeps() {
+    const info = this.modeInfo;
+    if (!info || info.kind !== 'race' || info.phase !== 'racing') return;
+    if (!this.remotes) return;
+    for (const local of this.locals) {
+      const id = local.net && local.net.playerId;
+      if (!id) continue;
+      const row = this.remotes.row(id);
+      if (!row) continue;
+      const gate = row.gate | 0;
+      const lap = row.lap | 0;
+      let track = local.raceTrack;
+      if (!track || track.id !== id) {
+        local.raceTrack = { id, gate, lap };
+        continue;
+      }
+      if (gate === track.gate && lap === track.lap) continue;
+      if (lap > track.lap) {
+        // crossed the finish line: one more lap done (or the race ended)
+        if (window.DustAudio) DustAudio.finish();
+      } else if (gate !== track.gate) {
+        // passed an intermediate gate: checkpoint blip
+        if (window.DustAudio) DustAudio.blip(587, { level: 0.22, duration: 0.09 });
+      }
+      track.gate = gate;
+      track.lap = lap;
     }
   }
 
@@ -1227,6 +1297,35 @@ class DustValleyScene extends Phaser.Scene {
     crash(this, local, local.player, msg.impact || 120, msg.x, msg.y);
   }
 
+  // Boulder spin-out (§6.6): the server tells the struck seat that a charging
+  // Boulder touched them. The victim spins locally; its heading override
+  // flows through the normal state sync so every other client sees the spin.
+  // collideLocals may have already applied the same spin for a seat-vs-seat
+  // hit — applySpin is idempotent, so re-applying just resets the timer.
+  onNetSpin(seat, msg) {
+    if (!this.multiplayer || !msg) return;
+    const local = this.locals[seat];
+    if (!local) return;
+    // shooter position: a local seat's car, else the remote proxy with that id
+    let sx = local.player.container.x;
+    let sy = local.player.container.y;
+    let found = false;
+    for (const l of this.locals) {
+      if (l.net && l.net.playerId === msg.by) {
+        sx = l.player.container.x;
+        sy = l.player.container.y;
+        found = true;
+        break;
+      }
+    }
+    if (!found && this.remotes && this.remotes.playerList) {
+      for (const p of this.remotes.playerList()) {
+        if (p.id === msg.by) { sx = p.x; sy = p.y; found = true; break; }
+      }
+    }
+    applySpin(local.player, sx, sy);
+  }
+
   onNetCrash(seat, msg) {
     if (!msg || typeof msg.x !== 'number' || typeof msg.y !== 'number') return;
     if (!window.DustAudio) return;
@@ -1362,6 +1461,7 @@ class DustValleyScene extends Phaser.Scene {
     collideLocals(this, this.locals);
     updateProjectiles(this, dt);
     this.updateRaceFx();
+    this.updateRaceBeeps();
     if (!this.multiplayer) updateTraffic(this, this.traffic, this.locals, dt);
 
     for (const local of this.locals) {

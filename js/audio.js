@@ -574,6 +574,64 @@ const DustAudio = (() => {
     osc.stop(now + duration + 0.03);
   }
 
+  // comet's NITRO DASH: a burst of filtered noise whose band sweeps up fast —
+  // the sound of air tearing past the car as it launches
+  function whoosh(opts) {
+    if (muted) return;
+    const audio = ensureContext();
+    if (!audio || audio.state !== 'running') return;
+
+    const now = audio.currentTime;
+    const options = opts || {};
+    const duration = options.duration || 0.5;
+    const level = options.level == null ? 0.5 : Number(options.level);
+    if (level <= 0.01) return;
+
+    const noise = audio.createBufferSource();
+    noise.buffer = noiseBuffer || makeNoiseBuffer(audio, 1);
+    const band = audio.createBiquadFilter();
+    band.type = 'bandpass';
+    band.Q.value = 1.1;
+    band.frequency.setValueAtTime(280, now);
+    band.frequency.exponentialRampToValueAtTime(3400, now + duration * 0.7);
+    const gain = audio.createGain();
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.exponentialRampToValueAtTime(level, now + 0.05);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+    noise.connect(band);
+    band.connect(gain);
+    gain.connect(sfxBus);
+    noise.start(now);
+    noise.stop(now + duration + 0.05);
+  }
+
+  // crossing the finish line: a bright three-note fanfare — distinctly NOT
+  // the checkpoint blip
+  function finish() {
+    if (muted) return;
+    const audio = ensureContext();
+    if (!audio || audio.state !== 'running') return;
+    const now = audio.currentTime;
+    const notes = [
+      { f: 660, t: 0.00, d: 0.11 },
+      { f: 880, t: 0.10, d: 0.11 },
+      { f: 1320, t: 0.20, d: 0.30 },
+    ];
+    for (const n of notes) {
+      const osc = audio.createOscillator();
+      osc.type = 'square';
+      osc.frequency.setValueAtTime(n.f, now + n.t);
+      const gain = audio.createGain();
+      gain.gain.setValueAtTime(0.0001, now + n.t);
+      gain.gain.exponentialRampToValueAtTime(0.28, now + n.t + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + n.t + n.d);
+      osc.connect(gain);
+      gain.connect(sfxBus);
+      osc.start(now + n.t);
+      osc.stop(now + n.t + n.d + 0.03);
+    }
+  }
+
   function boot() {
     muted = readMuted();
     volumeLevel = readVolume();
@@ -601,6 +659,8 @@ const DustAudio = (() => {
     configure,
     crash,
     blip,
+    whoosh,
+    finish,
     setMuted,
     toggleMute,
     setVolume,

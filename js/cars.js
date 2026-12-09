@@ -44,10 +44,18 @@ const ROSTER = [
     maxSpeed: 310, accel: 250, grip: 8.0, turn: 2.9,
     fuelDrain: 0.0052, damageMult: 0.80, sandSpeed: 0.95, sandGrip: 0.95,
     // CANNON (§6.6): fast projectile, 240 px range or first car hit,
-    // 70 px blast with ~0.22 damage + knockback
+    // 5x-size shell with a 350 px blast and ~0.22 damage + knockback
     ability: { kind: 'cannon', letter: 'C', cd: 6, name: 'CANNON' },
   },
 ];
+
+// Boulder spin-out (§6.6): a car struck while Boulder's CHARGE is up loses
+// steering and whips around for SPIN_TIME seconds at SPIN_RATE rad/s. The
+// struck car's heading is forced by the spin (velocity is recomposed along the
+// rotating heading every tick, so it swings out in an arc), then control
+// returns the instant the timer runs out.
+const SPIN_TIME = 0.9;
+const SPIN_RATE = 11;
 
 // Shared game state: scene-wide facts, not per-seat
 function createGameState() {
@@ -98,10 +106,16 @@ function createPlayer(scene, local) {
   const shadow = scene.add.ellipse(1, 3, 24, 34, 0x000000, 0.20);
   const sprite = scene.add.sprite(0, 0, car.key).setOrigin(0.5, 0.5);
   const scratches = scene.add.graphics();
-  container.add([shadow, sprite, scratches]);
+  // Boulder's static scoop (§6.6): a fixed dump-truck blade riding the nose.
+  // Drawn once, shown only while CHARGE is up and hidden the instant it ends
+  // — the ability carries no particles at all
+  const scoop = scene.add.graphics();
+  drawScoop(scoop);
+  scoop.setVisible(false);
+  container.add([shadow, sprite, scratches, scoop]);
 
   const player = {
-    container, sprite, scratches,
+    container, sprite, scratches, scoop,
     heading: Math.PI / 2,
     vx: 0, vy: 0, speed: 0,
     radius: 14,
@@ -118,6 +132,8 @@ function createPlayer(scene, local) {
     // and the ghost flag that disables every collision (staging fallback)
     abilityCd: 0, abilityActive: 0, abilityCdMax: 0,
     ghost: false,
+    // Boulder spin-out (§6.6): seconds left of the whip + its direction
+    spin: 0, spinDir: 1,
   };
   drawScratches(player, 0);
   local.player = player;
@@ -147,6 +163,33 @@ function drawScratches(player, damage) {
   }
 }
 
+// Boulder's static scoop (§6.6): a dump-truck style blade in local container
+// space — the sprite is portrait (22x36) with the nose at -y, so the blade
+// spans the front edge, slightly wider than the body, with a bright cutting
+// edge and two mounting brackets
+function drawScoop(g) {
+  g.clear();
+  // blade body: wide trapezoid jutting past the nose
+  g.fillStyle(0x8a8f96, 1);
+  g.beginPath();
+  g.moveTo(-17, -15);
+  g.lineTo(-14, -26);
+  g.lineTo(14, -26);
+  g.lineTo(17, -15);
+  g.closePath();
+  g.fillPath();
+  // dark outline
+  g.lineStyle(1.5, 0x3a3f45, 1);
+  g.strokePath();
+  // bright cutting edge along the front
+  g.lineStyle(2, 0xd8dde2, 1);
+  g.lineBetween(-14, -26, 14, -26);
+  // mounting brackets back to the chassis
+  g.fillStyle(0x555b62, 1);
+  g.fillRect(-11, -19, 4, 6);
+  g.fillRect(7, -19, 4, 6);
+}
+
 function switchCar(scene, local, index) {
   if (index === local.current || index < 0 || index >= local.roster.length) return false;
   local.current = index;
@@ -154,6 +197,7 @@ function switchCar(scene, local, index) {
   const player = local.player;
   player.sprite.setTexture(car.key);
   player.sprite.clearTint();
+  player.scoop.setVisible(false);
   player.scratchLevel = -1;
   drawScratches(player, car.damage);
   player.outOfFuelShown = false;
@@ -208,6 +252,12 @@ function updatePlayer(scene, local, dt) {
   // still works, and any solid contact ends the charge (the endCharge hooks
   // in the collision functions below are the only interrupt)
   const charging = player.abilityActive > 0 && car.ability && car.ability.kind === 'charge';
+  // Boulder's static scoop (§6.6): the fixed blade rides the nose only while
+  // CHARGE is up and is gone the instant the charge ends — no particles
+  player.scoop.setVisible(charging);
+  // SILK RIDE see-through (§6.6): Mosey's whole car — shadow and all — goes
+  // translucent for the duration of the ability
+  player.container.setAlpha(silk ? 0.45 : 1);
 
   // analog axes (touch drive stick) win over binary holds when non-zero, so
   // a thumb-stick can feed proportional steer/throttle while keys/buttons
@@ -303,8 +353,19 @@ function updatePlayer(scene, local, dt) {
   const gripUse = handbrake ? grip * 0.10 : grip;
   lat *= Math.exp(-gripUse * (silk ? 0.12 : 1) * dt);
 
+  // Boulder spin-out (§6.6): while the victim is spinning its heading is
+  // forced by the spin rate and steering is disabled — the car is out of
+  // control. Velocity is recomposed along the rotating heading below, so the
+  // car swings out in an arc while it whips around.
+  const spinning = player.spin > 0;
+  if (spinning) {
+    player.spin = Math.max(0, player.spin - dt);
+    player.heading += player.spinDir * SPIN_RATE * dt;
+    player.steerHold = 0;
+  }
+
   const speedAbs = Math.abs(fwd);
-  if (speedAbs > 3) {
+  if (speedAbs > 3 && !spinning) {
     const dir = fwd >= 0 ? 1 : -1;
     // the seat's steering-sensitivity slider (HANDLING panel) scales turn
     // authority — 25% for very gentle steering, 200% for razor sharp
@@ -423,23 +484,6 @@ function carEffects(scene, player, car, terrain, handbrake, dt) {
     );
   }
 
-  // CHARGE trail (§6.6): gold sparks fired along the racing direction while
-  // Boulder's charge is up — the emitter's velocity is re-aimed every frame
-  // (speedX/speedY are read at emit time) so the sparks always stream the
-  // way the car is heading
-  const charging = player.abilityActive > 0 && car.ability && car.ability.kind === 'charge';
-  if (charging && scene.chargeTrail) {
-    const cfx = Math.sin(player.heading);
-    const cfy = -Math.cos(player.heading);
-    scene.chargeTrail.speedX = cfx * 260;
-    scene.chargeTrail.speedY = cfy * 260;
-    scene.chargeTrail.emitParticleAt(
-      player.container.x + cfx * 16,
-      player.container.y + cfy * 16,
-      3
-    );
-  }
-
   const outOfFuel = car.fuel <= 0 && speed > 8;
   const heavilyDamaged = car.damage > 0.65 && speed > 15;
   if (outOfFuel || heavilyDamaged) {
@@ -507,6 +551,19 @@ function crash(scene, local, player, impact, ix, iy) {
   if (dmg > 0.05 && scene.showPopup) scene.showPopup('CRUNCH!', local.seat);
 }
 
+// Boulder spin-out (§6.6): put a car into a spin. The direction is the sign
+// of the impact's tangential component — the car rolls away from the side it
+// was struck on. Idempotent: re-applying just resets the timer, so a local
+// collideLocals spin and the server's relayed spin never stack into a longer
+// (or doubled-rate) whip.
+function applySpin(player, shooterX, shooterY) {
+  const nx = player.container.x - shooterX;
+  const ny = player.container.y - shooterY;
+  const cross = nx * (player.vy || 0) - ny * (player.vx || 0);
+  player.spin = SPIN_TIME;
+  player.spinDir = cross >= 0 ? 1 : -1;
+}
+
 // ---------------------------------------------------------------- abilities
 
 // Fire the current car's ability (§6.6). Called from updatePlayer on the
@@ -539,6 +596,8 @@ function triggerAbility(scene, local, player, car) {
 // the near edge. Map walls hard-stop the dash. The caller grants 0.3 s of
 // i-frames on top of the dash.
 function nitroDash(scene, local, player, fx, fy) {
+  // the whoosh plays the instant the dash fires (§6.6)
+  if (window.DustAudio && DustAudio.whoosh) DustAudio.whoosh();
   const DASH = 96;
   const min = WORLD.wall + 14;
   const maxX = WORLD.width - WORLD.wall - 14;
@@ -605,11 +664,12 @@ function nitroDash(scene, local, player, fx, fy) {
   if (scene.showPopup) scene.showPopup('NITRO!', local.seat);
 }
 
-// CANNON — Ridge's projectile: 600 px/s, 240 px range or first car hit.
+// CANNON — Ridge's projectile: 600 px/s, 240 px range or first car hit. The
+// shell is 5x the old size and its hit/blast radii are 5x as well (§6.6).
 function spawnProjectile(scene, local, player, fx, fy) {
   const sx = player.container.x + fx * 20;
   const sy = player.container.y + fy * 20;
-  const img = scene.add.circle(sx, sy, 4, 0xffa030).setDepth(9);
+  const img = scene.add.circle(sx, sy, 20, 0xffa030).setDepth(9);
   scene.projectiles.push({
     img, x: sx, y: sy,
     vx: fx * 600, vy: fy * 600,
@@ -640,7 +700,7 @@ function updateProjectiles(scene, dt) {
       for (const local of scene.locals) {
         if (local === pr.owner) continue;
         const p = local.player;
-        if (Math.hypot(p.container.x - pr.x, p.container.y - pr.y) < p.radius + 6) {
+        if (Math.hypot(p.container.x - pr.x, p.container.y - pr.y) < (p.radius + 6) * 5) {
           hit = true;
           break;
         }
@@ -648,7 +708,7 @@ function updateProjectiles(scene, dt) {
     }
     if (!hit && scene.remotes && scene.remotes.playerList) {
       for (const rp of scene.remotes.playerList()) {
-        if (Math.hypot(rp.x - pr.x, rp.y - pr.y) < 20) {
+        if (Math.hypot(rp.x - pr.x, rp.y - pr.y) < 100) {
           hit = true;
           break;
         }
@@ -656,7 +716,7 @@ function updateProjectiles(scene, dt) {
     }
     if (!hit && scene.remotes && scene.remotes.aiDots) {
       for (const ra of scene.remotes.aiDots()) {
-        if (Math.hypot(ra.x - pr.x, ra.y - pr.y) < 22) {
+        if (Math.hypot(ra.x - pr.x, ra.y - pr.y) < 110) {
           hit = true;
           break;
         }
@@ -664,7 +724,7 @@ function updateProjectiles(scene, dt) {
     }
     if (!hit && !scene.state.multiplayer && scene.traffic) {
       for (const t of scene.traffic) {
-        if (Math.hypot(t.container.x - pr.x, t.container.y - pr.y) < 22) {
+        if (Math.hypot(t.container.x - pr.x, t.container.y - pr.y) < 110) {
           hit = true;
           break;
         }
@@ -700,9 +760,10 @@ function detonate(scene, x, y, owner) {
 }
 
 // A relayed blast landed: damage + knockback for every local seat inside
-// ~70 px. A charging Boulder is immune (only solid contact stops the burst);
-// Comet's nitro i-frames block it too; Mosey (silk) takes the damage but
-// never the knockback. Offline AI traffic in range is hit directly as well.
+// ~350 px (5x the old 70, §6.6). A charging Boulder is immune (only solid
+// contact stops the burst); Comet's nitro i-frames block it too; Mosey (silk)
+// takes the damage but never the knockback. Offline AI traffic in range is
+// hit directly as well.
 function applyBlast(scene, x, y, byId, ownerLocal) {
   for (const local of scene.locals) {
     const p = local.player;
@@ -710,7 +771,7 @@ function applyBlast(scene, x, y, byId, ownerLocal) {
     if (local === ownerLocal) continue; // shooter, offline (no net ids)
     if (byId && local.net && local.net.playerId === byId) continue; // shooter
     const d = Math.hypot(p.container.x - x, p.container.y - y);
-    if (d > 70 + p.radius) continue;
+    if (d > 350 + p.radius) continue;
     const active = p.abilityActive > 0;
     const kind = car.ability ? car.ability.kind : null;
     // cannon can't touch a charging Boulder, and Comet's nitro i-frames
@@ -734,7 +795,7 @@ function applyBlast(scene, x, y, byId, ownerLocal) {
   if (!scene.state.multiplayer) {
     for (const t of scene.traffic) {
       const d = Math.hypot(t.container.x - x, t.container.y - y);
-      if (d > 70 + 14) continue;
+      if (d > 350 + 14) continue;
       t.damage = Math.min(1, t.damage + 0.22);
       t.cruise = Math.max(45, t.baseCruise * (1 - t.damage * 0.35));
       if (d > 1) {
@@ -804,6 +865,12 @@ function collideCars(scene, local) {
   // silk riders and staging ghosts phase through parked cars and traffic
   if (player.phase) return;
   const pSpeed = Math.hypot(player.vx, player.vy);
+  // Boulder spin-out (§6.6): a charging Boulder whips any traffic car it
+  // touches — the struck car loses steering and spins out (offline traffic
+  // only; multiplayer traffic is server-owned and spun via the server relay)
+  const myCar = local.roster[local.current];
+  const boulderCharging = player.abilityActive > 0 && myCar.ability
+    && myCar.ability.kind === 'charge';
 
   for (const p of scene.parked) {
     const dx = player.container.x - p.x;
@@ -838,6 +905,7 @@ function collideCars(scene, local) {
 
     const rel = Math.hypot(player.vx - (ai.vx || 0), player.vy - (ai.vy || 0));
     endCharge(scene, local, player);
+    if (boulderCharging) applySpin(ai, player.container.x, player.container.y);
     if (rel > 80) crash(scene, local, player, rel, ai.container.x + ux * 14, ai.container.y + uy * 14);
     if (ai.crashCooldown <= 0 && rel > 60) {
       ai.crashCooldown = 0.6;
@@ -869,8 +937,19 @@ function collideLocals(scene, locals) {
   a.container.y -= uy * push;
   b.container.x += ux * push;
   b.container.y += uy * push;
+  // capture the charge state before endCharge clears it (§6.6 spin-out)
+  const carA = locals[0].roster[locals[0].current];
+  const carB = locals[1].roster[locals[1].current];
+  const aCharging = a.abilityActive > 0 && carA.ability && carA.ability.kind === 'charge';
+  const bCharging = b.abilityActive > 0 && carB.ability && carB.ability.kind === 'charge';
   endCharge(scene, locals[0], a);
   endCharge(scene, locals[1], b);
+  // Boulder spin-out (§6.6): a charging seat whips the other seat's car.
+  // Applied locally for instant feedback; the server's resolve_contacts also
+  // relays a spin to the struck seat — applySpin is idempotent (it just
+  // resets the timer), so the two never stack into a longer whip.
+  if (aCharging) applySpin(b, a.container.x, a.container.y);
+  if (bCharging) applySpin(a, b.container.x, b.container.y);
 
   const rel = Math.hypot(a.vx - b.vx, a.vy - b.vy);
   if (rel > 80) {
@@ -938,6 +1017,8 @@ function createTraffic(scene) {
       // vx/vy are recomputed from heading every tick, so a plain impulse
       // there would be overwritten)
       kx: 0, ky: 0,
+      // Boulder spin-out (§6.6): seconds left of the whip + its direction
+      spin: 0, spinDir: 1,
       wpIndex: spawn.wp,
       damage: 0,
       crashCooldown: 0,
@@ -982,6 +1063,16 @@ function updateTraffic(scene, traffic, locals, dt) {
   for (let i = 0; i < traffic.length; i++) {
     const ai = traffic[i];
     if (!ai.brain) ai.brain = trafficBrainFresh();
+
+    // Boulder spin-out (§6.6): a struck traffic car whips around, out of
+    // control — its heading is forced by the spin rate and the normal
+    // steering/avoidance is skipped while it spins. vx/vy are recomputed
+    // from the (rotating) heading below, so the car swings out in an arc.
+    const spinning = (ai.spin || 0) > 0;
+    if (spinning) {
+      ai.spin = Math.max(0, ai.spin - dt);
+      ai.heading += ai.spinDir * SPIN_RATE * dt;
+    }
 
     // errand brain (§6.8): patrol the loop, or route itself to the pump /
     // garage for fuel / repairs. It sets the aim point + a speed cap; this
@@ -1107,7 +1198,7 @@ function updateTraffic(scene, traffic, locals, dt) {
 
     if (adhering) avoid = 0; // back on track: no more bulging until on dirt
     diff += avoid;
-    ai.heading += Phaser.Math.Clamp(diff, -turnRate * dt, turnRate * dt);
+    if (!spinning) ai.heading += Phaser.Math.Clamp(diff, -turnRate * dt, turnRate * dt);
 
     const targetSpeed = ai.cruise * slow * (1 - ai.damage * 0.3)
       * (ai.cap == null ? 1 : ai.cap)

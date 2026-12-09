@@ -126,6 +126,9 @@ function createRemoteManager(scene) {
       if (abOn) entity.sprite.setTint(entity.car === 'car_boulder' ? 0xffd24a : 0x9adcf0);
       else entity.sprite.clearTint();
     }
+    // Mosey's silk ride (§6.6) makes the remote car see-through too, matching
+    // the local treatment in cars.js
+    entity.container.setAlpha(abOn && entity.car === 'car_mosey' ? 0.45 : 1);
   }
 
   function applyAi(info) {

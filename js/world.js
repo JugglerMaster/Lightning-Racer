@@ -55,6 +55,24 @@ const RACE_GATES = [
   { x: 350,  y: 400 },
 ];
 
+// Course markings (§6.4): each gate is drawn as a straight marking across the
+// road instead of a ring. Mid-leg gates (G0 finish, G3 checkpoint) run
+// perpendicular to travel across the full road band; corner gates (G1, G2,
+// G4, G5) are diagonal bands cutting across the 100x100 corner overlap,
+// outer corner to inner corner, so every leg is crossed exactly once.
+const GATE_LINES = [
+  { x1: 1400, y1: 350,  x2: 1400, y2: 450  }, // G0 finish: across the top road
+  { x1: 3000, y1: 350,  x2: 2900, y2: 450  }, // G1: top-right corner diagonal
+  { x1: 3000, y1: 1850, x2: 2900, y2: 1750 }, // G2: bottom-right corner diagonal
+  { x1: 1600, y1: 1750, x2: 1600, y2: 1850 }, // G3: across the bottom road
+  { x1: 300,  y1: 1850, x2: 400,  y2: 1750 }, // G4: bottom-left corner diagonal
+  { x1: 300,  y1: 350,  x2: 400,  y2: 450  }, // G5: top-left corner diagonal
+];
+
+// Finish band: ~one car thick (the sprite is 22x36) spanning the road width,
+// centred on the G0 line — a checkered strip of alternating dark/pale cells
+const FINISH_BAND = { x: 1384, y: 350, w: 32, h: 100, cellW: 16, cellH: 20 };
+
 // 0,0 is centred on each building's texture.
 const BUILDINGS = [
   { key: 'gas_station',   x: 1300, y: 880,  w: 96, h: 64, label: 'GAS STATION',   refuel: true },
@@ -144,7 +162,7 @@ function terrainAt(x, y) {
 function world() {
   return {
     WORLD, ROAD, DRIVEWAYS, FOUNTAIN_ROAD, FOUNTAIN, BUILDINGS, INTERACT,
-    RACE_GATES, PARKED_CARS, DESERT_PROPS, AI_WAYPOINTS, AI_SPAWN,
+    RACE_GATES, GATE_LINES, FINISH_BAND, PARKED_CARS, DESERT_PROPS, AI_WAYPOINTS, AI_SPAWN,
     terrainAt, roadBands,
   };
 }
