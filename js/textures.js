@@ -149,6 +149,8 @@ function drawCarShape(ctx, w, h, p, shape) {
     fill(ctx, 15, 1, 3, 2, hl);
     fill(ctx, 3, 34, 4, 2, tail);
     fill(ctx, 15, 34, 4, 2, tail);
+
+    drawGlyph(ctx, '8', 9, 12, stripe); // #8 on the cab roof, clear of the bed rail
   } else if (shape === 'jeep') {
     // Ridge: boxy off-roader, roof rack, spare tire on the tailgate
     fill(ctx, 2, 0, 18, 36, outline);
@@ -176,6 +178,40 @@ function drawCarShape(ctx, w, h, p, shape) {
     fill(ctx, 15, 1, 3, 2, hl);
     fill(ctx, 3, 34, 3, 2, tail);
     fill(ctx, 16, 34, 3, 2, tail);
+
+    // #13 stencilled over the roof-rack bars. Cream, not the brown stripe:
+    // the stripe is too dark against the green body to read (PLAN.md §8).
+    drawGlyph(ctx, '1', 7, 16, hl);
+    drawGlyph(ctx, '3', 12, 16, hl);
+  } else if (shape === 'sparkle') {
+    // Sparkle (§7): the racer silhouette in purple with #5 — a bespoke fifth
+    // shape is a stretch; the roster already reads by colour.
+    fill(ctx, 4, 0, 14, 36, outline);
+    fill(ctx, 3, 3, 16, 30, outline);
+    fill(ctx, 2, 7, 18, 22, outline);
+
+    fill(ctx, 5, 1, 12, 34, body);
+    fill(ctx, 4, 4, 14, 28, body);
+    fill(ctx, 3, 8, 16, 20, body);
+
+    fill(ctx, 10, 2, 2, 9, stripe);
+    fill(ctx, 10, 26, 2, 6, stripe);
+    fill(ctx, 5, 7, 12, 4, win);
+    fill(ctx, 5, 25, 12, 3, win);
+    fill(ctx, 4, 12, 1, 10, win);
+    fill(ctx, 17, 12, 1, 10, win);
+
+    fill(ctx, 2, 31, 18, 2, outline);
+    fill(ctx, 3, 31, 16, 1, body);
+    fill(ctx, 8, 29, 2, 2, outline);
+    fill(ctx, 12, 29, 2, 2, outline);
+
+    fill(ctx, 4, 1, 3, 2, hl);
+    fill(ctx, 15, 1, 3, 2, hl);
+    fill(ctx, 3, 34, 4, 2, tail);
+    fill(ctx, 15, 34, 4, 2, tail);
+
+    drawGlyph(ctx, '5', 9, 16, stripe);
   } else {
     // Mosey: rounded sedan
     fill(ctx, 4, 0, 14, 36, outline);
@@ -199,6 +235,9 @@ function drawCarShape(ctx, w, h, p, shape) {
     fill(ctx, 15, 1, 3, 2, hl);
     fill(ctx, 3, 33, 4, 2, tail);
     fill(ctx, 15, 33, 4, 2, tail);
+
+    drawGlyph(ctx, '2', 7, 16, stripe);
+    drawGlyph(ctx, '1', 12, 16, stripe);
   }
 
   // wheels sit outside the body on both axles, far apart front-to-back
@@ -213,9 +252,20 @@ function drawCarShape(ctx, w, h, p, shape) {
   fill(ctx, 20, 13, 1, 2, outline);
 }
 
+// 3 x 5 px racing-number digits (rows top -> bottom). Kept identical to the
+// table in assets/cars/carkit.js -- both paths must agree or the baked and
+// fallback sprites would show different numbers.
 const GLYPHS = {
+  '0': ['111', '101', '101', '101', '111'],
+  '1': ['010', '110', '010', '010', '111'],
   '2': ['111', '001', '111', '100', '111'],
+  '3': ['111', '001', '111', '001', '111'],
+  '4': ['101', '101', '111', '001', '001'],
+  '5': ['111', '100', '111', '001', '111'],
+  '6': ['111', '100', '111', '101', '111'],
   '7': ['111', '001', '010', '010', '010'],
+  '8': ['111', '101', '111', '101', '111'],
+  '9': ['111', '101', '111', '001', '111'],
 };
 
 function drawGlyph(ctx, ch, x, y, color) {
@@ -519,7 +569,8 @@ function drawCarSprite(game, key, palette) {
   const base = key.startsWith('ai_') ? 'car_' + key.slice(3) : key;
   const shape = base === 'car_comet' ? 'racer'
     : base === 'car_boulder' ? 'pickup'
-    : base === 'car_ridge' ? 'jeep' : 'sedan';
+    : base === 'car_ridge' ? 'jeep'
+    : base === 'car_sparkle' ? 'sparkle' : 'sedan';
   const canvas = makeCanvas(22, 36);
   const ctx = ctx2d(canvas);
   drawCarShape(ctx, 22, 36, palette, shape);
@@ -581,7 +632,7 @@ function generateTextures(game) {
   drawPump(pmx, 24, 26);
   game.textures.addCanvas('pump', pump);
 
-  // 4 car variants
+  // 5 car variants
   drawCarSprite(game, 'car_comet', {
     outline: '#1a1a1a',
     body: '#d43f2f',
@@ -614,8 +665,17 @@ function generateTextures(game) {
     tire: '#2b2b2b',
     headlight: '#e8e2d4',
   });
+  drawCarSprite(game, 'car_sparkle', {
+    outline: '#1a1a1a',
+    body: '#a05ce8',
+    stripe: '#e8e2d4',
+    window: '#3d3d3d',
+    tire: '#2b2b2b',
+    headlight: '#e8e2d4',
+  });
 
-  // AI variants — same 4 models with color-variant palettes
+  // AI variants — same 4 models with color-variant palettes (no ai_sparkle:
+  // Sparkle traffic is an optional phase, PLAN.md §7)
   drawCarSprite(game, 'ai_comet', {
     outline: '#1a1a1a',
     body: '#2b4a6b',

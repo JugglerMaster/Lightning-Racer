@@ -3,7 +3,7 @@
 // Colours follow the car_boulder palette; `body` is a param so the ai_boulder traffic variant (#d4c4a4)
 // can reuse this asset.
 import * as THREE from 'three';
-import { OUTLINE, WINDOW, HEADLIGHT, TAIL, slab, merge, paintMaterial, mirrors, wheels, wheelClip } from './carkit.js';
+import { X, Z, OUTLINE, WINDOW, HEADLIGHT, TAIL, slab, merge, paintMaterial, mirrors, wheels, wheelClip, glyph } from './carkit.js';
 
 export const asset = {
   format: 1,
@@ -15,11 +15,12 @@ export const asset = {
 
 export const params = {
   body: { type: 'color', default: '#c8a878', label: 'Body' },
+  number: { type: 'boolean', default: true, label: 'Roof number' },
 };
 
 const BED = '#4a3327'; // bed interior, from the sprite
 
-export default function build({ body }) {
+export default function build({ body, number = true }) {
   const stripe = '#5d4030';
   const parts = [];
   const push = (x0, x1, z0, z1, y0, y1, c) => parts.push(slab(x0, x1, z0, z1, y0, y1, c));
@@ -48,6 +49,9 @@ export default function build({ body }) {
   push(-0.54, 0.54, 0.63, 0.99, 0.8, 0.84, WINDOW);
   both(0.54, 0.63, 0.0, 0.54, 0.8, 0.82, WINDOW);
   push(-0.09, 0.09, 0.99, 1.44, 0.8, 0.82, stripe);
+
+  // #8 on the cab roof between the windscreen and the bed divider (sprite (9,12)).
+  if (number) parts.push(...glyph('8', X(9), Z(12), 0.8, stripe));
 
   // Headlights on the bonnet, taillights on the rear deck behind the tailgate.
   both(0.36, 0.63, 1.44, 1.53, 0.8, 0.82, HEADLIGHT);

@@ -278,7 +278,7 @@ SPAWNS = [
     (350, 600, 0),
 ]
 
-VALID_CARS = {"car_comet", "car_boulder", "car_mosey", "car_ridge"}
+VALID_CARS = {"car_comet", "car_boulder", "car_mosey", "car_ridge", "car_sparkle"}
 
 
 def clamp(value: float, low: float, high: float) -> float:
@@ -735,6 +735,59 @@ class Game:
             if d > 1:
                 ai["kx"] = ai["kx"] + adx / d * 120
                 ai["ky"] = ai["ky"] + ady / d * 120
+
+    async def handle_gust(self, player: Player, data):
+        """Relay a Sparkle gust, sanity-clamped near the shooter (§7). There
+        is no damage path anywhere: the relay carries the push event, each
+        client applies it to the cars it owns, and this server applies the
+        decaying lateral impulse to its AI traffic itself."""
+        if not player.joined or not isinstance(data, dict):
+            return
+        x = clamp(number(data.get("x"), player.x), 0.0, float(WORLD_W))
+        y = clamp(number(data.get("y"), player.y), 0.0, float(WORLD_H))
+        dx, dy = x - player.x, y - player.y
+        distance = math.hypot(dx, dy)
+        if distance > BLAST_SANITY:
+            scale = BLAST_SANITY / distance
+            x = player.x + dx * scale
+            y = player.y + dy * scale
+        # normalise the gust heading; fall back to the shot direction, then
+        # straight up, so a malformed message can't nullify the push
+        hx = number(data.get("hx"), 0.0)
+        hy = number(data.get("hy"), 0.0)
+        hlen = math.hypot(hx, hy)
+        if hlen > 0.001:
+            hx, hy = hx / hlen, hy / hlen
+        else:
+            sdx, sdy = x - player.x, y - player.y
+            slen = math.hypot(sdx, sdy)
+            if slen > 1:
+                hx, hy = sdx / slen, sdy / slen
+            else:
+                hx, hy = 0.0, -1.0
+        await self.send_others(player, {
+            "t": "gust", "x": round(x, 1), "y": round(y, 1),
+            "hx": round(hx, 3), "hy": round(hy, 3), "by": player.id,
+        })
+        # AI traffic eats the gust server-side: the same lateral-away push
+        # applyGust gives the locals (110 px reach, forward cone, proximity
+        # scale, 0.4x forward component), via the decaying kx/ky impulse —
+        # no damage, no cruise change
+        for ai in self.ai:
+            adx = ai["x"] - x
+            ady = ai["y"] - y
+            d = math.hypot(adx, ady)
+            if d > 110 + AI_RADIUS:
+                continue
+            fwd = adx * hx + ady * hy
+            if fwd <= 0:
+                continue
+            scale = max(0.0, 1 - d / 110)
+            rx, ry = -hy, hx
+            side = 1 if (adx * rx + ady * ry) >= 0 else -1
+            push = 180 * scale
+            ai["kx"] = ai["kx"] + side * rx * push + hx * push * 0.4
+            ai["ky"] = ai["ky"] + side * ry * push + hy * push * 0.4
 
     # ------------------------------------------------------------- mode ticks
 
@@ -1450,6 +1503,8 @@ async def websocket_handler(request):
                         await game.handle_mode(player, data)
                     elif kind == "blast":
                         await game.handle_blast(player, data)
+                    elif kind == "gust":
+                        await game.handle_gust(player, data)
             elif message.type == WSMsgType.ERROR:
                 break
     except asyncio.TimeoutError:

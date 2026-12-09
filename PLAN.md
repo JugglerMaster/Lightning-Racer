@@ -609,7 +609,7 @@ boost flames, brake lights) and the touch on/off toggle remain queued.
 
 ---
 
-## 7. Sparkle — the purple gust car `[ ]`
+## 7. Sparkle — the purple gust car `[x]`
 
 Specified 2026-12-09 (user). A fifth roster car: **purple**, named
 **Sparkle**, with a **wind power that pushes cars out of its lane** so it can
@@ -721,7 +721,7 @@ Sparkle wins it on straightaways *and* clears the traffic in front of it.
 
 ---
 
-## 8. Racing numbers on every car `[ ]`
+## 8. Racing numbers on every car `[x]`
 
 Specified 2026-12-09 (user). Comet already wears **#27** (`drawCarShape`'s
 `racer` branch draws `drawGlyph('2', 7, 16)` + `drawGlyph('7', 12, 16)` in the

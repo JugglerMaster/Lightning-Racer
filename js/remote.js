@@ -51,6 +51,10 @@ function createRemoteManager(scene) {
       // timers; snapTimer suppresses effects right after a respawn teleport
       sk: false, dmg: 0, ab: false,
       dustTimer: 0, skidTimer: 0, smokeTimer: 0, snapTimer: 0,
+      // GUST push (§7): decaying position impulse from a relayed gust —
+      // a visual prediction until the victim's own pushed position arrives
+      // in a snapshot (mirrors the locals' gkx/gky in cars.js)
+      gkx: 0, gky: 0,
     };
   }
 
@@ -118,13 +122,21 @@ function createRemoteManager(scene) {
     entity.dmg = Number(info.dmg) || 0;
 
     // ability glow (§6.6): the state sync carries the `ab` flag — Boulder
-    // glows gold while charging, Mosey blue while silk riding (and Comet
-    // flashes blue through his 0.3 s nitro i-frames)
+    // glows gold while charging, Sparkle lavender while gusting, Mosey blue
+    // while silk riding (and Comet flashes blue through his 0.3 s nitro
+    // i-frames)
     const abOn = !!info.ab;
     if (abOn !== entity.ab) {
       entity.ab = abOn;
-      if (abOn) entity.sprite.setTint(entity.car === 'car_boulder' ? 0xffd24a : 0x9adcf0);
-      else entity.sprite.clearTint();
+      if (abOn) {
+        entity.sprite.setTint(
+          entity.car === 'car_boulder' ? 0xffd24a
+            : entity.car === 'car_sparkle' ? 0xd9b8ff
+              : 0x9adcf0
+        );
+      } else {
+        entity.sprite.clearTint();
+      }
     }
     // Mosey's silk ride (§6.6) makes the remote car see-through too, matching
     // the local treatment in cars.js
@@ -289,6 +301,18 @@ function createRemoteManager(scene) {
     const k = 1 - Math.exp(-dt * 18);
     for (const entity of players.values()) {
       step(entity, k);
+      // GUST push (§7): a relayed gust shoves the proxy sideways at the
+      // position level — the same decaying impulse the locals take — until
+      // the victim's own pushed position arrives in a snapshot
+      if (entity.gkx || entity.gky) {
+        entity.x += entity.gkx * dt;
+        entity.y += entity.gky * dt;
+        entity.container.x = entity.x;
+        entity.container.y = entity.y;
+        const decay = Math.exp(-3.5 * dt);
+        entity.gkx *= decay;
+        entity.gky *= decay;
+      }
       entity.tag.x = entity.x;
       entity.tag.y = entity.y - 26;
       if (entity.snapTimer > 0) entity.snapTimer -= dt;
@@ -317,6 +341,30 @@ function createRemoteManager(scene) {
     return [...ai.values()].map((a) => ({ x: a.x, y: a.y }));
   }
 
+  // GUST push (§7): nudge remote proxies with the same lateral-away impulse
+  // applyGust in cars.js gives the locals — mirrors its 110 px reach,
+  // forward cone, proximity scale and 0.4x forward component. The shooter's
+  // own proxy is skipped: a car never pushes itself.
+  function pushFromGust(x, y, hx, hy, byId) {
+    const rx = -hy;
+    const ry = hx;
+    for (const entity of players.values()) {
+      if (byId && entity.id === byId) continue;
+      const relx = entity.x - x;
+      const rely = entity.y - y;
+      const d = Math.hypot(relx, rely);
+      if (d > 110 + 14) continue;
+      const fwd = relx * hx + rely * hy;
+      if (fwd <= 0) continue;
+      const scale = Math.max(0, 1 - d / 110);
+      const lat = relx * rx + rely * ry;
+      const side = lat >= 0 ? 1 : -1;
+      const push = 180 * scale;
+      entity.gkx = (entity.gkx || 0) + side * rx * push + hx * push * 0.4;
+      entity.gky = (entity.gky || 0) + side * ry * push + hy * push * 0.4;
+    }
+  }
+
   function clear() {
     for (const entity of [...players.values()]) destroyPlayer(entity);
     for (const entity of [...ai.values()]) destroyAi(entity);
@@ -341,6 +389,7 @@ function createRemoteManager(scene) {
     playerList,
     row: (id) => (id ? latest.get(id) || null : null),
     aiDots,
+    pushFromGust,
     clear,
     get playerCount() { return players.size; },
     get aiCount() { return ai.size; },

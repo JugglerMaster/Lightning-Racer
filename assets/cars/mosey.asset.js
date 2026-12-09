@@ -3,7 +3,7 @@
 // Softer volumes than the other cars, to match the rounded sprite; `body` is a param so the ai_mosey
 // traffic variant (#6b8a9a) can reuse this asset.
 import * as THREE from 'three';
-import { OUTLINE, WINDOW, HEADLIGHT, TAIL, slab, rbox, merge, paintMaterial, mirrors, wheels, wheelClip } from './carkit.js';
+import { X, Z, OUTLINE, WINDOW, HEADLIGHT, TAIL, slab, rbox, merge, paintMaterial, mirrors, wheels, wheelClip, glyph } from './carkit.js';
 
 export const asset = {
   format: 1,
@@ -15,9 +15,10 @@ export const asset = {
 
 export const params = {
   body: { type: 'color', default: '#3d5d6b', label: 'Body' },
+  number: { type: 'boolean', default: true, label: 'Roof number' },
 };
 
-export default function build({ body }) {
+export default function build({ body, number = true }) {
   const stripe = '#e8e2d4';
   const parts = [];
   const push = (x0, x1, z0, z1, y0, y1, c) => parts.push(slab(x0, x1, z0, z1, y0, y1, c));
@@ -47,6 +48,9 @@ export default function build({ body }) {
   push(-0.54, 0.54, 0.45, 0.9, 0.78, 0.82, WINDOW);
   push(-0.54, 0.54, -0.81, -0.54, 0.78, 0.82, WINDOW);
   both(0.54, 0.63, -0.36, 0.36, 0.78, 0.8, WINDOW);
+
+  // #21 on the roof between the windscreen and the rear window (sprite (7,16)/(12,16)).
+  if (number) parts.push(...glyph('2', X(7), Z(16), 0.78, stripe), ...glyph('1', X(12), Z(16), 0.78, stripe));
 
   // Headlights on the nose, taillights on the boot.
   both(0.3, 0.48, 1.48, 1.55, 0.74, 0.76, HEADLIGHT);

@@ -15,9 +15,10 @@ export const asset = {
 
 export const params = {
   body: { type: 'color', default: '#d43f2f', label: 'Body' },
+  number: { type: 'boolean', default: true, label: 'Roof number' },
 };
 
-export default function build({ body }) {
+export default function build({ body, number = true }) {
   const stripe = '#e8e2d4';
   const parts = [];
   const push = (x0, x1, z0, z1, y0, y1, c) => parts.push(slab(x0, x1, z0, z1, y0, y1, c));
@@ -46,10 +47,11 @@ export default function build({ body }) {
   push(-0.72, 0.72, -1.17, -1.35, 0.66, 0.72, body);
   both(0.09, 0.27, -1.08, -1.17, 0.3, 0.6, OUTLINE);
 
-  // Centre stripes and the #27 roof glyphs (sprite (10,2,2,9), (10,26,2,6), glyphs at (7,16)/(12,16)).
+  // Centre stripes and the #27 roof glyphs (sprite (10,2,2,9), (10,26,2,6), glyphs at (7,16)/(12,16));
+  // the `number` param suppresses them for prop renders.
   push(-0.09, 0.09, 0.63, 1.44, 0.6, 0.615, stripe);
   push(-0.09, 0.09, -1.26, -0.72, 0.6, 0.615, stripe);
-  parts.push(...glyph('2', X(7), Z(16), 0.6, stripe), ...glyph('7', X(12), Z(16), 0.6, stripe));
+  if (number) parts.push(...glyph('2', X(7), Z(16), 0.6, stripe), ...glyph('7', X(12), Z(16), 0.6, stripe));
 
   // Glass: windshield, rear window, side strips (sprite y 7..11, 25..28, 12..22). Taller than the
   // stripes so it wins where they overlap.

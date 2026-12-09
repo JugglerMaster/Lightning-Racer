@@ -232,12 +232,14 @@ function buildWorld(scene) {
 const FM_HOLD = 5; // seconds of E held to activate the selected item
 const FM_LABELS = ['RACE', 'TAG', 'STOP', 'RESTART'];
 
-// the touch overlay's 1-4 buttons double as menu selectors while the panel
-// is open — relabel them so the mapping is obvious on a phone
+// the touch overlay's 1-5 buttons double as menu selectors while the panel
+// is open — relabel them so the mapping is obvious on a phone. The fountain
+// menu keeps 1-4 mode selectors; the fifth button goes inert (blank) while
+// the panel is open, and its press is drained in updateFountainMenu
 function relabelTouchCars(open) {
   if (!document.documentElement.classList.contains('touch-mode')) return;
-  const labels = open ? ['RACE', 'TAG', 'STOP', 'RST'] : ['1', '2', '3', '4'];
-  for (let i = 0; i < 4; i++) {
+  const labels = open ? ['RACE', 'TAG', 'STOP', 'RST', ''] : ['1', '2', '3', '4', '5'];
+  for (let i = 0; i < 5; i++) {
     const el = document.querySelector('[data-touch="car' + (i + 1) + '"]');
     if (el) el.textContent = labels[i];
   }
@@ -385,6 +387,9 @@ function updateFountainMenu(scene, local, dt, interact, speed, hud) {
       if (window.DustAudio) DustAudio.blip(560 + i * 70, { level: 0.14, duration: 0.05 });
     }
   }
+  // the fifth key isn't a menu selector — drain it so the press can't leak
+  // out and swap cars the moment the menu closes
+  inp.pressed('car5');
 
   const binds = DustKeys.bindsFor(local.seat);
   const interactName = prettyKeyName(binds.interact.code);
@@ -469,7 +474,7 @@ function handleInteractions(scene, local, dt) {
   }
   closeFountainMenu(scene, local);
 
-  const carKeys = ['car1', 'car2', 'car3', 'car4'];
+  const carKeys = ['car1', 'car2', 'car3', 'car4', 'car5'];
   const canSwitch = nearMech && speed <= 45;
   if (!canSwitch) {
     // drain presses so arriving at the shop never auto-switches a car
@@ -731,6 +736,20 @@ class DustValleyScene extends Phaser.Scene {
       frequency: -1,
     }).setDepth(9);
 
+    // gust surge (§7): pale lavender wind streaks fanning out ahead of
+    // Sparkle while the 0.4 s ability window is up
+    this.gustStreaks = this.add.particles(0, 0, 'dust', {
+      lifespan: 300,
+      speed: { min: 90, max: 200 },
+      angle: { min: 0, max: 360 },
+      scale: { start: 1, end: 0 },
+      alpha: { start: 0.75, end: 0 },
+      tint: [0xd9b8ff, 0xc9a6f5, 0xeadcff],
+      blendMode: 'ADD',
+      quantity: 1,
+      frequency: -1,
+    }).setDepth(9);
+
     // fountain shimmer: soft blue sparkles rising off the water (§6.1)
     this.fountainShimmer = this.add.particles(FOUNTAIN.x, FOUNTAIN.y, 'dust', {
       lifespan: 900,
@@ -832,6 +851,9 @@ class DustValleyScene extends Phaser.Scene {
     // cannon blasts are world events: one shared handler, applied to every
     // local seat by applyBlast()
     if (seat === 0) net.on('blast', (msg) => this.onNetBlast(msg));
+    // gusts (§7) are world events too: one shared handler, applied to every
+    // local seat and remote proxy by applyGust()/pushFromGust()
+    if (seat === 0) net.on('gust', (msg) => this.onNetGust(msg));
     // fountain mode events (§6.2–6.5): scene-wide state, one handler each —
     // seat 0's connection is canonical, both seats see the same broadcasts
     if (seat === 0) {
@@ -861,6 +883,26 @@ class DustValleyScene extends Phaser.Scene {
     const mine = this.locals.some((l) => l.net && l.net.playerId === msg.by);
     if (!mine && this.blastBurst) this.blastBurst.emitParticleAt(x, y, 20);
     applyBlast(this, x, y, msg.by || null);
+  }
+
+  onNetGust(msg) {
+    const x = Number(msg.x);
+    const y = Number(msg.y);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+    // same hidden-tab rule as onNetBlast: no events while the physics loop
+    // is paused, or the push impulses pile up unseen
+    if (document.hidden) return;
+    const mine = this.locals.some((l) => l.net && l.net.playerId === msg.by);
+    // the shooter already saw its own streaks at fire time — only emit the
+    // visual here for everyone else
+    if (!mine && this.gustStreaks) this.gustStreaks.emitParticleAt(x, y, 14);
+    // the server normalises the heading before relaying; a malformed one
+    // nullifies the push rather than guessing a direction
+    const hx = Number(msg.hx);
+    const hy = Number(msg.hy);
+    if (!Number.isFinite(hx) || !Number.isFinite(hy)) return;
+    if (this.remotes) this.remotes.pushFromGust(x, y, hx, hy, msg.by || null);
+    applyGust(this, x, y, hx, hy, msg.by || null);
   }
 
   // ------------------------------------------------- fountain mode state (§6.2–6.5)

@@ -1,0 +1,78 @@
+// Sparkle — the purple gust car (js/cars.js ROSTER; reuses the 'racer' silhouette
+// in js/textures.js drawCarShape — PLAN.md §7: a bespoke fifth shape is a stretch).
+// Rebuilt as a 3D block model on the sprite grid (see carkit.js): 22 x 36 px,
+// 1 px = 0.09 m, nose at +Z. Colours follow the car_sparkle palette; `body` is a
+// param so traffic variants could reuse this asset.
+import * as THREE from 'three';
+import { X, Z, OUTLINE, WINDOW, HEADLIGHT, TAIL, slab, merge, paintMaterial, mirrors, wheels, wheelClip, glyph } from './carkit.js';
+
+export const asset = {
+  format: 1,
+  type: 'vehicle',
+  name: 'Sparkle',
+  tags: ['lightning-racer', 'car', 'racer'],
+  budget: { triangles: 3000, materials: 2 },
+};
+
+export const params = {
+  body: { type: 'color', default: '#a05ce8', label: 'Body' },
+  number: { type: 'boolean', default: true, label: 'Roof number' },
+};
+
+export default function build({ body, number = true }) {
+  const stripe = '#e8e2d4';
+  const parts = [];
+  const push = (x0, x1, z0, z1, y0, y1, c) => parts.push(slab(x0, x1, z0, z1, y0, y1, c));
+  // The same box mirrored to both sides of the centreline.
+  const both = (x0, x1, z0, z1, y0, y1, c) => {
+    push(-x1, -x0, z0, z1, y0, y1, c);
+    push(x0, x1, z0, z1, y0, y1, c);
+  };
+
+  // Sprite silhouette: a 14 px nose widening to 18 px, tapering to the tail. The dark slab is the
+  // 1 px outline; the body sits 0.09 m inside it (1 px) so the rim reads from above.
+  const sections = [
+    [1.62, 1.35, 0.63, 0.54], // nose tip (sprite y 0..3)
+    [1.35, 0.99, 0.72, 0.63], // y 3..7
+    [0.99, -0.99, 0.81, 0.72], // widest (y 7..29)
+    [-0.99, -1.44, 0.63, 0.54], // tail (y 29..35; slab runs on to -1.62 for the taillights)
+  ];
+  for (const [z0, z1, half, bodyHalf] of sections) {
+    push(-half, half, z1, z0, 0.2, 0.44, OUTLINE);
+    push(-bodyHalf, bodyHalf, z1, z0, 0.26, 0.6, body);
+  }
+  push(-0.63, 0.63, -1.35, -1.62, 0.2, 0.44, OUTLINE); // tail slab, behind the body
+
+  // Rear wing on two posts (sprite y 29..33).
+  push(-0.81, 0.81, -1.17, -1.35, 0.56, 0.68, OUTLINE);
+  push(-0.72, 0.72, -1.17, -1.35, 0.66, 0.72, body);
+  both(0.09, 0.27, -1.08, -1.17, 0.3, 0.6, OUTLINE);
+
+  // Centre stripes and the #5 roof glyph (sprite (10,2,2,9), (10,26,2,6), glyph at (9,16)); the
+  // `number` param suppresses it for prop renders.
+  push(-0.09, 0.09, 0.63, 1.44, 0.6, 0.615, stripe);
+  push(-0.09, 0.09, -1.26, -0.72, 0.6, 0.615, stripe);
+  if (number) parts.push(...glyph('5', X(9), Z(16), 0.6, stripe));
+
+  // Glass: windshield, rear window, side strips (sprite y 7..11, 25..28, 12..22). Taller than the
+  // stripes so it wins where they overlap.
+  push(-0.54, 0.54, 0.63, 0.99, 0.6, 0.64, WINDOW);
+  push(-0.54, 0.54, -0.9, -0.63, 0.6, 0.64, WINDOW);
+  both(0.54, 0.63, -0.36, 0.54, 0.6, 0.62, WINDOW);
+
+  // Head and tail lights.
+  both(0.36, 0.54, 1.44, 1.53, 0.6, 0.62, HEADLIGHT);
+  both(0.36, 0.63, -1.62, -1.44, 0.44, 0.47, TAIL);
+  parts.push(...mirrors());
+
+  const root = new THREE.Group();
+  root.name = 'sparkle';
+  const mat = paintMaterial();
+  const shell = new THREE.Mesh(merge(parts), mat);
+  shell.name = 'shell';
+  root.add(shell);
+  for (const g of wheels(mat, 0.99, -0.54)) root.add(g);
+  return root;
+}
+
+export const clips = { wheels: wheelClip() };

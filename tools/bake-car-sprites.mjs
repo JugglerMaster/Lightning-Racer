@@ -25,17 +25,21 @@ const OUT = join(ROOT, 'js', 'car-sprites.js');
 const SPRITE_W = 22, SPRITE_H = 36;
 const RENDER_SIZE = 512;
 
-// key, asset source, optional body param override (AI traffic + parked greys)
+// key, asset source, optional body/set param overrides (AI traffic colours,
+// parked greys + number suppression)
 const SPRITES = [
   { key: 'car_comet', asset: 'comet' },
   { key: 'car_boulder', asset: 'boulder' },
   { key: 'car_mosey', asset: 'mosey' },
   { key: 'car_ridge', asset: 'ridge' },
+  { key: 'car_sparkle', asset: 'sparkle' },
   { key: 'ai_comet', asset: 'comet', body: '#2b4a6b' },
   { key: 'ai_boulder', asset: 'boulder', body: '#d4c4a4' },
   { key: 'ai_mosey', asset: 'mosey', body: '#6b8a9a' },
   { key: 'ai_ridge', asset: 'ridge', body: '#4a6b3d' },
-  { key: 'parked_car', asset: 'mosey', body: '#9a9a9a' },
+  // Grey Mosey re-render with the #21 suppressed: a generic prop, not a
+  // roster car (PLAN.md §8 -- the parked car stays plain).
+  { key: 'parked_car', asset: 'mosey', body: '#9a9a9a', set: { number: 'false' } },
 ];
 
 // ---- PNG decode (8-bit RGBA only, which is all skap writes) ----
@@ -181,6 +185,7 @@ function bake(spec, tmpDir) {
   const png = join(tmpDir, `${spec.key}.png`);
   let cmd = `skap render assets/cars/${spec.asset}.asset.js --views top --size ${RENDER_SIZE} --out "${png}"`;
   if (spec.body) cmd += ` --set body=${spec.body}`;
+  for (const [name, value] of Object.entries(spec.set || {})) cmd += ` --set ${name}=${value}`;
   execSync(cmd, { cwd: ROOT, stdio: 'pipe' });
 
   const img = decodePNG(readFileSync(png));

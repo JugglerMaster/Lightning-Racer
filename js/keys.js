@@ -22,11 +22,12 @@ const KEYBOARD_ACTIONS = [
   { action: 'car2',        label: 'Car 2',           code: 'Digit2',    group: 'World & Cars' },
   { action: 'car3',        label: 'Car 3',           code: 'Digit3',    group: 'World & Cars' },
   { action: 'car4',        label: 'Car 4',           code: 'Digit4',    group: 'World & Cars' },
+  { action: 'car5',        label: 'Car 5',           code: 'Digit5',    group: 'World & Cars' },
   { action: 'mute',        label: 'Mute Sound',      code: 'KeyM',      group: 'System', edge: true },
 ];
 
 // seat-2 defaults: everything fits the left hand on WASD and avoids the
-// keys seat 1 already uses (car select 1-4 and mute M stay shared)
+// keys seat 1 already uses (car select 1-5 and mute M stay shared)
 const SEAT_2_BINDS = {
   up: 'KeyW', down: 'KeyS', left: 'KeyA', right: 'KeyD',
   boost: 'KeyQ', handbrake: 'KeyC',

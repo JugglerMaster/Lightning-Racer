@@ -3,8 +3,16 @@
 // API, so the game keeps its no-asset setup.
 //
 // - One engine voice per car type, driven by speed/throttle each frame.
-// - Layered crash crunch that scales with impact and can be positioned in
-//   stereo for nearby multiplayer crashes.
+//   The main oscillator is a PeriodicWave built from per-car harmonic
+//   tables (additive synthesis), not a raw saw/square.
+// - Pink noise (not white) for engine/boost/crash textures — it reads as
+//   grit and rumble instead of radio static.
+// - Layered crash: bright impact crack, pink-noise crunch, body thud and an
+//   inharmonic clank bank (non-integer partial ratios, per-hit detune),
+//   scaled by impact and positioned in stereo for nearby crashes.
+// - Small procedural convolution reverb (generated impulse response) adds
+//   a touch of desert air to everything.
+// - 2P mode pans each engine over its own half of the split screen.
 // - M mutes; the choice is remembered in localStorage.
 
 const DustAudio = (() => {
@@ -24,6 +32,8 @@ const DustAudio = (() => {
       noiseIdle: 0.003, noiseFull: 0.048,
       noiseFilterMin: 900, noiseFilterMax: 3900,
       lfoRate: 0, lfoDepth: 0,
+      // additive voice: 16 harmonics, gentle rolloff, resonant bump at h4
+      wave: { count: 16, rolloff: 1.25, peak: 4, peakGain: 1.5 },
       crash: { thudHi: 138, thudLo: 46, filterHi: 4300, filterLo: 430, clank: 2600, length: 0.30 },
     },
     car_boulder: {
@@ -36,6 +46,8 @@ const DustAudio = (() => {
       noiseIdle: 0.016, noiseFull: 0.075,
       noiseFilterMin: 300, noiseFilterMax: 1200,
       lfoRate: 9, lfoDepth: 0.014,
+      // thick and lopey: few harmonics, steep rolloff, bump at h2
+      wave: { count: 9, rolloff: 1.9, peak: 2, peakGain: 1.4 },
       crash: { thudHi: 96, thudLo: 32, filterHi: 1900, filterLo: 220, clank: 1200, length: 0.37 },
     },
     car_mosey: {
@@ -48,6 +60,8 @@ const DustAudio = (() => {
       noiseIdle: 0.002, noiseFull: 0.026,
       noiseFilterMin: 700, noiseFilterMax: 2600,
       lfoRate: 0, lfoDepth: 0,
+      // smooth and rounded: medium harmonic stack
+      wave: { count: 12, rolloff: 1.5, peak: 3, peakGain: 1.45 },
       crash: { thudHi: 122, thudLo: 42, filterHi: 3100, filterLo: 340, clank: 2000, length: 0.28 },
     },
     car_ridge: {
@@ -60,7 +74,23 @@ const DustAudio = (() => {
       noiseIdle: 0.012, noiseFull: 0.095,
       noiseFilterMin: 500, noiseFilterMax: 2300,
       lfoRate: 12, lfoDepth: 0.008,
+      // rugged jeep: mid stack with a low-end bump
+      wave: { count: 10, rolloff: 1.6, peak: 2, peakGain: 1.5 },
       crash: { thudHi: 112, thudLo: 38, filterHi: 2700, filterLo: 300, clank: 1500, length: 0.34 },
+    },
+    car_sparkle: {
+      name: 'Sparkle',
+      idle: 72, redline: 330,
+      waveA: 'sawtooth', waveB: 'square', ratioB: 2.0, mixB: 0.14, detune: 5,
+      ratioSub: 0.5, mixSub: 0.05,
+      filterMin: 620, filterMax: 3800, filterQ: 4.5,
+      gainIdle: 0.034, gainRev: 0.082, gainThrottle: 0.029,
+      noiseIdle: 0.004, noiseFull: 0.044,
+      noiseFilterMin: 1000, noiseFilterMax: 4200,
+      lfoRate: 0, lfoDepth: 0,
+      // bright and light: clean stack, resonant bump up at h5
+      wave: { count: 16, rolloff: 1.3, peak: 5, peakGain: 1.4 },
+      crash: { thudHi: 150, thudLo: 50, filterHi: 4600, filterLo: 480, clank: 2900, length: 0.27 },
     },
   };
 
@@ -68,9 +98,12 @@ const DustAudio = (() => {
   let master = null;
   let sfxBus = null;
   let engineBus = null;
+  let convolver = null;
   const voices = []; // one engine voice per local seat; seat 2 built on demand
   const carKeys = ['car_comet'];
-  let noiseBuffer = null;
+  let whiteNoise = null;
+  let pinkNoise = null;
+  const waveCache = new Map(); // profile object -> PeriodicWave
   let muted = false;
   let volumeLevel = 1;
   let engineWanted = false;
@@ -126,12 +159,92 @@ const DustAudio = (() => {
     glide(master.gain, masterGain(), timeConstant || 0.05);
   }
 
+  function normalizeBuffer(data, frames) {
+    let peak = 0;
+    for (let i = 0; i < frames; i++) {
+      const v = Math.abs(data[i]);
+      if (v > peak) peak = v;
+    }
+    if (peak > 0) for (let i = 0; i < frames; i++) data[i] /= peak;
+  }
+
   function makeNoiseBuffer(audio, seconds) {
     const frames = Math.max(1, Math.floor(audio.sampleRate * seconds));
     const buffer = audio.createBuffer(1, frames, audio.sampleRate);
     const data = buffer.getChannelData(0);
     for (let i = 0; i < frames; i++) data[i] = Math.random() * 2 - 1;
     return buffer;
+  }
+
+  // pink noise (Paul Kellet's economical filter): -3 dB/octave tilt, so it
+  // reads as engine grit and rumble instead of the harsh static of white
+  function makePinkBuffer(audio, seconds) {
+    const frames = Math.max(1, Math.floor(audio.sampleRate * seconds));
+    const buffer = audio.createBuffer(1, frames, audio.sampleRate);
+    const data = buffer.getChannelData(0);
+    let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
+    for (let i = 0; i < frames; i++) {
+      const white = Math.random() * 2 - 1;
+      b0 = 0.99886 * b0 + white * 0.0555179;
+      b1 = 0.99332 * b1 + white * 0.0750759;
+      b2 = 0.98745 * b2 + white * 0.1538520;
+      b3 = 0.95021 * b3 + white * 0.3294216;
+      b4 = 0.84657 * b4 + white * 0.5683182;
+      b5 = -0.76168 * b5 - white * 0.0014070;
+      data[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.11;
+      b6 = white * 0.115926;
+    }
+    normalizeBuffer(data, frames);
+    return buffer;
+  }
+
+  // generated stereo impulse response for the convolution reverb: dark,
+  // fast-decaying noise — a hint of desert air, not a cathedral
+  function makeImpulse(audio, seconds, decay) {
+    const frames = Math.max(1, Math.floor(audio.sampleRate * seconds));
+    const buffer = audio.createBuffer(2, frames, audio.sampleRate);
+    for (let ch = 0; ch < 2; ch++) {
+      const data = buffer.getChannelData(ch);
+      let lp = 0;
+      for (let i = 0; i < frames; i++) {
+        const x = Math.random() * 2 - 1;
+        lp += (x - lp) * 0.35; // one-pole lowpass ~3.3 kHz: dusty tail
+        data[i] = lp * Math.pow(1 - i / frames, decay);
+      }
+    }
+    return buffer;
+  }
+
+  // soft-clip curve for the afterburner's gentle saturation
+  function makeDistortionCurve(amount) {
+    const n = 256;
+    const curve = new Float32Array(n);
+    const deg = Math.PI / 180;
+    for (let i = 0; i < n; i++) {
+      const x = (i * 2) / n - 1;
+      curve[i] = ((3 + amount) * x * 20 * deg) / (Math.PI + amount * Math.abs(x));
+    }
+    return curve;
+  }
+
+  // per-car additive waveform: harmonic amplitudes 1/k^rolloff with an
+  // optional resonant bump, normalized to the same peak as other oscillators
+  function getWave(audio, profile) {
+    if (!audio || !profile) return null;
+    let wave = waveCache.get(profile);
+    if (wave) return wave;
+    const cfg = profile.wave || { count: 12, rolloff: 1.5 };
+    const n = cfg.count || 12;
+    const real = new Float32Array(n + 1);
+    const imag = new Float32Array(n + 1);
+    for (let k = 1; k <= n; k++) {
+      let amp = 1 / Math.pow(k, cfg.rolloff || 1.5);
+      if (cfg.peak && k === cfg.peak) amp *= cfg.peakGain || 1.5;
+      imag[k] = amp;
+    }
+    wave = audio.createPeriodicWave(real, imag, { disableNormalization: false });
+    waveCache.set(profile, wave);
+    return wave;
   }
 
   function ensureContext() {
@@ -165,7 +278,22 @@ const DustAudio = (() => {
     compressor.connect(master);
     master.connect(ctx.destination);
 
-    noiseBuffer = makeNoiseBuffer(ctx, 1);
+    // tiny procedural room: both buses feed a generated impulse response at
+    // low send levels, so dry synth hits pick up a hint of desert air
+    convolver = ctx.createConvolver();
+    convolver.buffer = makeImpulse(ctx, 0.55, 2.6);
+    const sfxSend = ctx.createGain();
+    sfxSend.gain.value = 0.16;
+    const engineSend = ctx.createGain();
+    engineSend.gain.value = 0.05;
+    sfxBus.connect(sfxSend);
+    engineBus.connect(engineSend);
+    sfxSend.connect(convolver);
+    engineSend.connect(convolver);
+    convolver.connect(master);
+
+    whiteNoise = makeNoiseBuffer(ctx, 1);
+    pinkNoise = makePinkBuffer(ctx, 1);
     return ctx;
   }
 
@@ -180,7 +308,10 @@ const DustAudio = (() => {
     if (voice.profileKey === key) return;
     voice.profileKey = key;
     voice.profile = profile;
-    voice.oscA.type = profile.waveA;
+    // additive harmonic stack per car; falls back to the legacy waveform
+    const wave = getWave(ctx, profile);
+    if (wave) voice.oscA.setPeriodicWave(wave);
+    else voice.oscA.type = profile.waveA;
     voice.oscB.type = profile.waveB;
     voice.oscB.detune.value = profile.detune;
     voice.gainB.gain.value = profile.mixB;
@@ -212,7 +343,7 @@ const DustAudio = (() => {
     engineGain.gain.value = 0;
 
     const noiseSrc = audio.createBufferSource();
-    noiseSrc.buffer = noiseBuffer || makeNoiseBuffer(audio, 1);
+    noiseSrc.buffer = pinkNoise || makePinkBuffer(audio, 1);
     noiseSrc.loop = true;
     const noiseFilter = audio.createBiquadFilter();
     noiseFilter.type = 'bandpass';
@@ -230,10 +361,17 @@ const DustAudio = (() => {
 
     // per-seat output stage: everything this voice makes (engine, after-
     // burner noise, whine) flows through here before hitting the shared bus,
-    // so 2P mode can duck each seat without touching the mix elsewhere
+    // so 2P mode can duck each seat without touching the mix elsewhere.
+    // The panner lets 2P place each engine over its own half of the screen.
     const out = audio.createGain();
     out.gain.value = 1;
-    out.connect(engineBus);
+    const panner = audio.createStereoPanner ? audio.createStereoPanner() : null;
+    if (panner) {
+      out.connect(panner);
+      panner.connect(engineBus);
+    } else {
+      out.connect(engineBus);
+    }
 
     oscA.connect(gainA);
     gainA.connect(mix);
@@ -254,7 +392,7 @@ const DustAudio = (() => {
 
     // afterburner: roaring noise layer for the boost, gated on its own gain
     const abSrc = audio.createBufferSource();
-    abSrc.buffer = noiseBuffer || makeNoiseBuffer(audio, 1);
+    abSrc.buffer = pinkNoise || makePinkBuffer(audio, 1);
     abSrc.loop = true;
     const abFilter = audio.createBiquadFilter();
     abFilter.type = 'bandpass';
@@ -263,8 +401,14 @@ const DustAudio = (() => {
     const abGain = audio.createGain();
     abGain.gain.value = 0;
 
+    // gentle soft-clip so the boost roar turns gritty at full tilt
+    const abShaper = audio.createWaveShaper();
+    abShaper.curve = makeDistortionCurve(12);
+    abShaper.oversample = '2x';
+
     abSrc.connect(abFilter);
-    abFilter.connect(abGain);
+    abFilter.connect(abShaper);
+    abShaper.connect(abGain);
     abGain.connect(out);
 
     // rocket whine: a detuned sawtooth under the boost noise
@@ -296,9 +440,9 @@ const DustAudio = (() => {
       mix, filter, engineGain,
       noiseSrc, noiseFilter, noiseGain,
       lfo, lfoDepth,
-      abSrc, abFilter, abGain,
+      abSrc, abFilter, abShaper, abGain,
       whineOsc, whineFilter, whineGain,
-      out,
+      out, panner,
       abWhooshUntil: 0,
       wasBoosting: false,
       profileKey: null,
@@ -336,12 +480,18 @@ const DustAudio = (() => {
   }
 
   // how many seats share the engine mix; 2P ducks each voice so the pair
-  // doesn't stack into clipping
+  // doesn't stack into clipping, and pans each engine over its own half of
+  // the split screen (seat 0 left, seat 1 right)
   function configure(seats) {
     const n = seats === 2 ? 2 : 1;
     const level = n === 2 ? 0.6 : 1;
-    for (const voice of voices) {
-      if (voice && voice.out) glide(voice.out.gain, level, 0.08);
+    for (let i = 0; i < voices.length; i++) {
+      const voice = voices[i];
+      if (!voice) continue;
+      if (voice.out) glide(voice.out.gain, level, 0.08);
+      if (!voice.panner) continue;
+      const pan = n === 2 && i < 2 ? (i === 0 ? -0.35 : 0.35) : 0;
+      glide(voice.panner.pan, pan, 0.1);
     }
   }
 
@@ -500,19 +650,40 @@ const DustAudio = (() => {
     }
 
     const duration = profile.crash.length * (0.75 + strength * 0.5);
+    const clank = profile.crash.clank * (0.9 + strength * 0.25);
 
-    // 1) gritty noise burst sweeping down
+    // 1) impact crack: a few ms of bright white noise — the transient that
+    //    makes the hit read as metal-on-metal instead of a dull bump
+    const crack = audio.createBufferSource();
+    crack.buffer = whiteNoise || makeNoiseBuffer(audio, 1);
+    crack.loop = true;
+    const crackFilter = audio.createBiquadFilter();
+    crackFilter.type = 'highpass';
+    crackFilter.frequency.value = Math.max(800, clank * 0.9);
+    crackFilter.Q.value = 0.7;
+    const crackGain = audio.createGain();
+    crackGain.gain.setValueAtTime(0.0001, now);
+    crackGain.gain.exponentialRampToValueAtTime(0.28 * strength, now + 0.003);
+    crackGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.02);
+    crack.connect(crackFilter);
+    crackFilter.connect(crackGain);
+    crackGain.connect(out);
+    crack.start(now);
+    crack.stop(now + 0.06);
+
+    // 2) gritty pink-noise crunch sweeping down — pink instead of white so
+    //    it reads as grit and rumble rather than radio static
     const noise = audio.createBufferSource();
-    noise.buffer = noiseBuffer;
+    noise.buffer = pinkNoise || makePinkBuffer(audio, 1);
     noise.loop = true;
     const noiseFilter = audio.createBiquadFilter();
     noiseFilter.type = 'lowpass';
     noiseFilter.frequency.setValueAtTime(profile.crash.filterHi, now);
     noiseFilter.frequency.exponentialRampToValueAtTime(profile.crash.filterLo, now + duration * 0.9);
-    noiseFilter.Q.value = 0.9;
+    noiseFilter.Q.value = 1.1;
     const noiseGain = audio.createGain();
     noiseGain.gain.setValueAtTime(0.0001, now);
-    noiseGain.gain.exponentialRampToValueAtTime(0.55 * strength, now + 0.01);
+    noiseGain.gain.exponentialRampToValueAtTime(0.42 * strength, now + 0.01);
     noiseGain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
     noise.connect(noiseFilter);
     noiseFilter.connect(noiseGain);
@@ -520,7 +691,7 @@ const DustAudio = (() => {
     noise.start(now);
     noise.stop(now + duration + 0.03);
 
-    // 2) low body thud
+    // 3) low body thud
     const thud = audio.createOscillator();
     thud.type = 'sine';
     thud.frequency.setValueAtTime(profile.crash.thudHi, now);
@@ -534,20 +705,27 @@ const DustAudio = (() => {
     thud.start(now);
     thud.stop(now + duration + 0.02);
 
-    // 3) short metallic clank
-    const clank = profile.crash.clank * (0.9 + strength * 0.25);
-    for (const [mult, level] of [[1, 0.10], [1.61, 0.055]]) {
+    // 4) inharmonic clank bank: real metal rings at non-integer partial
+    //    ratios, each with its own decay; a little random detune per hit so
+    //    repeated crashes don't sound identical
+    const partials = [
+      { mult: 1.00, level: 0.10, decay: 0.10 + strength * 0.05 },
+      { mult: 1.41, level: 0.06, decay: 0.08 },
+      { mult: 2.13, level: 0.038, decay: 0.06 },
+      { mult: 2.92, level: 0.024, decay: 0.045 },
+    ];
+    for (const p of partials) {
       const osc = audio.createOscillator();
       osc.type = 'triangle';
-      osc.frequency.setValueAtTime(clank * mult, now);
+      osc.frequency.setValueAtTime(clank * p.mult * (0.97 + Math.random() * 0.06), now);
       const gain = audio.createGain();
       gain.gain.setValueAtTime(0.0001, now);
-      gain.gain.exponentialRampToValueAtTime(level * strength, now + 0.004);
-      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.09 + strength * 0.07);
+      gain.gain.exponentialRampToValueAtTime(p.level * strength, now + 0.004);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + p.decay + strength * 0.04);
       osc.connect(gain);
       gain.connect(out);
       osc.start(now);
-      osc.stop(now + 0.24);
+      osc.stop(now + p.decay + 0.1);
     }
   }
 
@@ -588,7 +766,7 @@ const DustAudio = (() => {
     if (level <= 0.01) return;
 
     const noise = audio.createBufferSource();
-    noise.buffer = noiseBuffer || makeNoiseBuffer(audio, 1);
+    noise.buffer = pinkNoise || makePinkBuffer(audio, 1);
     const band = audio.createBiquadFilter();
     band.type = 'bandpass';
     band.Q.value = 1.1;
@@ -612,6 +790,12 @@ const DustAudio = (() => {
     const audio = ensureContext();
     if (!audio || audio.state !== 'running') return;
     const now = audio.currentTime;
+    // soften the square-wave bite so the fanfare reads bright, not piercing
+    const tone = audio.createBiquadFilter();
+    tone.type = 'lowpass';
+    tone.frequency.value = 2600;
+    tone.Q.value = 0.8;
+    tone.connect(sfxBus);
     const notes = [
       { f: 660, t: 0.00, d: 0.11 },
       { f: 880, t: 0.10, d: 0.11 },
@@ -626,7 +810,7 @@ const DustAudio = (() => {
       gain.gain.exponentialRampToValueAtTime(0.28, now + n.t + 0.01);
       gain.gain.exponentialRampToValueAtTime(0.0001, now + n.t + n.d);
       osc.connect(gain);
-      gain.connect(sfxBus);
+      gain.connect(tone);
       osc.start(now + n.t);
       osc.stop(now + n.t + n.d + 0.03);
     }
