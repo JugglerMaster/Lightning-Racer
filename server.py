@@ -70,13 +70,15 @@ def _course_ldtk():
     """Read course geometry from assets/course.ldtk — the same file the client
     boots from (see js/ldtk.js and tools/make-course-ldtk.mjs). Entity centres
     are px + size/2 (point entities pivot at 0.5). Returns
-    (gates, waypoints, w, h, wall) or None on any problem, in which case the
-    built-in constants above stay in force."""
+    (gates, waypoints, w, h, wall, bands) or None on any problem, in which case
+    the built-in constants above stay in force. bands is None when the roads
+    layer is missing, empty or lacks a full ring — the caller then keeps
+    _ROAD_BANDS_DEFAULT."""
     path = BASE / "assets" / "course.ldtk"
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         level = data["levels"][0]
-        gates, waypoints = [], []
+        gates, waypoints, bands = [], [], []
         for layer in level.get("layerInstances", []):
             name = layer.get("__identifier")
             for inst in layer.get("entityInstances", []):
@@ -88,10 +90,22 @@ def _course_ldtk():
                     gates.append((vals.get("index", 0), cx, cy))
                 elif name == "traffic" and inst.get("__identifier") == "Waypoint":
                     waypoints.append((vals.get("index", 0), cx, cy))
+                elif name == "roads":
+                    # RoadBand rects pivot at (0, 0), so px is the top-left
+                    # corner: the band is (px, width, height), not centred.
+                    bands.append((inst["px"][0], inst["px"][1],
+                                  inst["width"], inst["height"],
+                                  vals.get("band") or "driveway"))
         gates.sort()
         waypoints.sort()
         if not gates or not waypoints:
             return None
+        # All four ring bands must be present: update_ai steers by
+        # ROAD_BANDS[:4] and the client refuses a course missing any ring
+        # band (js/world.js applyCourse), so fall back to the defaults.
+        if not all(any(b[4] == n for b in bands)
+                   for n in ("top", "bottom", "left", "right")):
+            bands = []
         wall = WALL
         for f in level.get("fieldInstances", []):
             if f.get("__identifier") == "wall" and isinstance(f.get("__value"), (int, float)):
@@ -102,6 +116,7 @@ def _course_ldtk():
             int(level.get("pxWid", WORLD_W)),
             int(level.get("pxHei", WORLD_H)),
             wall,
+            bands or None,
         )
     except Exception as exc:  # missing/corrupt file: keep the defaults
         print(f"[course] assets/course.ldtk unavailable, using built-in constants: {exc}")
@@ -109,8 +124,9 @@ def _course_ldtk():
 
 
 _course = _course_ldtk()
+_ldtk_bands = None
 if _course:
-    RACE_GATES, AI_WAYPOINTS, WORLD_W, WORLD_H, WALL = _course
+    RACE_GATES, AI_WAYPOINTS, WORLD_W, WORLD_H, WALL, _ldtk_bands = _course
     print(f"[course] loaded assets/course.ldtk: {len(RACE_GATES)} gates, "
           f"{len(AI_WAYPOINTS)} waypoints, world {WORLD_W}x{WORLD_H}")
 
@@ -148,8 +164,11 @@ AI_DEFS = [
 ]
 
 # Dirt road bands, mirroring js/world.js roadBands() (ring + driveways +
-# fountain spurs). Used by the road-adhesion term in update_ai.
-ROAD_BANDS = [
+# fountain spurs). Used by the road-adhesion term in update_ai. Built-in
+# fallback; the .ldtk roads layer overrides it when it parses (see
+# _course_ldtk). The first four entries MUST be the ring bands: update_ai
+# reads ROAD_BANDS[:4] for adhesion and lane logic.
+_ROAD_BANDS_DEFAULT = [
     (300, 350, 2700, 100),    # top ring road
     (300, 1750, 2700, 100),   # bottom ring road
     (300, 350, 100, 1400),    # left ring road
@@ -162,6 +181,20 @@ ROAD_BANDS = [
     (1550, 1310, 100, 440),   # fountain spur (bottom)
     (1490, 1090, 220, 220),   # plaza band around the fountain
 ]
+
+
+def _ldtk_road_bands(parsed):
+    """Strip the band names and put the four ring bands (top, bottom, left,
+    right) first, then every other band in file order."""
+    rings = ("top", "bottom", "left", "right")
+    ring = [b for n in rings for b in parsed if b[4] == n]
+    rest = [b for b in parsed if b[4] not in rings]
+    return [b[:4] for b in ring + rest]
+
+
+ROAD_BANDS = _ldtk_road_bands(_ldtk_bands) if _ldtk_bands else _ROAD_BANDS_DEFAULT
+if _ldtk_bands:
+    print(f"[course] {len(ROAD_BANDS)} road bands from the roads layer")
 
 
 def road_at(x, y):
