@@ -92,6 +92,14 @@ const AI_LANE_RANGE = 60;     // |lat| within which lane logic applies (band hal
 const AI_LANE_DIFF = 34;      // lateral gap that counts as "same lane"
 const AI_LANE_SLOW = 0.85;    // leader slower than this share of my cruise = blocker
 
+// Phase C no-pass windows (mirror of server.py AI_NO_PASS_*): lane changes
+// are frozen near a merge point (a spur road meets the loop — exiting
+// service cars join traffic here) or a sharp corner, so a merging car always
+// meets a lane-stable wall of traffic and a lane change never swings a car
+// wide of a corner onto the sand. Radii in px from the derived graph node.
+const AI_NO_PASS_MERGE = 150;  // px around a merge point
+const AI_NO_PASS_CORNER = 110; // px around a sharp corner
+
 // Shared game state: scene-wide facts, not per-seat
 function createGameState() {
   return {
@@ -1541,13 +1549,23 @@ function updateTraffic(scene, traffic, locals, dt) {
     // slow cars would otherwise cause. Mirrors the server's update_ai.
     if (frame !== null) {
       ai.laneTimer = Math.max(0, ai.laneTimer - dt);
-      const here = ai.laneTarget > 0 ? blockedHome : blockedAway;
-      const there = ai.laneTarget > 0 ? blockedAway : blockedHome;
-      if (here && !there) {
-        ai.laneTarget = ai.laneTarget > 0 ? -AI_LANE_OFF : AI_LANE_OFF;
-        ai.laneTimer = AI_LANE_COMMIT;
-      } else if (!here && !blockedHome && ai.laneTimer <= 0) {
-        ai.laneTarget = AI_LANE_OFF;
+      // Phase C no-pass windows (mirror of the server's update_ai): freeze
+      // lane decisions near a merge point or a sharp corner — the car holds
+      // its committed lane. The lane-keeper below still steers toward it, so
+      // a car mid-change finishes the change instead of freezing between the
+      // lanes.
+      const noPass =
+        AI_GRAPH.mergeDist(ai.container.x, ai.container.y) < AI_NO_PASS_MERGE
+        || AI_GRAPH.sharpDist(ai.container.x, ai.container.y) < AI_NO_PASS_CORNER;
+      if (!noPass) {
+        const here = ai.laneTarget > 0 ? blockedHome : blockedAway;
+        const there = ai.laneTarget > 0 ? blockedAway : blockedHome;
+        if (here && !there) {
+          ai.laneTarget = ai.laneTarget > 0 ? -AI_LANE_OFF : AI_LANE_OFF;
+          ai.laneTimer = AI_LANE_COMMIT;
+        } else if (!here && !blockedHome && ai.laneTimer <= 0) {
+          ai.laneTarget = AI_LANE_OFF;
+        }
       }
       // Proportional lane-keeper: steer toward laneTarget in the band's
       // right frame. It self-nulls as the car converges (first-order, no

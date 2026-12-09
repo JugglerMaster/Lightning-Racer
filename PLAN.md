@@ -1035,11 +1035,42 @@ rewrites:
 - Verified: parity 7/7 OK, `npm test` 5/5, sim-ai patrol / convoy / damaged
   all pass (max block 3.2 s, max sustained contact 0.23 s).
 
-### Phase C — authored passing lanes / merge markers in LDtk `[ ]`
+### Phase C — merge yield + derived no-pass windows `[x]`
 
-Authored passing lanes and merge markers (plus spawn offsets) in the LDtk
-file so blind merges and driveway mouths get course knowledge, not just
-geometry.
+Landed 2026-12-09. Scope chosen: no authored fields, no schema changes —
+merge knowledge is *derived* from the same roadgraph layer, so it is
+automatically correct on any map (the original "author passing lanes /
+merge markers in LDtk" idea was dropped for this).
+
+- **Merge points** are derived: every loop node a non-through (spur) edge
+  touches is a merge point — where traffic off the loop (service exits,
+  future side roads) joins the patrol loop. On the current course that is
+  TC_GAS (gas apron) and BC (mech bay). **Sharp corners** come from the turn
+  angle between consecutive legs (> SLOW_TURN): BL / TL / TR / BR — the four
+  true ring corners; the other loop nodes are straight-through points.
+- **No-pass windows**: within `AI_NO_PASS_MERGE` (150 px) of a merge point
+  or `AI_NO_PASS_CORNER` (110 px) of a sharp corner, both lane brains freeze
+  lane *decisions* — a car holds its committed lane (the lane-keeper still
+  steers toward it, so a car mid-change finishes the change). A merging car
+  always meets a predictable, lane-stable wall of traffic, and a lane change
+  never swings a car wide of a corner onto the sand.
+- **Merge yield**: a car exiting service (post-service drive, both brains)
+  creeps at the mouth while loop traffic is within `AI_MERGE_R` (130 px) of
+  it — but only for `AI_MERGE_MAX` (4 s): an endless hold would deadlock the
+  bay / pump queue (one car per stop), so the timer bounds the wait, and the
+  loop traffic's own avoidance + second lane clear the creepers regardless.
+- Fixed along the way: a mid-exit goal re-route (critical fuel during the
+  exit drive) left `postService` stale — the exit crawl cap and the merge
+  yield latched onto the new errand route's start node.
+- Landed in: `js/roadgraph.js` (merges / sharp / mergeDist / sharpDist),
+  `js/cars.js` (no-pass gate), `js/trafficbrain.js` (merge yield), the
+  `server.py` mirror (`_graph_compile` + update_ai lane gate + exit yield),
+  `tools/check-parity.mjs` + `tools/dump-course-state.py` (merges/sharp
+  parity surface). No course regeneration — no schema change.
+- Verified: parity 7/7 OK (graph check now diffs merges + sharp flags),
+  `npm test` 5/5, sim-ai patrol / convoy / damaged all pass (max sustained
+  contact 0.23 s, max block 3.3 s); a yield-on/off A/B probe confirms the
+  yield fires (busy frames extend the mouth-zone dwell) and never deadlocks.
 
 ---
 
@@ -1063,10 +1094,9 @@ geometry.
 10. ~~**8 Racing numbers on every car**~~ — done (landed alongside §7)
 11. ~~**9 Blaze — the flying orange hot rod**~~ — done (roster slot 6, #88,
     FLIGHT ability + flight probe)
-12. **10 AI brains: lanes, corners, passing** — Phase A (lane-indexed
-    following) and Phase B (LDtk road graph: derived patrol loop,
-    automatic corner slow, graph BFS errands) done; Phase C (passing lanes /
-    merge markers) rides the same graph layer + parity check
+12. ~~**10 AI brains: lanes, corners, passing**~~ — done (Phase A
+    lane-indexed following, Phase B LDtk road graph, Phase C derived merge
+    yield + no-pass windows; all verified via parity + sim-ai)
 
 ## Verification checklist (per feature)
 

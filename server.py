@@ -228,6 +228,30 @@ def _graph_compile(g):
         loop_s.append(loop_s[i - 1] + math.hypot(loop[i]["x"] - loop[i - 1]["x"],
                                                  loop[i]["y"] - loop[i - 1]["y"]))
 
+    # ---- Phase C: merge points + sharp corners (no-pass windows) ----
+    # Mirror of js/roadgraph.js compile(): a merge point is a loop node a
+    # non-through (spur) edge touches — where road traffic that is not on the
+    # loop joins the patrol loop. A sharp corner is a loop node whose heading
+    # changes by more than _SLOW_TURN between the legs meeting there. Both
+    # feed the no-pass windows that freeze lane changes near them. merge_names
+    # is sorted so the parity dump compares a stable order.
+    merge_names = []
+    for e in g["edges"]:
+        if e.get("through"):
+            continue
+        if e["from"] in loop_idx and e["from"] not in merge_names:
+            merge_names.append(e["from"])
+        if e["to"] in loop_idx and e["to"] not in merge_names:
+            merge_names.append(e["to"])
+    merge_names.sort()
+    sharp = []
+    for i, n in enumerate(loop):
+        p = loop[(i - 1) % len(loop)]
+        q = loop[(i + 1) % len(loop)]
+        a1 = math.atan2(n["y"] - p["y"], n["x"] - p["x"])
+        a2 = math.atan2(q["y"] - n["y"], q["x"] - n["x"])
+        sharp.append(abs(_graph_wrap_angle(a2 - a1)) > _SLOW_TURN)
+
     # ---- adjacency over ALL edges, normalised for determinism ----
     # Sorted so BFS tie-breaks (two equal-length paths) match on both sides
     # regardless of file order.
@@ -361,6 +385,25 @@ def _graph_compile(g):
             ],
         }
 
+    def merge_dist(x, y):
+        """Phase C no-pass window: distance (px) to the nearest merge point.
+        Infinity when the map has none (the lane logic's zone test never
+        fires)."""
+        best = float("inf")
+        for nm in merge_names:
+            n = by_name[nm]
+            best = min(best, math.hypot(n["x"] - x, n["y"] - y))
+        return best
+
+    def sharp_dist(x, y):
+        """Phase C no-pass window: distance (px) to the nearest sharp
+        corner. Infinity when the map has none."""
+        best = float("inf")
+        for i, n in enumerate(loop):
+            if sharp[i]:
+                best = min(best, math.hypot(n["x"] - x, n["y"] - y))
+        return best
+
     return {
         "g": g,
         "nodes": loop,          # the ordered patrol loop [{name, x, y}]
@@ -368,8 +411,12 @@ def _graph_compile(g):
         "adj": adj,
         "byName": by_name,
         "loopIdx": loop_idx,
+        "merges": merge_names,  # Phase C: loop nodes where spur roads meet the loop
+        "sharp": sharp,         # Phase C: per-loop-node sharp-corner flags
         "serviceNode": service_node,
         "nearestIdx": nearest_idx,
+        "mergeDist": merge_dist,
+        "sharpDist": sharp_dist,
         "aheadIdx": ahead_idx,
         "routeFromName": route_from_name,
         "route": route,
@@ -591,6 +638,24 @@ AI_LANE_COMMIT = 2.5      # s a lane change is committed before reconsidering
 AI_LANE_RANGE = 60.0      # |lat| within which lane logic applies (band half 50)
 AI_LANE_DIFF = 34.0       # lateral gap that counts as "same lane"
 AI_LANE_SLOW = 0.85       # leader slower than this share of my cruise = blocker
+
+# Phase C no-pass windows: near a merge point (a spur road meets the loop —
+# exiting service cars join traffic here) or a sharp corner, lane changes are
+# frozen so a merging car always meets a lane-stable wall of traffic and a
+# lane change never swings a car wide of a corner onto the sand. Radii in px
+# from the derived graph node; mirrored by updateTraffic (js/cars.js).
+AI_NO_PASS_MERGE = 150.0
+AI_NO_PASS_CORNER = 110.0
+
+# Phase C merge yield: an exiting service car creeps at the mouth while loop
+# traffic is alongside it, so the merge waits for a gap — but only for
+# AI_MERGE_MAX seconds: an endless hold at the mouth would block the bay
+# queue behind it (the bay takes one car at a time). Mirrored by
+# trafficbrain.js (TRAF_MERGE_*).
+AI_MERGE_R = 130.0        # loop traffic within this of the mouth = yield
+AI_MERGE_ZONE = 170.0     # car within this of the mouth is still merging
+AI_MERGE_MAX = 4.0        # s: bounded yield — the merge always eventually happens
+AI_MERGE_CRAWL = 0.12     # speed cap while yielding
 
 
 def _service_route(x: float, y: float):
@@ -1517,6 +1582,7 @@ class Game:
                         svc["phase"] = "exit"
                         svc["route"] = AI_MECH_EXIT_ROUTE
                         svc["i"] = 0
+                        svc["mergeT"] = 0.0
                 else:  # exit
                     tx, ty = route[svc["i"]]
                     dx, dy = tx - ai["x"], ty - ai["y"]
@@ -1536,6 +1602,25 @@ class Game:
                         dx, dy = tx - ai["x"], ty - ai["y"]
                         err = abs(wrap_angle(math.atan2(dx, -dy) - ai["heading"]))
                         cap = 0.25 if err > 0.45 else 1.0
+                        # Phase C merge yield (mirror of trafficbrain.js): at
+                        # the mouth the exiting car merges into loop traffic —
+                        # creep while cars are alongside the mouth so the
+                        # merge waits for a gap, but only for AI_MERGE_MAX
+                        # seconds: an endless hold would block the bay queue
+                        # (one car per bay), and the loop traffic's own
+                        # avoidance + second lane clear the creepers anyway.
+                        if math.hypot(ai["x"] - AI_MECH_MOUTH[0],
+                                      ai["y"] - AI_MECH_MOUTH[1]) < AI_MERGE_ZONE:
+                            svc["mergeT"] = svc.get("mergeT", 0.0) + dt
+                            busy = any(
+                                math.hypot(o["x"] - AI_MECH_MOUTH[0],
+                                           o["y"] - AI_MECH_MOUTH[1]) < AI_MERGE_R
+                                for o in self.ai if o is not ai) or any(
+                                math.hypot(p.x - AI_MECH_MOUTH[0],
+                                           p.y - AI_MECH_MOUTH[1]) < AI_MERGE_R
+                                for p in players)
+                            if busy and svc["mergeT"] < AI_MERGE_MAX:
+                                cap = AI_MERGE_CRAWL
                         # Leg 1 runs along the ring: adhesion stays on there.
                         in_bay = svc["i"] == 0
             if svc is None:
@@ -1734,14 +1819,22 @@ class Game:
             # stops the ping-pong a pair of slow cars would otherwise cause.
             if frame is not None:
                 ai["laneTimer"] = max(0.0, ai["laneTimer"] - dt)
-                here = blocked_home if ai["laneTarget"] > 0 else blocked_away
-                there = blocked_away if ai["laneTarget"] > 0 else blocked_home
-                if here and not there:
-                    ai["laneTarget"] = (-AI_LANE_OFF if ai["laneTarget"] > 0
-                                        else AI_LANE_OFF)
-                    ai["laneTimer"] = AI_LANE_COMMIT
-                elif not here and not blocked_home and ai["laneTimer"] <= 0.0:
-                    ai["laneTarget"] = AI_LANE_OFF
+                # Phase C no-pass windows (mirror of cars.js): freeze lane
+                # decisions near a merge point or a sharp corner — the car
+                # holds its committed lane. The lane-keeper below still
+                # steers toward it, so a car mid-change finishes the change
+                # instead of freezing between the lanes.
+                no_pass = (AI_GRAPH["mergeDist"](ai["x"], ai["y"]) < AI_NO_PASS_MERGE
+                           or AI_GRAPH["sharpDist"](ai["x"], ai["y"]) < AI_NO_PASS_CORNER)
+                if not no_pass:
+                    here = blocked_home if ai["laneTarget"] > 0 else blocked_away
+                    there = blocked_away if ai["laneTarget"] > 0 else blocked_home
+                    if here and not there:
+                        ai["laneTarget"] = (-AI_LANE_OFF if ai["laneTarget"] > 0
+                                            else AI_LANE_OFF)
+                        ai["laneTimer"] = AI_LANE_COMMIT
+                    elif not here and not blocked_home and ai["laneTimer"] <= 0.0:
+                        ai["laneTarget"] = AI_LANE_OFF
                 # Proportional lane-keeper: steer toward laneTarget in the
                 # band's right frame. It self-nulls as the car converges
                 # (first-order, no overshoot), and |lat| <= AI_LANE_OFF keeps

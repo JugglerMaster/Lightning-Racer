@@ -21,7 +21,9 @@ with contextlib.redirect_stdout(io.StringIO()):
 
 # Road-graph derivations (Phase B parity surface): the ordered patrol loop,
 # the directed BFS route table (every loop node -> every service node) and
-# the post-service exit routes. Both sides must derive these identically.
+# the post-service exit routes. Phase C adds the merge points and sharp-corner
+# flags the no-pass windows derive from. Both sides must derive these
+# identically.
 _graph = server.AI_GRAPH
 _services = [n for n in _graph["g"]["nodes"] if n.get("kind") == "service"]
 routes = {
@@ -48,6 +50,14 @@ print(json.dumps({
     "services": [[s["name"], s.get("goal"), s["x"], s["y"]] for s in _services],
     "routes": routes,
     "exits": exits,
+    # Phase C parity surface: merge points (loop nodes touched by non-through
+    # edges — spur roads meet the patrol loop here) and the per-loop-node
+    # sharp-corner flags. Both sides must derive these identically: the two
+    # lane brains freeze lane changes inside their no-pass windows, so
+    # divergence means one side changes lanes where the other doesn't (or
+    # yields at a merge the other never made).
+    "merges": _graph["merges"],
+    "sharp": _graph["sharp"],
     "world_w": server.WORLD_W,
     "world_h": server.WORLD_H,
     "wall": server.WALL,

@@ -22,6 +22,13 @@
 // between consecutive legs. A future map with no distinct corners — a city
 // grid, a figure-eight, a straight drag strip — works unchanged.
 //
+// Phase C adds two more derivations from the same layer: merge points (loop
+// nodes that non-through spur edges touch, where exiting service cars join
+// the loop) and sharp corners (turn angle > SLOW_TURN between meeting legs).
+// Both feed the no-pass windows that freeze lane changes near them, so
+// merges get a predictable wall of traffic — no authored fields, no map
+// assumptions.
+//
 // Load order: before js/world.js (classic script; top-level const is shared
 // across scripts in the page). Determinism: edges are normalised (sorted by
 // from/to) before adjacency is built, and the loop walk starts at the
@@ -140,6 +147,31 @@ const RoadGraph = (() => {
       loopS.push(loopS[i - 1] + Math.hypot(loop[i].x - loop[i - 1].x, loop[i].y - loop[i - 1].y));
     }
 
+    // ---- Phase C: merge points + sharp corners (no-pass windows) ----
+    // A merge point is a loop node a non-through (spur) edge touches: that
+    // is where road traffic that is not on the loop — a service exit, a
+    // future side road — joins the patrol loop. A sharp corner is a loop
+    // node whose heading changes by more than SLOW_TURN between the legs
+    // meeting there. Both are DERIVED from the graph (no authored fields):
+    // the lane logic freezes lane changes inside their no-pass windows so a
+    // merging car always meets a predictable, lane-stable wall of traffic,
+    // and a lane change never swings a car wide of a corner onto the sand.
+    // mergeNames is sorted so the parity dump compares a stable order.
+    const mergeNames = [];
+    for (const e of g.edges) {
+      if (e.through) continue;
+      if (loopIdx[e.from] !== undefined && !mergeNames.includes(e.from)) mergeNames.push(e.from);
+      if (loopIdx[e.to] !== undefined && !mergeNames.includes(e.to)) mergeNames.push(e.to);
+    }
+    mergeNames.sort();
+    const sharp = loop.map((n, i) => {
+      const p = loop[(i - 1 + loop.length) % loop.length];
+      const q = loop[(i + 1) % loop.length];
+      const a1 = Math.atan2(n.y - p.y, n.x - p.x);
+      const a2 = Math.atan2(q.y - n.y, q.x - n.x);
+      return Math.abs(wrapAngle(a2 - a1)) > SLOW_TURN;
+    });
+
     // ---- adjacency over ALL edges, normalised for determinism ----
     // Sorted so BFS tie-breaks (two equal-length paths) match on both
     // sides regardless of file order.
@@ -158,6 +190,8 @@ const RoadGraph = (() => {
       adj,
       byName,
       loopIdx,
+      merges: mergeNames,   // Phase C: loop nodes where spur roads meet the loop
+      sharp,                // Phase C: per-loop-node sharp-corner flags
 
       // A service stop node for an errand goal, or null when the map has
       // none (a map without a gas pump simply never refuels).
@@ -172,6 +206,29 @@ const RoadGraph = (() => {
         loop.forEach((n, i) => {
           const d = (n.x - x) * (n.x - x) + (n.y - y) * (n.y - y);
           if (d < bestD) { bestD = d; best = i; }
+        });
+        return best;
+      },
+
+      // Phase C no-pass windows: distance (px) from (x, y) to the nearest
+      // merge point / sharp corner. Infinity when the map has none, so the
+      // lane logic's zone tests simply never fire.
+      mergeDist(x, y) {
+        let best = Infinity;
+        for (const nm of mergeNames) {
+          const n = byName[nm];
+          const d = Math.hypot(n.x - x, n.y - y);
+          if (d < best) best = d;
+        }
+        return best;
+      },
+
+      sharpDist(x, y) {
+        let best = Infinity;
+        loop.forEach((n, i) => {
+          if (!sharp[i]) return;
+          const d = Math.hypot(n.x - x, n.y - y);
+          if (d < best) best = d;
         });
         return best;
       },

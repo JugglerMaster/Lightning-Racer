@@ -162,6 +162,34 @@ function compare({ parsed, geometry, applied, error }, server) {
       graphProblems.push(`exit ${svcName}: client ${cExit.mouth.name}->${cExit.rejoin.name} (idx ${cExit.rejoinIdx}) vs server ${sExit.mouth}->${sExit.rejoin} (idx ${sExit.rejoinIdx})`);
     }
   }
+  // Phase C: merge points + sharp-corner flags — the no-pass windows the two
+  // lane brains key off. Divergence means one side freezes lane changes where
+  // the other doesn't, or yields at a merge the other never derived.
+  const cMerges = cg.merges || [];
+  const sMerges = server.merges || [];
+  if (cMerges.length !== sMerges.length) {
+    graphProblems.push(`merge points: client ${show(cMerges)} vs server ${show(sMerges)}`);
+  } else {
+    for (let i = 0; i < cMerges.length; i++) {
+      if (cMerges[i] !== sMerges[i]) {
+        graphProblems.push(`merge point #${i}: client '${cMerges[i]}' vs server '${sMerges[i]}'`);
+        break;
+      }
+    }
+  }
+  const cSharp = cg.sharp || [];
+  const sSharp = server.sharp || [];
+  if (cSharp.length !== sSharp.length) {
+    graphProblems.push(`sharp flags: client ${cSharp.length} vs server ${sSharp.length}`);
+  } else {
+    for (let i = 0; i < cSharp.length; i++) {
+      if (!!cSharp[i] !== !!sSharp[i]) {
+        const nm = cg.nodes[i] ? cg.nodes[i].name : `#${i}`;
+        graphProblems.push(`loop '${nm}': sharp client ${show(cSharp[i])} vs server ${show(sSharp[i])}`);
+        break;
+      }
+    }
+  }
   // Service nodes themselves: name / goal / position must match (the route
   // and exit tables above are only comparable when the stops agree).
   const cServices = cg.g.nodes
@@ -180,7 +208,7 @@ function compare({ parsed, geometry, applied, error }, server) {
     }
   }
   add('graph', graphProblems,
-    `source ${cSource}, loop ${cg.nodes.length}, services ${cServices.length}, exits ${Object.keys(server.exits || {}).length}`);
+    `source ${cSource}, loop ${cg.nodes.length}, services ${cServices.length}, exits ${Object.keys(server.exits || {}).length}, merges ${sMerges.length}, sharp ${sSharp.filter(Boolean).length}`);
 
   // ---- road bands: multiset of (x, y, w, h) rects (the server drops the
   // band names). The client also requires the four ring bands — applyCourse

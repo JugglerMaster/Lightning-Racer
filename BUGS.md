@@ -4,6 +4,20 @@ Running list of known bugs and fix notes. Add new items at the top.
 
 ## Fixed
 
+- **Blind merges at driveway mouths** (Phase C, landed 2026-12-09): service
+  cars exiting the bay / pump merged into loop traffic with no knowledge of
+  the merge — a car mid-lane-change clipped the merge, and an exiting car
+  waited on nothing. Merge points are now *derived* from the roadgraph layer
+  (loop nodes touched by non-through edges: TC_GAS + BC on the current
+  course), so any map gets them automatically — no authored fields. Exiting
+  cars creep at the mouth while loop traffic is within 130 px, bounded to 4 s
+  so the bay queue can never deadlock (the bay takes one car at a time);
+  lane changes freeze within 150 px of a merge point / 110 px of a sharp
+  corner (the no-pass window), so a merging car always meets a lane-stable
+  wall. Fixed along the way: a critical-fuel re-route mid exit-drive left
+  `postService` stale, applying the exit crawl cap + merge yield to the new
+  errand leg.
+
 - **sim-ai flagged clean lane-change passes as overlap** (found while
   landing Phase B, 2026-12-09): the convoy scenario's "<42 px frame count"
   criterion failed at 0.79% against a 0.5% contract, suggesting the road

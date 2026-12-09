@@ -25,6 +25,16 @@ const TRAF_ARRIVE = 60;           // patrol waypoint arrival radius
 const TRAF_STOP_ARRIVE = 34;      // service stop-point arrival radius
 const TRAF_SERVICE_RATE = 0.55;   // fuel / damage per second (matches the game)
 const TRAF_TOW_HOLD = 2;          // seconds stopped, out of fuel, before the tow
+// Phase C merge yield (mirror of server.py AI_MERGE_*): an exiting service
+// car creeps at the mouth while loop traffic is alongside it, so the merge
+// waits for a gap — but only for TRAF_MERGE_MAX seconds: an endless hold at
+// the mouth would block the bay / pump queue behind it (both stops take one
+// car at a time), and the loop traffic's own avoidance + second lane clear
+// the creepers anyway.
+const TRAF_MERGE_R = 130;         // loop traffic within this of the mouth = yield
+const TRAF_MERGE_ZONE = 170;      // px from the mouth: the car is still merging
+const TRAF_MERGE_MAX = 4;         // s: bounded yield — the merge always happens
+const TRAF_MERGE_CRAWL = 0.12;    // speed cap while yielding
 
 function trafficBrainFresh() {
   return {
@@ -36,6 +46,7 @@ function trafficBrainFresh() {
     postService: null, // service node name during the exit drive after service
     towTimer: 0,      // seconds coasted to a stop while out of fuel
     servicing: false, // stopped and being refueled / repaired right now
+    mergeWait: 0,     // s yielded at the merge mouth (bounded, Phase C)
   };
 }
 
@@ -113,7 +124,14 @@ function trafficBrainUpdate(ai, scene, traffic, dt) {
     let want = null;
     if (ai.fuel < 0.10 && gasStop) want = gasStop.name;
     else if (ai.damage > 0.55 && mechStop) want = mechStop.name;
-    if (want && want !== b.goal) Object.assign(b, aiBuildRoute(x, y, want));
+    if (want && want !== b.goal) {
+      Object.assign(b, aiBuildRoute(x, y, want));
+      // A fresh errand replaces the post-service exit drive — clear the exit
+      // state so the merge yield can't latch onto the new route's start node
+      // as a "mouth".
+      b.postService = null;
+      b.mergeWait = 0;
+    }
   }
 
   switch (b.mode) {
@@ -166,6 +184,7 @@ function trafficBrainUpdate(ai, scene, traffic, dt) {
         const svcNode = AI_GRAPH.serviceNode(b.mode);
         const exit = svcNode && AI_GRAPH.exitRoute(svcNode.name);
         b.postService = svcNode ? svcNode.name : null;
+        b.mergeWait = 0; // fresh merge-yield budget for this exit
         b.mode = 'transit';
         b.route = exit ? exit.route : null;
         b.wp = 0;
@@ -301,6 +320,34 @@ function trafficBrainUpdate(ai, scene, traffic, dt) {
         const des = Math.atan2(ai.aimX - x, -(ai.aimY - y));
         const err = Math.abs(wrapAngle(des - ai.heading));
         ai.cap = err < 0.45 ? 1 : 0.25;
+        // Phase C merge yield: at the mouth the exiting car merges into loop
+        // traffic — creep while cars are alongside the merge point, so the
+        // merge waits for a gap. Bounded: TRAF_MERGE_MAX seconds and then it
+        // goes anyway (an endless hold would block the queue at the pump /
+        // bay behind it), and the loop traffic's own avoidance + second lane
+        // clear the creepers regardless.
+        const mouth = b.route[0];
+        if (Math.hypot(mouth.x - x, mouth.y - y) < TRAF_MERGE_ZONE) {
+          b.mergeWait += dt;
+          let busy = false;
+          for (let j = 0; j < traffic.length && !busy; j++) {
+            const t = traffic[j];
+            if (t === ai) continue;
+            busy = Math.hypot(t.container.x - mouth.x,
+                              t.container.y - mouth.y) < TRAF_MERGE_R;
+          }
+          if (!busy) {
+            const localsList = (scene && scene.locals) || [];
+            for (const l of localsList) {
+              const pc = l.player && l.player.container;
+              if (pc && Math.hypot(pc.x - mouth.x, pc.y - mouth.y) < TRAF_MERGE_R) {
+                busy = true;
+                break;
+              }
+            }
+          }
+          if (busy && b.mergeWait < TRAF_MERGE_MAX) ai.cap = TRAF_MERGE_CRAWL;
+        }
       }
       break;
     }
