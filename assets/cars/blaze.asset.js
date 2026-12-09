@@ -1,11 +1,15 @@
 // Blaze — the flying orange hot rod (js/cars.js ROSTER; PLAN.md §9). Sprite
 // 'hotrod' in js/textures.js drawCarShape: long flat hood with a blower,
 // chopped roof, side exhausts, wide rear slicks and #88 on the roof. Rebuilt
-// as a 3D block model on the sprite grid (see carkit.js): 22 x 36 px,
-// 1 px = 0.09 m, nose at +Z. Colours follow the car_blaze palette; `body` is
-// a param so traffic variants could reuse this asset.
+// as a 3D block model on the sprite grid (see carkit.js): 1 px = 0.09 m,
+// nose at +Z. The body is HALF WIDTH (user request 2026-12-09): every x
+// extent is halved so the car reads ~11 px across instead of 22 -- a narrow
+// dragster stance that leaves room for the FLIGHT wings to span past it.
+// Bakes on its own 11 x 36 grid (tools/bake-car-sprites.mjs). Colours follow
+// the car_blaze palette; `body` is a param so traffic variants could reuse
+// this asset.
 import * as THREE from 'three';
-import { X, Z, OUTLINE, WINDOW, HEADLIGHT, TAIL, TIRE, WHEEL_R, WHEEL_W, WHEEL_X, slab, merge, paintMaterial, mirrors, wheelClip, tire, glyph } from './carkit.js';
+import { S, Z, OUTLINE, WINDOW, HEADLIGHT, TAIL, TIRE, WHEEL_R, WHEEL_W, slab, merge, paintMaterial, wheelClip, tire, glyph } from './carkit.js';
 
 export const asset = {
   format: 1,
@@ -30,44 +34,48 @@ export default function build({ body, number = true }) {
     push(x0, x1, z0, z1, y0, y1, c);
   };
 
-  // Sprite silhouette: the same 14 -> 18 px footprint as the racer family —
-  // the hot rod reads by what sits on it, not by the outline
+  // Sprite silhouette: HALF the racer family's footprint — 11 px across
+  // instead of 22 (user request 2026-12-09). The narrow dragster stance is
+  // what gives the FLIGHT wings room to span past the body line.
   const sections = [
-    [1.62, 1.35, 0.63, 0.54], // nose tip (sprite y 0..3)
-    [1.35, 0.99, 0.72, 0.63], // y 3..7
-    [0.99, -0.99, 0.81, 0.72], // widest (y 7..29)
-    [-0.99, -1.44, 0.63, 0.54], // tail (y 29..35; slab runs on to -1.62 for the taillights)
+    [1.62, 1.35, 0.315, 0.27], // nose tip (sprite y 0..3)
+    [1.35, 0.99, 0.36, 0.315], // y 3..7
+    [0.99, -0.99, 0.405, 0.36], // widest (y 7..29)
+    [-0.99, -1.44, 0.315, 0.27], // tail (y 29..35; slab runs on to -1.62 for the taillights)
   ];
   for (const [z0, z1, half, bodyHalf] of sections) {
     push(-half, half, z1, z0, 0.2, 0.44, OUTLINE);
     push(-bodyHalf, bodyHalf, z1, z0, 0.26, 0.6, body);
   }
-  push(-0.63, 0.63, -1.35, -1.62, 0.2, 0.44, OUTLINE); // tail slab, behind the body
+  push(-0.315, 0.315, -1.35, -1.62, 0.2, 0.44, OUTLINE); // tail slab, behind the body
   // no rear wing: the chopped hot rod tail ends at the slab
 
-  // Hood blower (sprite (8,5,6,4) + roller lid (9,4,4,2)): a dark slab punched
+  // Hood blower (sprite (4,5,3,4) + roller lid (4,4,3,2)): a dark slab punched
   // through the hood with a bright lid poking forward of it
-  push(-0.27, 0.27, 0.81, 1.17, 0.6, 0.72, OUTLINE);
-  push(-0.18, 0.18, 1.08, 1.26, 0.72, 0.78, '#6a6a6a');
+  push(-0.135, 0.135, 0.81, 1.17, 0.6, 0.72, OUTLINE);
+  push(-0.135, 0.135, 1.08, 1.26, 0.72, 0.78, '#6a6a6a');
 
-  // Long centre stripe, nose to tail (sprite (10,2,2,31)), then the #88 roof
-  // glyphs (sprite (7,16)/(12,16)); the `number` param suppresses them for
+  // Long centre stripe, nose to tail (sprite (5,2,1,31)), then the #88 roof
+  // glyphs (sprite (2,16)/(6,16)); the `number` param suppresses them for
   // prop renders
-  push(-0.09, 0.09, -1.35, 1.44, 0.6, 0.615, stripe);
-  if (number) parts.push(...glyph('8', X(7), Z(16), 0.6, stripe), ...glyph('8', X(12), Z(16), 0.6, stripe));
+  push(-0.045, 0.045, -1.35, 1.44, 0.6, 0.615, stripe);
+  if (number) parts.push(...glyph('8', -3.5 * S, Z(16), 0.6, stripe), ...glyph('8', 0.5 * S, Z(16), 0.6, stripe));
 
-  // Glass: one tiny chopped windscreen (sprite (6,11,10,3)) — no rear window,
+  // Glass: one tiny chopped windscreen (sprite (3,11,5,3)) — no rear window,
   // no side strips: the roof is a low slab and the body shows through
-  push(-0.45, 0.45, 0.36, 0.63, 0.6, 0.64, WINDOW);
+  push(-0.225, 0.225, 0.36, 0.63, 0.6, 0.64, WINDOW);
 
-  // Side exhausts: chrome pipes running down both flanks (sprite (2,15,1,7) /
-  // (19,15,1,7)), flush with the outline rim
-  both(0.72, 0.81, -0.36, 0.27, 0.34, 0.46, '#b8b8b8');
+  // Side exhausts: chrome pipes running down both flanks (sprite (1,15,1,7) /
+  // (9,15,1,7)), flush with the outline rim
+  both(0.36, 0.405, -0.36, 0.27, 0.34, 0.46, '#b8b8b8');
 
   // Head and tail lights.
-  both(0.36, 0.54, 1.44, 1.53, 0.6, 0.62, HEADLIGHT);
-  both(0.36, 0.63, -1.62, -1.44, 0.44, 0.47, TAIL);
-  parts.push(...mirrors());
+  both(0.18, 0.27, 1.44, 1.53, 0.6, 0.62, HEADLIGHT);
+  both(0.18, 0.315, -1.62, -1.44, 0.44, 0.47, TAIL);
+  // Wing mirrors (sprite py 13..15) — carkit's mirrors() is 22-grid, so the
+  // half-width pair is inlined: flush with the outline rim, py 13..15
+  parts.push(slab(-0.45, -0.405, Z(15), Z(13), 0.46, 0.56, OUTLINE));
+  parts.push(slab(0.405, 0.45, Z(15), Z(13), 0.46, 0.56, OUTLINE));
 
   const root = new THREE.Group();
   root.name = 'blaze';
@@ -77,13 +85,14 @@ export default function build({ body, number = true }) {
   root.add(shell);
   // Wheels: slim fronts, wide rear slicks — the hot rod's stance. Built by
   // hand rather than via carkit's wheels() so the rears can run bigger; the
-  // group names match what wheelClip spins. Rear centres sit at x +-0.85 so
-  // the slicks land at the sprite edge like the fallback's 3 px tyres.
+  // group names match what wheelClip spins. Tyre widths are unchanged (the
+  // body halved, the rubber didn't): centres sit at x +-0.405 / +-0.36 so
+  // each tyre's outer edge lands exactly on the 11 px sprite edge.
   for (const [name, x, z, r, w] of [
-    ['wheel-fl', -WHEEL_X, 0.99, WHEEL_R, WHEEL_W],
-    ['wheel-fr', WHEEL_X, 0.99, WHEEL_R, WHEEL_W],
-    ['wheel-rl', -0.85, -0.54, WHEEL_R * 1.2, WHEEL_W * 1.5],
-    ['wheel-rr', 0.85, -0.54, WHEEL_R * 1.2, WHEEL_W * 1.5],
+    ['wheel-fl', -0.405, 0.99, WHEEL_R, WHEEL_W],
+    ['wheel-fr', 0.405, 0.99, WHEEL_R, WHEEL_W],
+    ['wheel-rl', -0.36, -0.54, WHEEL_R * 1.2, WHEEL_W * 1.5],
+    ['wheel-rr', 0.36, -0.54, WHEEL_R * 1.2, WHEEL_W * 1.5],
   ]) {
     const group = new THREE.Group();
     group.name = name;

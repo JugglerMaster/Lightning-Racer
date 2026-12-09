@@ -3,8 +3,8 @@
 //
 // The gust is a SUSTAINED wind corridor (§7), not a one-shot impulse: the
 // press opens a 1.2 s window and a car-sized cloud line rides Sparkle's nose.
-// While the window is up, every car inside the line — GUST_REACH 130 px of
-// reach, GUST_HALF_W 26 px wide — takes a continuous forward acceleration on
+// While the window is up, every car inside the line — GUST_REACH 175 px of
+// reach, GUST_HALF_W 34 px wide — takes a continuous forward acceleration on
 // the decaying gkx/gky field. There is no relayed gust event any more: every
 // client and the server derive the corridor from the synced position / heading
 // / ab state (js/cars.js updateGustWind + remote.js gustList, server.py
@@ -21,8 +21,8 @@
 //
 // Geometry (verified against js/cars.js gustScaleAt):
 //   shooter (2000,1000) heading PI/2 -> forward (1,0) (east)
-//   victim  (2030,1008): rel (30,8), fwd 30 <= 130 and lat 8 <= 26 -> inside
-//   the corridor, scale 1 - 30/130 = 0.769. The push is purely forward (east):
+//   victim  (2030,1008): rel (30,8), fwd 30 <= 175 and lat 8 <= 34 -> inside
+//   the corridor, scale 1 - 30/175 = 0.829. The push is purely forward (east):
 //   the victim slides down the lane with no lateral component.
 //
 // Headless Chromium keeps every page "visible" with rAF running (verified),

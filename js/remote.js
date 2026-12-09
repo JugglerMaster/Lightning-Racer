@@ -346,7 +346,7 @@ function createRemoteManager(scene) {
         // lazy image + span-pulsing flap as the local car, gone the instant
         // the ab flag drops
         if (!entity.wings && scene.textures.exists('blaze_wings')) {
-          entity.wings = scene.add.image(0, 9, 'blaze_wings');
+          entity.wings = scene.add.image(0, 0, 'blaze_wings');
           entity.container.addAt(entity.wings, 1); // between shadow and sprite
         }
         if (entity.wings) {

@@ -213,46 +213,53 @@ function drawCarShape(ctx, w, h, p, shape) {
 
     drawGlyph(ctx, '5', 9, 16, stripe);
   } else if (shape === 'hotrod') {
-    // Blaze (§9): the flying hot rod — long flat hood with a blower, chopped
-    // roof, side exhausts, wide rear slicks and #88 on the roof
-    fill(ctx, 4, 0, 14, 36, outline);
-    fill(ctx, 3, 3, 16, 30, outline);
-    fill(ctx, 2, 7, 18, 22, outline);
+    // Blaze (§9): the flying hot rod — HALF WIDTH (11 px across instead of
+    // the racer family's 22, user request 2026-12-09): long flat hood with a
+    // blower, chopped roof, side exhausts, wide rear slicks and #88 on the
+    // roof. The shared mirror pass below skips this shape (w < 22); the pair
+    // is drawn at the 11 px rim instead.
+    fill(ctx, 2, 0, 7, 36, outline);
+    fill(ctx, 1, 3, 9, 30, outline);
+    fill(ctx, 0, 7, 11, 22, outline);
 
-    fill(ctx, 5, 1, 12, 34, body);
-    fill(ctx, 4, 4, 14, 28, body);
-    fill(ctx, 3, 8, 16, 20, body);
+    fill(ctx, 3, 1, 5, 34, body);
+    fill(ctx, 2, 4, 7, 28, body);
+    fill(ctx, 1, 8, 9, 20, body);
 
     // long centre stripe, nose to tail
-    fill(ctx, 10, 2, 2, 31, stripe);
+    fill(ctx, 5, 2, 1, 31, stripe);
 
     // hood blower: dark slab with a bright roller lid poking through the hood
-    fill(ctx, 8, 5, 6, 4, outline);
-    fill(ctx, 9, 4, 4, 2, '#6a6a6a');
+    fill(ctx, 4, 5, 3, 4, outline);
+    fill(ctx, 4, 4, 3, 2, '#6a6a6a');
 
     // chopped roof: tiny windscreen, then the #88 over the roof — the stripe
     // cream reads on the orange the way Ridge's cream digits do on green
-    fill(ctx, 6, 11, 10, 3, win);
-    drawGlyph(ctx, '8', 7, 16, stripe);
-    drawGlyph(ctx, '8', 12, 16, stripe);
+    fill(ctx, 3, 11, 5, 3, win);
+    drawGlyph(ctx, '8', 2, 16, stripe);
+    drawGlyph(ctx, '8', 6, 16, stripe);
 
     // side exhausts: chrome pipes running down both flanks
-    fill(ctx, 2, 15, 1, 7, '#b8b8b8');
-    fill(ctx, 19, 15, 1, 7, '#b8b8b8');
+    fill(ctx, 1, 15, 1, 7, '#b8b8b8');
+    fill(ctx, 9, 15, 1, 7, '#b8b8b8');
+
+    // wing mirrors at the rim (the shared 22-grid pass skips this shape)
+    fill(ctx, 0, 13, 1, 2, outline);
+    fill(ctx, 10, 13, 1, 2, outline);
 
     // wheels: slim fronts, wide rear slicks — the shared tail pass skips this
     // shape so the slicks keep their width
     fill(ctx, 0, 7, 2, 7, tire);
-    fill(ctx, 20, 7, 2, 7, tire);
+    fill(ctx, 9, 7, 2, 7, tire);
     fill(ctx, 0, 22, 3, 11, tire);
-    fill(ctx, 19, 22, 3, 11, tire);
+    fill(ctx, 8, 22, 3, 11, tire);
     fill(ctx, 1, 24, 1, 7, '#6a6a6a');
-    fill(ctx, 20, 24, 1, 7, '#6a6a6a');
+    fill(ctx, 9, 24, 1, 7, '#6a6a6a');
 
-    fill(ctx, 4, 1, 3, 2, hl);
-    fill(ctx, 15, 1, 3, 2, hl);
-    fill(ctx, 3, 34, 4, 2, tail);
-    fill(ctx, 15, 34, 4, 2, tail);
+    fill(ctx, 2, 1, 2, 2, hl);
+    fill(ctx, 7, 1, 2, 2, hl);
+    fill(ctx, 2, 34, 3, 2, tail);
+    fill(ctx, 6, 34, 3, 2, tail);
   } else {
     // Mosey: rounded sedan
     fill(ctx, 4, 0, 14, 36, outline);
@@ -291,9 +298,12 @@ function drawCarShape(ctx, w, h, p, shape) {
     }
   }
 
-  // wing mirrors
-  fill(ctx, 1, 13, 1, 2, outline);
-  fill(ctx, 20, 13, 1, 2, outline);
+  // wing mirrors — the 22-grid family draws them here; the half-width hotrod
+  // (§9) draws its own pair at the 11 px rim inside its branch
+  if (w >= 22) {
+    fill(ctx, 1, 13, 1, 2, outline);
+    fill(ctx, 20, 13, 1, 2, outline);
+  }
 }
 
 // 3 x 5 px racing-number digits (rows top -> bottom). Kept identical to the
@@ -595,16 +605,18 @@ function drawPause(ctx, w, h) {
 // The bake stores its textures at CAR_SPRITE_SCALE x the world grid (see
 // tools/bake-car-sprites.mjs) so the 512 px renders' shading survives into
 // the texture; sprites created from those keys scale back down by
-// CAR_BASE_SCALE so the world footprints (22 x 36 cars, 44 x 128 gust cloud,
-// 32 x 16 wings) stay exactly as they were. Both fall back to 1 when the bake
-// module is absent and the procedural paths draw at grid size.
+// CAR_BASE_SCALE so the world footprints (22 x 36 cars, 11 x 36 for the
+// half-width Blaze, 44 x 128 gust cloud, 33 x 16 wings) stay exactly as they
+// were. Both fall back to 1 when the bake module is absent and the procedural
+// paths draw at grid size.
 const CAR_BAKE_SCALE = (typeof CAR_SPRITE_SCALE === 'number' && CAR_SPRITE_SCALE > 0)
   ? CAR_SPRITE_SCALE : 1;
 const CAR_BASE_SCALE = 1 / CAR_BAKE_SCALE;
 
 // Baked sprite from js/car-sprites.js (raw RGBA, base64), or null when the
 // module/key is unavailable -- callers then draw procedurally. The cars bake
-// on the 22 x 36 grid; Sparkle's gust cloud line (§7) on its own 44 x 128.
+// on the 22 x 36 grid (Blaze on its own half-width 11 x 36); Sparkle's gust
+// cloud line (§7) on 44 x 128, Blaze's wings (§9) on 33 x 16.
 // The canvas comes out at CAR_BAKE_SCALE x (w, h); callers scale the sprite.
 function bakedCarCanvas(key, w = 22, h = 36) {
   if (typeof CAR_SPRITE_PIXELS === 'undefined' || !CAR_SPRITE_PIXELS[key]) return null;
@@ -632,7 +644,10 @@ function carFallbackCanvas(w, h) {
 }
 
 function drawCarSprite(game, key, palette) {
-  const baked = bakedCarCanvas(key);
+  // Blaze (§9) is half width: its own 11 x 36 grid for both the bake and the
+  // fallback, so the shared 22 x 36 stretch can't widen it back out
+  const [w, h] = key === 'car_blaze' ? [11, 36] : [22, 36];
+  const baked = bakedCarCanvas(key, w, h);
   if (baked) return game.textures.addCanvas(key, baked);
   const base = key.startsWith('ai_') ? 'car_' + key.slice(3) : key;
   const shape = base === 'car_comet' ? 'racer'
@@ -640,8 +655,8 @@ function drawCarSprite(game, key, palette) {
     : base === 'car_ridge' ? 'jeep'
     : base === 'car_sparkle' ? 'sparkle'
       : base === 'car_blaze' ? 'hotrod' : 'sedan';
-  const { canvas, ctx } = carFallbackCanvas(22, 36);
-  drawCarShape(ctx, 22, 36, palette, shape);
+  const { canvas, ctx } = carFallbackCanvas(w, h);
+  drawCarShape(ctx, w, h, palette, shape);
   return game.textures.addCanvas(key, canvas);
 }
 
@@ -790,10 +805,10 @@ function generateTextures(game) {
   const gustBaked = bakedCarCanvas('gust_cloud', 44, 128);
   if (gustBaked) game.textures.addCanvas('gust_cloud', gustBaked);
 
-  // Blaze's flight wings (§9): the 32 x 16 top-down bake of the skap wing
+  // Blaze's flight wings (§9): the 33 x 16 top-down bake of the skap wing
   // pair, drawn under the sprite only while the FLIGHT window is up. Same
   // rule as the cloud -- no bake, no wings.
-  const wingsBaked = bakedCarCanvas('blaze_wings', 32, 16);
+  const wingsBaked = bakedCarCanvas('blaze_wings', 33, 16);
   if (wingsBaked) game.textures.addCanvas('blaze_wings', wingsBaked);
 
   // buildings

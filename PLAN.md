@@ -627,10 +627,11 @@ the lane. Top speed matches **Comet**.
 - **Ability: GUST** — `{ kind: 'gust', letter: 'W', cd: 6, name: 'GUST' }`
   (letter W, 6 s cooldown like NITRO/CANNON; F key / touch AB like the rest).
 - **The push is a corridor, not a shove:** a 1.2 s window (3× the original
-  0.4 s one-shot) during which a **130 px reach × 52 px wide** wind line
-  ahead of Sparkle accelerates every car inside it forward. A point-blank
-  car slides ~170 px down the lane. No damage, no spin-out, no tag contact
-  from the wind itself.
+  0.4 s one-shot) during which a **175 px reach × 68 px wide** wind line
+  ahead of Sparkle accelerates every car inside it forward — the corridor
+  covers the cloud's whole visual, falloff included (locked 2026-12-09).
+  A point-blank car slides ~250 px down the lane. No damage, no spin-out,
+  no tag contact from the wind itself.
 
 ### Stats proposal (tune in testing)
 
@@ -654,13 +655,16 @@ Sparkle wins it on straightaways *and* clears the traffic in front of it.
 - **Zoom forwards:** for the 1.2 s window Sparkle gets **+35% top speed,
   +50% accel**. No i-frames, no object phasing — the gust is not a dash.
 - **The corridor (`gustScaleAt`):** every frame, for each car inside the
-  line ahead of Sparkle — **fwd ≤ GUST_REACH (130 px)** and
-  **|lat| ≤ GUST_HALF_W (26 px)** — apply a continuous forward acceleration
-  **GUST_ACC (620 px/s²)** scaled by the forward falloff `1 − fwd/REACH`
+  line ahead of Sparkle — **fwd ≤ GUST_REACH (175 px)** and
+  **|lat| ≤ GUST_HALF_W (34 px)** — apply a continuous forward acceleration
+  **GUST_ACC (900 px/s²)** scaled by the forward falloff `1 − fwd/REACH`
   onto the decaying `gkx/gky` field (cannon-knock decay `e^(−3.5·dt)`),
-  clamped to **GUST_KMAX (220 px/s)**. Point-blank: ~170 px of slide once
+  clamped to **GUST_KMAX (330 px/s)**. Point-blank: ~250 px of slide once
   the window ends. Recomputed each frame from live position/heading, so the
-  wind follows Sparkle as she moves.
+  wind follows Sparkle as she moves. Reach 175 (locked 2026-12-09, user:
+  "push cars a little more" + cover the whole effect) sits past the cloud's
+  128 px visual so its far end still takes a real push — at 130 the falloff
+  zeroed right at the cloud tip.
 - **Immunities (consistent with §6.6):** cars with an active ability resist
   — nitro i-frames, mid-CHARGE, mid-SILK RIDE, mid-FLIGHT. Sparkle never
   pushes itself.
@@ -855,11 +859,20 @@ on the map can touch it.
   `updatePlayer` skips the `sandSpeed`/`sandGrip` multipliers **and** the
   damage drag — airborne Blaze runs at exactly `car.maxSpeed`. Flight is
   the escape pick; sand should not tax the escape.
-- **Wings (locked 2026-12-09):** a baked 3D pair
-  (`assets/cars/blaze-wings.asset.js`, `blaze_wings` texture, 32 x 16 grid)
-  in Blaze's own `#e8641f` — tapered swept blades spanning ~28 px, a hair
-  wider than the body so the tips read. Rides between shadow and sprite on
-  local **and** remote Blazes, visible only while the arc is up (a slow
+- **Half-width body (locked 2026-12-09, user):** the 3D model, the
+  procedural fallback and the bake grid are all **11 px across instead of
+  the racer family's 22** — a narrow dragster stance, visual only: the
+  physics radius and hitbox are untouched. Wheels keep their tyre widths,
+  so wheel-to-wheel is exactly the 11 px sprite edge; `car_blaze` bakes on
+  its own 11 x 36 grid (`tools/bake-car-sprites.mjs`) because the shared
+  22-wide crop-to-grid stretch would widen it straight back out.
+- **Wings v2 (locked 2026-12-09, user):** a baked 3D pair
+  (`assets/cars/blaze-wings.asset.js`, `blaze_wings` texture, 33 x 16 grid)
+  in Blaze's own `#e8641f` — tapered swept blades spanning ~33 px, **centred
+  on the car** (the geometry straddles z = 0, the image rides at local
+  (0, 0)) with the tips reaching one car-width — the half-width body's own
+  width — past the body line on each side. Rides between shadow and sprite
+  on local **and** remote Blazes, visible only while the arc is up (a slow
   span pulse reads as a flap without moving the hitbox).
 
 ### Stats proposal (tune in testing)
@@ -924,7 +937,7 @@ boulder-gold and silk-cyan tints.
   boulder-gold / silk-cyan (alpha stays 1).
 - Wings: the baked `blaze_wings` sprite (`assets/cars/blaze-wings.asset.js`
   → `js/car-sprites.js`, registered in `js/textures.js`) rides at local
-  (0, 9) between shadow and sprite on both the local car and the remote
+  (0, 0) between shadow and sprite on both the local car and the remote
   proxy — shown only while the `flying` flag / `ab` ramp is up. No
   procedural fallback: no bake, no wings (same rule as §7's cloud).
 - Shadow: the car's own ground shadow ellipse separates and fades (the

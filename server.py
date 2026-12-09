@@ -71,10 +71,11 @@ PHASING_CARS = frozenset({"car_mosey", "car_blaze"})
 # Sparkle window is up, replacing the old one-shot gust relay. These mirror
 # the client constants in js/cars.js (GUST_REACH / GUST_HALF_W / GUST_ACC /
 # GUST_KMAX) — keep the two in step.
-AI_GUST_REACH = 130      # px ahead of Sparkle's centre: the cloud line's reach
-AI_GUST_HALF_W = 26      # half the corridor width (52 px across ≈ two cars)
-AI_GUST_ACC = 620        # peak push acceleration at the nose, px/s² on kx/ky
-AI_GUST_KMAX = 220       # wind-speed cap on the kx/ky field, px/s
+AI_GUST_REACH = 175      # px ahead of Sparkle's centre: past the cloud's 128
+                         # px visual so its far end still takes a real push
+AI_GUST_HALF_W = 34      # half the corridor width (68 px across ≈ three cars)
+AI_GUST_ACC = 900        # peak push acceleration at the nose, px/s² on kx/ky
+AI_GUST_KMAX = 330       # wind-speed cap on the kx/ky field, px/s
 
 
 def _gust_scale(sx, sy, heading, x, y):

@@ -552,11 +552,13 @@ function updatePlayer(scene, local, dt) {
       : t < car.ability.dur - 0.4 ? 1
         : Math.max(0, (car.ability.dur - t) / 0.4);
     player.sprite.setScale(CAR_BASE_SCALE * (1 + 0.25 * lift));
-    // FLIGHT wings (§9): the baked skap wing pair rides under the sprite —
-    // tips poking past the body line — and is gone the instant the arc ends.
-    // A slow span pulse reads as a flap without moving the hitbox.
+    // FLIGHT wings (§9): the baked skap wing pair rides under the sprite,
+    // centred on the car (its geometry straddles the origin) so the tips
+    // reach one car-width past the half-width body on each side — gone the
+    // instant the arc ends. A slow span pulse reads as a flap without
+    // moving the hitbox.
     if (!player.wings && scene.textures.exists('blaze_wings')) {
-      player.wings = scene.add.image(0, 9, 'blaze_wings');
+      player.wings = scene.add.image(0, 0, 'blaze_wings');
       player.container.addAt(player.wings, 1); // between shadow and sprite
     }
     if (player.wings) {
@@ -1090,10 +1092,12 @@ function gustBurst(scene, local, player, fx, fy) {
 }
 
 const GUST_DUR = 1.2;       // ability window — 3x the old 0.4 s one-shot (§7)
-const GUST_REACH = 130;     // px ahead of Sparkle's centre: the cloud line's reach
-const GUST_HALF_W = 26;     // half the corridor width (52 px across ≈ two cars)
-const GUST_ACC = 620;       // peak push acceleration at the nose, px/s² on gkx/gky
-const GUST_KMAX = 220;      // wind-speed cap on the gk field, px/s
+const GUST_REACH = 175;     // px ahead of Sparkle's centre: past the cloud's
+                            // 128 px visual so its far end still takes a real
+                            // push (the old 130 zeroed the falloff right there)
+const GUST_HALF_W = 34;     // half the corridor width (68 px across ≈ three cars)
+const GUST_ACC = 900;       // peak push acceleration at the nose, px/s² on gkx/gky
+const GUST_KMAX = 330;      // wind-speed cap on the gk field, px/s
 const GUST_CLOUD_OFF = 64;  // px ahead of the centre the baked cloud rides
 
 // Corridor membership: 0 outside the cloud line, else the forward falloff
@@ -1115,7 +1119,7 @@ function gustScaleAt(sx, sy, heading, x, y) {
 // Every Sparkle window that is up — a local seat or a remote proxy — blows
 // the cars this tab owns: the other seats and (offline) the AI traffic. The
 // push lands on the same decaying gk field the cannon knock uses, so the
-// slide is gk/3.5 once the window ends: a point-blank car now travels ~170
+// slide is gk/3.5 once the window ends: a point-blank car now travels ~250
 // px down the lane instead of the old ~40. Remote proxies are never touched
 // here (the victim's own tab pushes them, and online the server pushes its
 // AI with the same corridor math); the shooter never pushes itself.
