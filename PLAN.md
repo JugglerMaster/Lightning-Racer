@@ -721,6 +721,87 @@ Sparkle wins it on straightaways *and* clears the traffic in front of it.
 
 ---
 
+## 8. Racing numbers on every car `[ ]`
+
+Specified 2026-12-09 (user). Comet already wears **#27** (`drawCarShape`'s
+`racer` branch draws `drawGlyph('2', 7, 16)` + `drawGlyph('7', 12, 16)` in the
+palette stripe colour); the other three cars wear nothing. Give every car —
+player models, AI traffic variants, and the 3D assets — a number in the same
+style.
+
+### Locked decisions
+
+- Same 3×5 px pixel-glyph style as Comet's #27, painted in the car's stripe
+  colour (fall back to headlight cream `#e8e2d4` where the stripe is too
+  dark — check Boulder/Ridge on first render).
+- Two-digit numbers, fixed per car — no randomisation per spawn.
+- Numbers are baked into the generated textures in `js/textures.js`, so they
+  appear automatically everywhere the texture is used: player cars, AI
+  traffic (`drawCarSprite` maps `ai_*` → `car_*` shapes, so all 8 car
+  textures gain numbers with zero extra wiring), remote-player sprites
+  (key-driven), and any skap render of the 3D assets. No net/server changes.
+
+### Proposed numbers (one-line changes — say the word for different ones)
+
+| car | number | why |
+|---|---|---|
+| Comet | **27** | exists, unchanged |
+| Boulder | **8** | bold and stocky, reads well on the tan body |
+| Mosey | **21** | cruiser number, distinct from the others |
+| Ridge | **13** | off-road underdog |
+| Sparkle (§7) | **5** | the fifth car; bakes in when the roster grows |
+
+AI variants inherit their model's number (a fleet look — all Comet traffic
+is #27, like today). Per-driver random numbers would need texture variants
+or a dynamic overlay — later, not now. Parked cars are a generic prop, not
+part of the roster — untouched.
+
+### Design / implementation
+
+1. **`js/textures.js` — full 0–9 glyph set.** `GLYPHS` currently holds only
+   `'2'` and `'7'`. Add the standard 3×5 digits (rows top→bottom):
+
+   ```
+   0: 111 101 101 101 111    5: 111 100 111 001 111
+   1: 010 110 010 010 111    6: 111 100 111 101 111
+   2: (exists)               7: (exists)
+   3: 111 001 111 001 111    8: 111 101 111 101 111
+   4: 101 101 111 001 001    9: 111 101 111 001 111
+   ```
+
+   `drawGlyph` already no-ops on unknown chars, so this is purely additive.
+2. **`drawCarShape` — per-shape number anchors**, drawn **last** in each
+   branch (so the digits paint over anything underneath):
+   - `racer` (Comet): unchanged — `(7,16)`/`(12,16)`.
+   - `pickup` (Boulder): `(7,12)`/`(12,12)` — cab roof just behind the
+     windshield, clear of the bed rail at y19.
+   - `sedan` (Mosey): `(7,16)`/`(12,16)` — mid-body below the windshield,
+     the same anchor as Comet.
+   - `jeep` (Ridge): `(7,16)`/`(12,16)` painted over the roof-rack bars —
+     the bars show through the glyph gaps like a stencil; shift up to y11
+     if it reads busy.
+3. **3D pipeline (`assets/cars/`, untracked workstream).** Mirror the digit
+   table into `carkit.js`'s `GLYPHS` (keep the two dicts identical — they're
+   duplicated today), then add `glyph(...)` calls to
+   `boulder/mosey/ridge.asset.js` at each car's number on the roof, using
+   the same anchors in metres (`X(7), Z(16)` etc.) that `comet.asset.js`
+   already does. Renders via skap when that pipeline next runs.
+4. **§7 interaction:** Sparkle reuses the racer silhouette, so its #5 bakes
+   in with the existing racer branch — do §7 and §8 together and the fifth
+   car ships with its number from day one.
+
+### Verification
+
+- `node --check js/textures.js`; quick sanity that `GLYPHS` has all 10
+  digits (unknown-char no-op means a typo would silently blank a number).
+- Visual: all 8 car/ai textures show their number in-game; Comet's #27 is
+  pixel-identical (regression — its branch is untouched).
+- 3D: skap renders show the matching roof numbers.
+- `npm test` unaffected (texture generation isn't asserted; parity check
+  untouched).
+
+---
+
 ## Build order
 
 1. ~~**0.1 boost**~~ — done (verified: browser probes + user driving test)
@@ -738,6 +819,8 @@ Sparkle wins it on straightaways *and* clears the traffic in front of it.
 8. **0.2 map expansion** (whenever; Burger Dog already exists by then)
 9. **7 Sparkle — purple gust car** (independent of everything above; the
    traffic phase rides the LDtk pipeline + parity check)
+10. **8 Racing numbers on every car** (small; land alongside §7 so Sparkle's
+    #5 ships with the roster)
 
 ## Verification checklist (per feature)
 
