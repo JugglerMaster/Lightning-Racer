@@ -36,7 +36,11 @@ PLAYER_RADIUS = 14
 AI_RADIUS = 14
 PLAYER_RR = PLAYER_RADIUS * 2
 PLAYER_AI_RR = PLAYER_RADIUS + AI_RADIUS
-AI_RR = AI_RADIUS * 2
+# Cars are 22x36 px sprites: the radius sum (28) let a follower's nose sit
+# INSIDE the leader's tail — the pack rode the loop as one stacked clump
+# (seen online: four AI ~30 px apart, bumpers interleaved). 42 keeps
+# bumpers clear even through corner scissors.
+AI_RR = 42
 CRASH_RADIUS = 650
 
 # ---- fountain plaza modes (§6 of PLAN.md) ----
@@ -1043,7 +1047,14 @@ class Game:
                     return
                 side = ddx * math.cos(ai["heading"]) + ddy * math.sin(ai["heading"])
                 avoid -= (1 if side >= 0 else -1) * (1 - dist / 85) * 0.7
-                slow = min(slow, 0.45 + dist / 120)
+                # Car-following: match the leader's pace at a bumper-clearing
+                # gap. The old 0.45 + dist/120 floor let a fast car (Comet
+                # 175) sit 30 px off a slow one (Boulder 115) at 74% throttle
+                # — noses interleaved, and the pack rode the loop as one
+                # clump for the rest of the session. (dist-24)/64 puts that
+                # equilibrium ~66 px apart; the 0.35 floor still lets a
+                # queued car creep up to a stopped leader instead of freezing.
+                slow = min(slow, clamp((dist - 24) / 64, 0.35, 1.0))
 
             for player in players:
                 check(player.x, player.y)

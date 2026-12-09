@@ -143,6 +143,19 @@ iso-back or `az/el` like `30/20`), `--size` px per view, `--out` (default
 
 ---
 
+## AI traffic debugging (no browser needed)
+
+`python tools/sim-ai.py <patrol|damaged|convoy> [seconds]` steps the real
+server `Game.update_ai` headless — no socket, no page — and reports the
+minimum pair distance between AI cars each 5 s plus a stacked-cluster flag
+(3+ cars within 60 px). Cars are 22x36 px and the separation floor is 42 px
+(`AI_RR`), so any sustained sub-42 px reading is the old "AI clump" bug
+shape. Exit code is 1 when >0.5% of frames overlap. Use it after touching
+`update_ai` (server.py) or `updateTraffic` (js/cars.js) — the two must stay
+in parity: same car-following curve, same separation.
+
+---
+
 ## Course data (LDtk)
 
 Both tools above sit on top of the course pipeline, so know it:

@@ -1138,7 +1138,13 @@ function updateTraffic(scene, traffic, locals, dt) {
       if (ahead <= 0) return;
       const side = ddx * Math.cos(ai.heading) + ddy * Math.sin(ai.heading);
       avoid -= Math.sign(side || 1) * (1 - dist / 85) * 0.7;
-      slow = Math.min(slow, 0.45 + dist / 120);
+      // Car-following, mirrors the server (update_ai's check): match the
+      // leader's pace at a bumper-clearing gap. The old 0.45 floor let a
+      // fast car sit ~30 px off a slow one at 74% throttle — the pack rode
+      // the loop as one stacked clump (seen in online play; the same math
+      // ran offline). (dist-24)/64 puts that equilibrium ~66 px apart; the
+      // 0.35 floor still lets a queued car creep up to a stopped leader.
+      slow = Math.min(slow, Phaser.Math.Clamp((dist - 24) / 64, 0.35, 1));
     };
 
     // AI yields to every local seat's car, not just one
@@ -1204,15 +1210,17 @@ function updateTraffic(scene, traffic, locals, dt) {
     if (ai.crashCooldown > 0) ai.crashCooldown -= dt;
   }
 
-  // mild AI-AI separation so they do not stack on the loop
+  // AI-AI separation so they do not stack on the loop. Cars are 22x36 px:
+  // 26 interleaved bumpers into tails (the server uses the same 42).
+  const TRAF_SEP = 42;
   for (let i = 0; i < traffic.length; i++) {
     for (let j = i + 1; j < traffic.length; j++) {
       const a = traffic[i], b = traffic[j];
       const dx = b.container.x - a.container.x;
       const dy = b.container.y - a.container.y;
       const d = Math.hypot(dx, dy);
-      if (d < 26 && d > 0) {
-        const push = (26 - d) / 2;
+      if (d < TRAF_SEP && d > 0) {
+        const push = (TRAF_SEP - d) / 2;
         const ux = dx / d, uy = dy / d;
         a.container.x -= ux * push;
         a.container.y -= uy * push;
