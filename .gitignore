@@ -1,0 +1,9 @@
+# Python bytecode (server caches these; never commit)
+__pycache__/
+*.pyc
+
+# Node (test tooling: playwright)
+node_modules/
+
+# skap render output
+.skap/
