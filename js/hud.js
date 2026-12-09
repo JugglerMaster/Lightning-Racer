@@ -325,11 +325,14 @@ function updateHud(hud, local, traffic, dt, remotes, netInfo) {
   // whole tag round, §6.5) ----
   if (!hud.compact && !(hud.scene.modeInfo && hud.scene.modeInfo.kind === 'tag')) {
     const { x: mx, y: my, w: mw, h: mh } = MINIMAP;
-    g.fillStyle(0x1a1410, 0.88);
+    // fully opaque: the map is a screen-fixed panel over the world, and any
+    // transparency lets the sand-colored ground seep through and wash out
+    // the road bands (§6.3 minimap)
+    g.fillStyle(0x1a1410, 1);
     g.fillRect(mx - 4, my - 4, mw + 8, mh + 8);
     g.lineStyle(1, 0xc8b48a, 0.9);
     g.strokeRect(mx - 4, my - 4, mw + 8, mh + 8);
-    g.fillStyle(0x8a6a44, 0.55);
+    g.fillStyle(0x8a6a44, 1);
     g.fillRect(mx, my, mw, mh);
 
     const sx = mw / WORLD.width;
