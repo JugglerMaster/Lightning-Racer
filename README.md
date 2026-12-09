@@ -1,0 +1,251 @@
+# Dust Valley
+
+A top-down browser racing game set in a desert town. Drive a custom roster of
+four cars, patrol the dirt loop, set race/tag modes through a plaza, and play
+with up to 10 drivers online — or offline on one PC with 1+ seats.
+
+Built with **Phaser 3.90.0** (loaded from a CDN) plus a small Python server
+that owns the multiplayer sync and AI traffic. No build step, no npm, no
+framework beyond nothing the browser doesn't already ship.
+
+
+## Quick start
+
+Requirements: Python 3 with the `aiohttp` package installed.
+
+```sh
+pip install aiohttp
+python server.py
+```
+
+The server serves the game **and** the WebSocket endpoint on the same port:
+
+```
+  local: http://localhost:8000
+  LAN:   http://<your-LAN-IP>:8000
+  webgl test: http://localhost:8000/webgl-test.html
+```
+
+Open `http://localhost:8000` in a browser.
+
+Options:
+
+```sh
+python server.py --host 0.0.0.0 --port 8000
+```
+
+> **Note:** the game loads Phaser from a CDN at page load. For fully offline
+> play you need network access the first time (or a cached CDN response);
+> nothing besides the page itself is downloaded/needed at runtime.
+
+`python server.py` runs the game as a single-process, single-port server:
+static files plus a `/ws` WebSocket. The server owns the AI traffic logic and
+resolves dynamic contacts between players — each client still simulates its
+own car and static collisions locally.
+
+## Playing
+
+### Screens
+
+- **Join panel** — enter your name, pick 1 or 2 seats on this PC, and pick
+  your starting car. "Play offline instead" and "webgl test" links live here
+  too.
+- **In-game** — free-roam desert with AI traffic, buildings (gas pump, mechanic
+  shop, burger dog), race/tag modes at the fountain plaza.
+- **Fountain plaza menu** — park near the fountain at the plaza (speed <= 45, 2+ online
+  drivers). While open, keys 1-4 (or the relabelled touch 1-4 buttons) select
+  **RACE** (6 gates, 3 laps), **TAG**, **STOP** (end the run) or **RESTART**;
+  hold the interact key (E) for 5 seconds to activate the selected item.
+  While the menu is open the selectors are disabled, the hint shows the
+  reason you cannot activate — e.g. NEED 2+ DRIVERS, STOP AT THE PLAZA,
+  MODE ALREADY RUNNING, or NO MODE RUNNING.
+- **Race results** — shown after race/tag runs.
+- **Pause** — RESUME / CONTROLS / EXIT TO MENU.
+- **Touch mode** — analog drive stick + boost/ability/handbrake/interact +
+  top row (car select 1–4, pause, move-reposition, RESET).
+
+### Controls (default bindings)
+
+Bindings are per-seat and rebindable in the Controls panel (and RESET DEFAULTS
+per panel). Storage key `dustValleyBinds`.
+
+| Action | Seat 1 (Player 1) | Seat 2 (Player 2) |
+| --- | --- | --- |
+| Accelerate | `ArrowUp` | `W` |
+| Brake / Reverse | `ArrowDown` | `S` |
+| Steer left | `ArrowLeft` | `A` |
+| Steer right | `ArrowRight` | `D` |
+| Boost | `Space` | `Q` |
+| Handbrake | `ShiftLeft` | `C` |
+| Interact | `E` | `F` |
+| Interact (alt) | `Numpad0` | `R` |
+| Car ability | `F` | `G` |
+| Car 1–4 | `1`–`4` (both seats) | `1`–`4` |
+| Mute sound | `M` (both seats) | `M` |
+
+The controls panel also shows a steering-sensitivity slider (per-seat, saved
+as `dv_handling`) and an **AI driver mode** toggle:
+
+- **kid** — full autopilot: the AI sets throttle/steer/handbrake/interact as
+  if it were a human player.
+- **assist** — steering-only assist; you keep gas, brakes, handbrake, boost.
+- **manual** — no AI steering at all (per-seat, saved as `dv_handling`).
+
+### Split-screen
+
+One PC, one keyboard: Seat 1 (Player 1) defaults to arrows, Seat 2 (Player 2)
+defaults to WASD — so both can drive simultaneously on one machine. Both
+seats are tracked in localStorage, including the roster/fuel/damage bundle,
+so a 2-seat session starts clean every time.
+
+### Touch mode
+
+Touch layout (per-pointerId multi-touch, buttons and analog stick):
+
+- Bottom-left **analog stick** for throttle/steering (`steerX` / `throttleY`
+  axes, passed through the same `DustKeys` polling abstraction as keyboard).
+- Right side **F** (ability) and **BOOST** buttons.
+- Top row: car select 1–4, interact (E), handbrake, pause, **MOVE**
+  (tap to reposition the layout — persisted as `dustValleyTouchLayout`),
+  **RESET**.
+
+One phone = one seat (Seat 0). Force the overlay on any device with
+`?touch=1`. In a portrait viewport the game area is letterboxed with the touch overlay laid out below it.
+
+### Cars & abilities
+
+The roster is four cars (`js/cars.js`, `ROSTER`) — one is yours to drive,
+the other three are the AI/traffic roster:
+
+| Car | Stats | Ability |
+| --- | --- | --- |
+| **Comet** | fast, fragile, thirsty | **NITRO** — ~96px dash with i-frames (0.3s), `cd 6s` |
+| **Boulder** | slow, tough, low fuel | **CHARGE** — ~1s unstoppable burst (200% speed, steering only), `cd 7s` |
+| **Mosey** | balanced, sips fuel | **SILK RIDE** — 5s of drift speed retention, passes through objects, `cd 8s` |
+| **Ridge** | jeep, owns the sand | **CANNON** — 240px shell with 350px blast, ~0.22 damage + knockback, `cd 6s` |
+
+Abilities fire via the seat's ability bind (`F` seat 0, `G` seat 1),
+or via the touch ability button - not via the car-select keys (`1`-`4`),
+which are car-select buttons outside the fountain menu and act as
+fountain-menu selectors while it is open. Most modes are also reachable
+via the fountain plaza menu.
+
+### Other mechanics
+
+- **Burger Dog** — interact point (same style as refuel); eating fills the
+  **boost meter** and adds a little fuel. Boost is activated by holding
+  **Space**: +40% top speed and acceleration while held, draining the
+  meter only while held, recharging over time.
+- **Refuel/repair** — the car services itself at the gas pump / mechanic
+  shop; AI traffic does the same automatically.
+- **Tow truck** — out of fuel anywhere except the pump, the game calls the
+  free tow truck (coast to a stop, hold 2s, land at the pump). Applies to both
+  your seat and AI traffic.
+- **Network particles** — brakes, crashes and damage smoke visible to all
+  players (via `/ws` sync).
+
+### Multiplayer
+
+Up to **10 players** per room. Joining spins up a WebSocket session on the
+same port as static files; each client still simulates its own car and
+static collisions locally — the server resolves dynamic contacts, runs
+shared AI traffic (`js/trafficbrain.js`) and drives race/tag state.
+
+Online joining is idempotent across reconnects; the game degrades to offline
+mode (with a visible status line) if the server is unreachable or the room
+is full.
+
+## Game state & persistence
+
+All persistent state lives in the browser (`localStorage`), never on the
+server:
+
+- `dustValleyBinds` — keyboard bindings per seat
+- `dv_handling` — AI driver mode / steering sensitivity per seat
+- `dustValleyTouchLayout` — touch layout (move positions)
+- Car roster/fuel/damage bundle per seat (split-screen)
+
+## Housekeeping
+
+- **Course geometry** — `assets/course.ldtk` is the single source of truth
+  for course geometry, loaded by `js/ldtk.js` and `server.py`. To regenerate
+  the file from the built-in `js/world.js` constants (e.g. after editing
+  `WORLD_W/H`, `RACE_GATES`, spawns, waypoint graphs):
+
+  ```sh
+  node tools/make-course-ldtk.mjs
+  ```
+
+- **AI regression sim** — `tools/sim-ai.py`: headless sim of the AI traffic
+  (patrol / damaged / convoy scenarios). Exits 1 if more than 0.5% of frames
+  show a min car-pair distance under 42 px (stacked-pack symptom; spawn bunching in the convoy scenario excepted).
+  Usage: `python tools/sim-ai.py <scenario> [seconds]`
+
+## Testing
+
+The game is plain scripts with no build step, so the tests drive the real page.
+Setup (once per machine) as in `TOOLING.md`: `npm install` (pins `@playwright/test`
+1.65.2) and, if the browser is missing, `npx playwright install chromium --only-shell`.
+
+```sh
+npm test                        # course parity check + full Playwright suite (headless)
+npm run check:course            # just the course-parity check (tools/check-parity.mjs)
+npm run test:headed              # watch the suite
+npx playwright test tests/smoke.spec.js --reporter=line   # one file
+```
+
+`playwright.config.js` boots `python server.py --port 8123` for the run (reusing an
+already-running instance when one is up, unless CI) and kills it afterwards.
+
+## Project structure
+
+```
+.
+├── index.html            # entry point (title "Dust Valley")
+├── server.py             # aiohttp server: static + /ws WebSocket
+├── webgl-test.html       # WebGL sanity-check page
+├── assets/
+│   ├── course.ldtk       # course geometry (source of truth)
+│   └── cars/             # per-car sprites + carkit (appearance)
+├── js/
+│   ├── main.js           # main scene, world render, game loop
+│   ├── net.js            # multiplayer join, WebSocket, reconnect
+│   ├── remote.js         # online-mode handling (peers, network)
+│   ├── cars.js           # roster, ability constants, damage model
+│   ├── handling.js       # steering/feel tuning (slider)
+│   ├── autopilot.js      # per-seat AI driver (kid/assist/manual)
+│   ├── trafficbrain.js   # AI traffic errand brain
+│   ├── keys.js           # input polling + bindings rebind UI
+│   ├── touch.js          # touch overlay + layout system
+│   ├── audio.js          # synthesized engine + boost voice
+│   ├── ldtk.js           # LDtk file parser (course.ldtk)
+│   ├── world.js          # world geometry (bands, buildings, plaza)
+│   ├── hud.js            # HUD (boost bar, minimap, race results)
+│   ├── textures.js       # texture placeholders
+├── tools/
+│   ├── make-course-ldtk.mjs   # regenerates assets/course.ldtk from js/world.js
+│   ├── dump-course-state.py   # dump current course.ldtk state for inspection
+│   ├── check-parity.mjs       # verify course.ldtk matches js/world.js
+│   └── sim-ai.py              # AI traffic regression sim
+├── PLAN.md               # feature status/plan (source of truth for shipped features)
+├── EXPANSION-NOTES.md    # roadmap/deferred work
+├── BUGS.md               # known bug log (fixed)
+└── README.md             # this file
+```
+
+> The `PLAN.md` legend is `[ ]` planned / `[~]` designed / `[x]` done.
+> Note that §0.2 ("map expansion" — double the map, new buildings) is
+> **deferred** — it is *not* shipped. See `EXPANSION-NOTES.md` for the open
+> design questions.
+
+## Notes
+
+- The game area is 640×400 and is letterboxed to fit the viewport.
+- The server binds `0.0.0.0` by default and tells you the LAN URL; consider
+  `127.0.0.1` or a firewall rule if you're playing in a shared network.
+- Engine sounds are synthesized per frame with Web Audio (one voice per car
+  type); no audio files are shipped.
+
+## License
+
+Not declared in this repo.

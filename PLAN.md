@@ -735,11 +735,14 @@ style.
   colour (fall back to headlight cream `#e8e2d4` where the stripe is too
   dark — check Boulder/Ridge on first render).
 - Two-digit numbers, fixed per car — no randomisation per spawn.
-- Numbers are baked into the generated textures in `js/textures.js`, so they
-  appear automatically everywhere the texture is used: player cars, AI
-  traffic (`drawCarSprite` maps `ai_*` → `car_*` shapes, so all 8 car
-  textures gain numbers with zero extra wiring), remote-player sprites
-  (key-driven), and any skap render of the 3D assets. No net/server changes.
+- Numbers live in the 3D car sources (`carkit.js`'s glyph table plus
+  per-asset `glyph(...)` calls) and bake into the game through
+  `tools/bake-car-sprites.mjs` → `js/car-sprites.js`, so they appear
+  everywhere the texture is used: player cars, AI traffic (variants are
+  `--set body=` renders of the same asset, so they inherit the number), and
+  remote-player sprites (key-driven). The procedural `drawCarShape` glyph
+  path is fallback-only, used when `js/car-sprites.js` is missing.
+  No net/server changes.
 
 ### Proposed numbers (one-line changes — say the word for different ones)
 
@@ -770,8 +773,9 @@ part of the roster — untouched.
    ```
 
    `drawGlyph` already no-ops on unknown chars, so this is purely additive.
-2. **`drawCarShape` — per-shape number anchors**, drawn **last** in each
-   branch (so the digits paint over anything underneath):
+2. **`drawCarShape` — per-shape number anchors (fallback path only)**, drawn
+   **last** in each branch (so the digits paint over anything underneath).
+   The anchors double as the canonical px coordinates the 3D assets mirror:
    - `racer` (Comet): unchanged — `(7,16)`/`(12,16)`.
    - `pickup` (Boulder): `(7,12)`/`(12,12)` — cab roof just behind the
      windshield, clear of the bed rail at y19.
@@ -780,22 +784,25 @@ part of the roster — untouched.
    - `jeep` (Ridge): `(7,16)`/`(12,16)` painted over the roof-rack bars —
      the bars show through the glyph gaps like a stencil; shift up to y11
      if it reads busy.
-3. **3D pipeline (`assets/cars/`, untracked workstream).** Mirror the digit
+3. **3D pipeline (`assets/cars/`) — now the primary path.** Mirror the digit
    table into `carkit.js`'s `GLYPHS` (keep the two dicts identical — they're
    duplicated today), then add `glyph(...)` calls to
    `boulder/mosey/ridge.asset.js` at each car's number on the roof, using
    the same anchors in metres (`X(7), Z(16)` etc.) that `comet.asset.js`
-   already does. Renders via skap when that pipeline next runs.
+   already does. **Comet's model already carries #27** (verified in the
+   baked sprite) — do not add a second game-side #27 on top of it. Re-bake
+   with `node tools/bake-car-sprites.mjs` after any asset edit.
 4. **§7 interaction:** Sparkle reuses the racer silhouette, so its #5 bakes
    in with the existing racer branch — do §7 and §8 together and the fifth
    car ships with its number from day one.
 
 ### Verification
 
-- `node --check js/textures.js`; quick sanity that `GLYPHS` has all 10
-  digits (unknown-char no-op means a typo would silently blank a number).
-- Visual: all 8 car/ai textures show their number in-game; Comet's #27 is
-  pixel-identical (regression — its branch is untouched).
+- `node --check js/textures.js` and the touched asset files; quick sanity
+  that **both** `GLYPHS` dicts have all 10 digits (unknown-char no-op means
+  a typo would silently blank a number).
+- Visual: re-bake, then extract the live textures headless (Playwright) —
+  all 8 car/ai textures show their number; the parked car stays plain.
 - 3D: skap renders show the matching roof numbers.
 - `npm test` unaffected (texture generation isn't asserted; parity check
   untouched).

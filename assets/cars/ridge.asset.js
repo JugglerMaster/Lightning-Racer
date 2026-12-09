@@ -1,0 +1,64 @@
+// Ridge — the boxy off-roader that owns the sand (js/cars.js ROSTER; sprite 'jeep' in js/textures.js
+// drawCarShape). Rebuilt as a 3D block model on the sprite grid (see carkit.js): 22 x 36 px,
+// 1 px = 0.09 m, nose at +Z. `body` is a param so the ai_ridge traffic variant (#4a6b3d) can reuse it.
+import * as THREE from 'three';
+import { OUTLINE, WINDOW, TIRE, HEADLIGHT, TAIL, slab, merge, paint, paintMaterial, mirrors, wheels, wheelClip } from './carkit.js';
+
+export const asset = {
+  format: 1,
+  type: 'vehicle',
+  name: 'Ridge',
+  tags: ['lightning-racer', 'car', 'jeep'],
+  budget: { triangles: 4000, materials: 2 },
+};
+
+export const params = {
+  body: { type: 'color', default: '#3d7a3d', label: 'Body' },
+};
+
+export default function build({ body }) {
+  const stripe = '#5d4030';
+  const parts = [];
+  const push = (x0, x1, z0, z1, y0, y1, c) => parts.push(slab(x0, x1, z0, z1, y0, y1, c));
+  const both = (x0, x1, z0, z1, y0, y1, c) => {
+    push(-x1, -x0, z0, z1, y0, y1, c);
+    push(x0, x1, z0, z1, y0, y1, c);
+  };
+
+  // One boxy body on the dark outline slab (sprite (2,0,18,36) outline, (3,1,16,34) fill).
+  push(-0.81, 0.81, -1.62, 1.62, 0.2, 0.44, OUTLINE);
+  push(-0.72, 0.72, -1.44, 1.53, 0.26, 0.86, body);
+
+  // Bonnet stripe, windscreen and rear window (sprite y 2..6, 6..10, 25..27).
+  push(-0.09, 0.09, 1.08, 1.44, 0.86, 0.88, stripe);
+  push(-0.63, 0.63, 0.72, 1.08, 0.86, 0.9, WINDOW);
+  push(-0.63, 0.63, -0.81, -0.63, 0.86, 0.9, WINDOW);
+
+  // Roof rack: two side rails and four cross bars (sprite y 9..26, bars at y 10, 14, 18, 22).
+  both(0.72, 0.81, -0.45, 0.81, 0.86, 0.94, OUTLINE);
+  for (const [z0, z1] of [[0.63, 0.72], [0.27, 0.36], [-0.09, 0.0], [-0.45, -0.36]]) push(-0.72, 0.72, z0, z1, 0.86, 0.9, OUTLINE);
+
+  // Spare tire on the tailgate (sprite y 29..36): a dark plate, the tire lying flat, its hub.
+  push(-0.36, 0.36, -1.62, -0.9, 0.86, 0.92, OUTLINE);
+  push(-0.3, 0.3, -1.62, -1.44, 0.44, 0.88, OUTLINE);
+  parts.push(
+    paint(new THREE.CylinderGeometry(0.27, 0.27, 0.14, 16).translate(0, 0.99, -1.26), TIRE),
+    paint(new THREE.CylinderGeometry(0.09, 0.09, 0.04, 12).translate(0, 1.08, -1.26), '#6a6a6a'),
+  );
+
+  // Headlights, taillights, mirrors.
+  both(0.36, 0.63, 1.44, 1.53, 0.86, 0.88, HEADLIGHT);
+  both(0.45, 0.72, -1.62, -1.44, 0.44, 0.47, TAIL);
+  parts.push(...mirrors());
+
+  const root = new THREE.Group();
+  root.name = 'ridge';
+  const mat = paintMaterial();
+  const shell = new THREE.Mesh(merge(parts), mat);
+  shell.name = 'shell';
+  root.add(shell);
+  for (const g of wheels(mat, 1.08, -0.45)) root.add(g);
+  return root;
+}
+
+export const clips = { wheels: wheelClip() };

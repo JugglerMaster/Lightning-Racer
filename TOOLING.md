@@ -141,6 +141,37 @@ iso-back or `az/el` like `30/20`), `--size` px per view, `--out` (default
 4. Re-run `npm test` — the smoke suite boots the whole world, so a bad texture
    key shows up as a console error there.
 
+### Baking the game's car sprites
+
+```
+node tools/bake-car-sprites.mjs [--preview <dir>] [--out <js file>]
+```
+
+Bakes top-down sprites for every drivable / AI / parked car key from the
+skap 3D models in `assets/cars/` and writes `js/car-sprites.js` (raw RGBA,
+base64, loaded before `js/textures.js`). `js/textures.js` prefers those
+pixels and falls back to the procedural `drawCarShape` path when the module
+is missing, so a broken bake never bricks boot.
+
+Pipeline per sprite: `skap render --views top --size 512` (AI variants and
+the parked car via `--set body=…`) → key out the render's blue-grey grid
+background (dark, `b−r ≥ 3`, `g−r ≤ 6` — the teal car bodies have a
+strong `g−r` step so they survive the key) → keep the largest connected
+component plus satellite parts (mirrors) inside an 8 px margin → crop →
+**vertical flip** → box-filter to 22×36.
+
+The flip is a mirror, not a rotation: skap's top view is nose-down (+Z at
+image bottom) *and* the roof digits are modelled top-toward-nose per the
+sprite convention, so the raw render is a top-bottom mirror of the game
+sprite. A 180° rotation mirrors the digits left-right ("72" mirrored
+instead of "27"). Left-right already matches; only rows reverse.
+
+Re-run after editing any `assets/cars/*.asset.js`, the body colours in the
+tool's `SPRITES` table, or the key/segmentation logic. Verify with
+`--preview` (nearest ×8 PNGs per sprite) and by extracting the live
+textures headless; the smoke suite only catches missing keys, not bad
+pixels — a mis-keyed background or a wrong flip looks fine to it.
+
 ---
 
 ## AI traffic debugging (no browser needed)
