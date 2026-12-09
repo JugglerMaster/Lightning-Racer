@@ -361,7 +361,9 @@ function updatePlayer(scene, local, dt) {
   let maxSpeed = car.maxSpeed;
   let accel = car.accel;
   let grip = car.grip;
-  if (terrain === 'sand' && !charging) {
+  // airborne Blaze skips the sand penalty entirely (§9): dirt never touches
+  // a flying car's speed
+  if (terrain === 'sand' && !charging && !flying) {
     maxSpeed *= car.sandSpeed;
     grip *= car.sandGrip;
   }
@@ -370,6 +372,9 @@ function updatePlayer(scene, local, dt) {
   // the last 10% of the damage bar costs an extra 20% of top speed
   const critical = Phaser.Math.Clamp((dmg - 0.9) / 0.1, 0, 1);
   maxSpeed *= 1 - critical * 0.20;
+  // FLIGHT (§9, Blaze): airborne Blaze runs at full throttle — terrain and
+  // damage never touch its top speed while the arc is up
+  if (flying) maxSpeed = car.maxSpeed;
   // CHARGE: 200% of the (already modified) top speed, with a matching accel
   // kick so the burst reaches it well inside the 1 s window
   if (charging) {
@@ -543,6 +548,17 @@ function updatePlayer(scene, local, dt) {
       : t < car.ability.dur - 0.4 ? 1
         : Math.max(0, (car.ability.dur - t) / 0.4);
     player.sprite.setScale(1 + 0.25 * lift);
+    // FLIGHT wings (§9): the baked skap wing pair rides under the sprite —
+    // tips poking past the body line — and is gone the instant the arc ends.
+    // A slow span pulse reads as a flap without moving the hitbox.
+    if (!player.wings && scene.textures.exists('blaze_wings')) {
+      player.wings = scene.add.image(0, 9, 'blaze_wings');
+      player.container.addAt(player.wings, 1); // between shadow and sprite
+    }
+    if (player.wings) {
+      player.wings.setVisible(true);
+      player.wings.setScale(1 + Math.sin(t * 13) * 0.05, 1);
+    }
     // the shadow detaches: it keeps a fixed world-space offset (down-and-
     // right, as if lit from the upper left) while shrinking and fading with
     // altitude. The shadow is a child of the rotating container, so its
@@ -556,7 +572,7 @@ function updatePlayer(scene, local, dt) {
     player.shadow.y = -wx * sin + wy * cos;
     player.shadow.setScale(1 - lift * 0.35);
     player.shadow.setAlpha(0.20 * (1 - lift * 0.65));
-  } else if (player.sprite.scale !== 1 || player.shadow.alpha !== 0.2) {
+  } else if (player.sprite.scale !== 1 || player.shadow.alpha !== 0.2 || player.wings) {
     // back on the ground: everything snaps home
     player.sprite.setScale(1);
     player.shadow.rotation = 0;
@@ -564,6 +580,7 @@ function updatePlayer(scene, local, dt) {
     player.shadow.y = 3;
     player.shadow.setScale(1);
     player.shadow.setAlpha(0.2);
+    if (player.wings) player.wings.setVisible(false);
   }
   carEffects(scene, player, car, terrain, handbrake, dt);
 }

@@ -769,6 +769,12 @@ function generateTextures(game) {
   const gustBaked = bakedCarCanvas('gust_cloud', 44, 128);
   if (gustBaked) game.textures.addCanvas('gust_cloud', gustBaked);
 
+  // Blaze's flight wings (§9): the 32 x 16 top-down bake of the skap wing
+  // pair, drawn under the sprite only while the FLIGHT window is up. Same
+  // rule as the cloud -- no bake, no wings.
+  const wingsBaked = bakedCarCanvas('blaze_wings', 32, 16);
+  if (wingsBaked) game.textures.addCanvas('blaze_wings', wingsBaked);
+
   // buildings
   drawBuilding(game, 'gas_station', drawGasStation, 96, 64);
   drawBuilding(game, 'mechanic_shop', drawMechanic, 96, 64);

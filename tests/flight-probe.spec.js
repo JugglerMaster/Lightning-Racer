@@ -4,6 +4,9 @@
 // Covers PLAN §9's verification list end to end:
 //   - roster length 6, key 6 selects Blaze (through the mechanic gate)
 //   - flight arc: sprite scales up, shadow detaches/fades, lands home
+//   - wings: the baked wing pair rides local + remote Blaze mid-arc and is
+//     gone on landing
+//   - flying on dirt: sand never touches a flying car's top speed
 //   - driving Blaze into a parked car mid-flight: zero crash damage, passes
 //     through (collideCars is phase-gated)
 //   - immunities: gust push / cannon blast / Boulder spin all skip a flying
@@ -72,16 +75,20 @@ async function installFlightSampler(page) {
 
 // watches the victim tab's display list for the shooter's remote Blaze:
 // first appearance = the car switch synced; pale-orange tint = the `ab` flag
-// landed and remote.js glowed the proxy; max scale = the proxy's own arc ramp
+// landed and remote.js glowed the proxy; max scale = the proxy's own arc
+// ramp; wingsSeen = the proxy's baked wing pair showed up during the flight
 async function installBlazeScanner(page) {
   await page.evaluate(() => {
-    window.__blaze = { seen: false, tintSeen: false, maxScale: 0 };
+    window.__blaze = { seen: false, tintSeen: false, maxScale: 0, wingsSeen: false };
     const walk = (list) => {
       for (const o of list) {
         if (o && o.texture && o.texture.key === 'car_blaze') {
           window.__blaze.seen = true;
           window.__blaze.maxScale = Math.max(window.__blaze.maxScale, o.scaleX);
           if (o.tintTopLeft === 0xffb37a) window.__blaze.tintSeen = true;
+        }
+        if (o && o.texture && o.texture.key === 'blaze_wings' && o.visible) {
+          window.__blaze.wingsSeen = true;
         }
         if (o && o.list && o.list.length) walk(o.list);
       }
@@ -207,6 +214,7 @@ test('Blaze flight probe: arc, drive-over, immunities, walls, landing nudges', a
       scale: p.sprite.scaleX,
       shadowAlpha: p.shadow.alpha,
       shadowDist: Math.hypot(p.shadow.x - 1, p.shadow.y - 3),
+      wingsUp: !!(p.wings && p.wings.visible),
       x: p.container.x,
       damage: l.roster[l.current].damage,
       dmg0: window.__dmg0,
@@ -216,6 +224,7 @@ test('Blaze flight probe: arc, drive-over, immunities, walls, landing nudges', a
   expect(mid.scale, 'sprite scaled up mid-cruise').toBeGreaterThan(1.15);
   expect(mid.shadowAlpha, 'shadow faded with altitude').toBeLessThan(0.12);
   expect(mid.shadowDist, 'shadow detached from the car').toBeGreaterThan(5);
+  expect(mid.wingsUp, 'the baked wings ride the flyer mid-arc').toBe(true);
   // the drive-over happens inside the flight window, so this is the damage
   // assertion that matters: every damage path (client crash, the server's
   // relayed AI hits, gusts, blasts, spins) is gated while the flag is up
@@ -230,6 +239,7 @@ test('Blaze flight probe: arc, drive-over, immunities, walls, landing nudges', a
       flying: p.flying,
       scale: p.sprite.scaleX,
       shadowAlpha: p.shadow.alpha,
+      wingsUp: !!(p.wings && p.wings.visible),
       x: p.container.x,
       peak: window.__flight,
     };
@@ -238,6 +248,7 @@ test('Blaze flight probe: arc, drive-over, immunities, walls, landing nudges', a
   expect(drive.flying, 'back on the ground').toBe(false);
   expect(drive.scale, 'sprite snapped home').toBe(1);
   expect(drive.shadowAlpha, 'shadow snapped home').toBeCloseTo(0.2, 5);
+  expect(drive.wingsUp, 'wings gone the instant the arc ends').toBe(false);
   expect(drive.peak.flyingSeen).toBe(true);
   expect(drive.peak.scaleMax, 'peak scale reached the 1.25 cruise').toBeGreaterThan(1.2);
 
@@ -245,6 +256,48 @@ test('Blaze flight probe: arc, drive-over, immunities, walls, landing nudges', a
   const remote = await victim.evaluate(() => window.__blaze);
   expect(remote.tintSeen, 'remote pale-orange tint landed').toBe(true);
   expect(remote.maxScale, 'remote proxy ran its own scale ramp').toBeGreaterThan(1.05);
+  expect(remote.wingsSeen, 'remote proxy grew its wings mid-arc').toBe(true);
+
+  // ---- phase 1b: flying ignores the dirt (§9) ----
+  // Blaze parked on open sand (the (2000, 1000) field the landing phases use):
+  // grounded, the sand multiplier drags his top speed down; the same car with
+  // the arc flag up runs at full throttle. effectiveMaxSpeed is recomputed
+  // every frame by updatePlayer, so two samples a beat apart settle it.
+  const sand = await page.evaluate(() => {
+    const l = window.dustValley.scene.scenes[0].locals[0];
+    const p = l.player;
+    p.container.x = 2000;
+    p.container.y = 1000;
+    p.vx = 0;
+    p.vy = 0;
+    p.gkx = 0;
+    p.gky = 0;
+    p.abilityCd = 0;
+    p.abilityActive = 0;
+    p.flying = false;
+    return { terrain: terrainAt(2000, 1000), max: l.roster[l.current].maxSpeed };
+  });
+  expect(sand.terrain, 'the test field is dirt').toBe('sand');
+  await page.waitForTimeout(150);
+  const sandGrounded = await page.evaluate(
+    () => window.dustValley.scene.scenes[0].locals[0].player.effectiveMaxSpeed,
+  );
+  expect(sandGrounded, 'grounded on sand the sand multiplier bites').toBeLessThan(sand.max * 0.8);
+  await page.evaluate(() => {
+    const p = window.dustValley.scene.scenes[0].locals[0].player;
+    p.abilityActive = 2;
+    p.flying = true;
+  });
+  await page.waitForTimeout(150);
+  const sandFlying = await page.evaluate(
+    () => window.dustValley.scene.scenes[0].locals[0].player.effectiveMaxSpeed,
+  );
+  expect(sandFlying, 'airborne Blaze runs at full top speed').toBeCloseTo(sand.max, 5);
+  await page.evaluate(() => {
+    const p = window.dustValley.scene.scenes[0].locals[0].player;
+    p.abilityActive = 0;
+    p.flying = false;
+  });
 
   // ---- phase 2: immunities — gust / cannon blast / spin skip a flying car ----
   // Direct calls on the flyer tab, mirroring the gust probe's phase 2: the

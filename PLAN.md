@@ -851,6 +851,16 @@ on the map can touch it.
   walls stay solid (`clampToWorld` is untouched — you cannot fly off the
   map). Nothing below can hit it: no cannon damage, no crash damage, no
   gust push (§7 targets are checked).
+- **Dirt never touches a flyer (locked 2026-12-09):** while the arc is up,
+  `updatePlayer` skips the `sandSpeed`/`sandGrip` multipliers **and** the
+  damage drag — airborne Blaze runs at exactly `car.maxSpeed`. Flight is
+  the escape pick; sand should not tax the escape.
+- **Wings (locked 2026-12-09):** a baked 3D pair
+  (`assets/cars/blaze-wings.asset.js`, `blaze_wings` texture, 32 x 16 grid)
+  in Blaze's own `#e8641f` — tapered swept blades spanning ~28 px, a hair
+  wider than the body so the tips read. Rides between shadow and sprite on
+  local **and** remote Blazes, visible only while the arc is up (a slow
+  span pulse reads as a flap without moving the hitbox).
 
 ### Stats proposal (tune in testing)
 
@@ -894,6 +904,9 @@ Blaze occasionally skips it.
 - **Walls:** solid, unchanged. `clampToWorld` still applies; touching a
   wall mid-flight does no damage (impact crashes are suppressed while
   flying) and does not cancel flight — only the map edge stops you.
+- **Terrain:** the `terrain === 'sand'` block in `updatePlayer` is
+  gated on `!flying`, and the damage multipliers are bypassed too —
+  `maxSpeed = car.maxSpeed` while airborne (§9 locked decision).
 
 ### Authority — client physics, visuals over the wire
 
@@ -909,6 +922,11 @@ boulder-gold and silk-cyan tints.
 
 - Tint: pale orange glow while flying, a `remote.js` case beside
   boulder-gold / silk-cyan (alpha stays 1).
+- Wings: the baked `blaze_wings` sprite (`assets/cars/blaze-wings.asset.js`
+  → `js/car-sprites.js`, registered in `js/textures.js`) rides at local
+  (0, 9) between shadow and sprite on both the local car and the remote
+  proxy — shown only while the `flying` flag / `ab` ramp is up. No
+  procedural fallback: no bake, no wings (same rule as §7's cloud).
 - Shadow: the car's own ground shadow ellipse separates and fades (the
   sprite itself scales; no second sprite needed).
 - Audio: `PROFILES.car_blaze` engine entry in `audio.js` (explicit, like

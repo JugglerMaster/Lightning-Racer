@@ -339,6 +339,17 @@ function createRemoteManager(scene) {
           : t < FLIGHT_DUR - 0.4 ? 1
             : Math.max(0, (FLIGHT_DUR - t) / 0.4);
         entity.sprite.setScale(1 + 0.25 * lift);
+        // FLIGHT wings (§9): the baked wing pair rides the proxy too — same
+        // lazy image + span-pulsing flap as the local car, gone the instant
+        // the ab flag drops
+        if (!entity.wings && scene.textures.exists('blaze_wings')) {
+          entity.wings = scene.add.image(0, 9, 'blaze_wings');
+          entity.container.addAt(entity.wings, 1); // between shadow and sprite
+        }
+        if (entity.wings) {
+          entity.wings.setVisible(true);
+          entity.wings.setScale(1 + Math.sin(scene.state.elapsed * 13) * 0.05, 1);
+        }
         // shadow detaches with a fixed world-space offset (the proxy's
         // default alpha is 0.18, not the locals' 0.20)
         const th = entity.container.rotation;
@@ -350,13 +361,14 @@ function createRemoteManager(scene) {
         entity.shadow.y = -wx * sin + wy * cos;
         entity.shadow.setScale(1 - lift * 0.35);
         entity.shadow.setAlpha(0.18 * (1 - lift * 0.65));
-      } else if (entity.sprite.scale !== 1 || entity.shadow.alpha !== 0.18) {
+      } else if (entity.sprite.scale !== 1 || entity.shadow.alpha !== 0.18 || entity.wings) {
         entity.sprite.setScale(1);
         entity.shadow.rotation = 0;
         entity.shadow.x = 1;
         entity.shadow.y = 3;
         entity.shadow.setScale(1);
         entity.shadow.setAlpha(0.18);
+        if (entity.wings) entity.wings.setVisible(false);
       }
       entity.tag.x = entity.x;
       entity.tag.y = entity.y - 26;
