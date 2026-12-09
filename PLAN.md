@@ -609,6 +609,118 @@ boost flames, brake lights) and the touch on/off toggle remain queued.
 
 ---
 
+## 7. Sparkle — the purple gust car `[ ]`
+
+Specified 2026-12-09 (user). A fifth roster car: **purple**, named
+**Sparkle**, with a **wind power that pushes cars out of its lane** so it can
+zoom forwards. The push is deliberately small — enough that one car's worth
+of space opens where they were. Top speed matches **Comet**.
+
+### Locked decisions
+
+- **Name / look:** Sparkle, purple body (palette pick: `#a05ce8`, tune on
+  first render — it has to read against the sand like the other four do).
+- **Speed:** same as Comet — `maxSpeed: 350`.
+- **Ability: GUST** — `{ kind: 'gust', letter: 'W', cd: 6, name: 'GUST' }`
+  (letter W, 6 s cooldown like NITRO/CANNON; F key / touch AB like the rest).
+- **The push is gentle:** ~35–45 px of lateral displacement — one car width
+  (22 px) plus clearance, so Sparkle fits through the lane that just was.
+  No damage, no spin-out, no tag contact from the gust itself.
+
+### Stats proposal (tune in testing)
+
+| stat | Comet | Sparkle (proposed) | why |
+|---|---|---|---|
+| maxSpeed | 350 | **350** | locked: as fast as Comet |
+| accel | 300 | 290 | Sparkle trades a step of launch for the gust |
+| grip / turn | 7.5 / 3.3 | 8.5 / 3.0 | slightly planted, slightly less agile |
+| fuelDrain | 0.0070 | 0.0065 | mid-pack sip |
+| damageMult | 1.25 | 1.10 | fast but not Comet-fragile |
+| sandSpeed / sandGrip | 0.55 / 0.42 | 0.55 / 0.45 | off-road is not its game |
+
+Blurb: `fast · gusty · light`. Identity: Comet wins the sprint on agility,
+Sparkle wins it on straightaways *and* clears the traffic in front of it.
+
+### GUST mechanics (`js/cars.js`)
+
+- **Trigger:** new `gust` branch in `triggerAbility()` — one-shot on the
+  press edge (no channel, no hold). Sets `abilityActive = 0.4` (the surge +
+  tint window) and starts the cooldown.
+- **Zoom forwards:** for 0.4 s Sparkle gets **+35% top speed, +50% accel**.
+  No i-frames, no object phasing — the gust is not a dash.
+- **The lane push:** for every *other* car within **110 px** of Sparkle and
+  **ahead of its nose line** (rel-pos · heading > 0): compute the car's
+  lateral offset from Sparkle's lane line (the line through Sparkle along its
+  heading); apply a velocity impulse **perpendicular, away from the
+  centreline**, magnitude scaled by proximity (full strength dead ahead,
+  zero at the region edge), plus a small forward component (0.4× lateral).
+  Reuse the cannon-knock decay (~0.5 s) so a point-blank car ends up ~35–45
+  px to the side — a gap, not a launch.
+- **Immunities (consistent with §6.6):** Boulder mid-CHARGE is untouched
+  (unstoppable), Mosey mid-SILK RIDE is not knocked back (silk resists
+  knockback), Sparkle never pushes itself.
+
+### Authority — client physics, server relay (the cannon pattern)
+
+- **2P local:** push the other seat's car directly.
+- **Offline traffic:** push locally (same path as offline cannon knocks).
+- **MP:** shooter sends `{t:'gust', x, y, hx, hy}`; the server sanity-relays
+  it near the shooter exactly like `{t:'blast'}`. Each client applies the
+  push to the cars **it owns** — its own seat's car, its offline traffic —
+  and the server applies the decaying impulse itself to its AI traffic
+  (the existing `kx/ky` decay). Remote players push themselves from the
+  relay. No new damage path anywhere.
+
+### Visuals / audio / HUD
+
+- Wind-streak particles fanning out ahead of Sparkle for ~0.4 s (reuse the
+  damage-smoke / boost-flame particle infra).
+- Surge tint: pale lavender `0xd9b8ff` while `abilityActive > 0`;
+  `js/remote.js` gains a `car_sparkle` case beside the boulder-gold /
+  silk-cyan tints (alpha stays 1).
+- Audio: `DustAudio.whoosh` already exists (nitro) — reuse or give gust its
+  own short voice; add a `PROFILES.car_sparkle` engine entry in `audio.js`
+  (the `|| PROFILES.car_comet` fallback would work, but an explicit entry
+  keeps the per-car voices honest).
+- HUD: standard cooldown arc, letter **W**, `showPopup('GUST!')` on fire.
+
+### Roster integration checklist (everywhere cars are enumerated)
+
+1. `js/cars.js` — ROSTER entry #5; car-swap loop and HUD prompts extend
+   themselves (`carKeys`-driven).
+2. `js/keys.js` — `car5` action (`Digit5`, group *World & Cars*);
+   `js/main.js` `carKeys` +1; touch UI: fifth car button in `index.html`
+   (fountain menu keeps 1–4 mode selectors — no conflict).
+3. `js/textures.js` — `car_sparkle` + `ai_sparkle` textures: purple palette.
+   Shape: **reuse the `racer` silhouette** (cheapest; the roster already
+   reads by colour); a bespoke fifth shape is a stretch, not a requirement.
+4. `js/net.js` + `server.py` — add `car_sparkle` to both `VALID_CARS` sets
+   (server falls back to `car_comet` for unknowns, unchanged).
+5. `js/remote.js` — sprite key flows through `info.car` unchanged; tint case
+   from above.
+6. **Optional phase — Sparkle as AI traffic:** add an `ai_sparkle`
+   `AI_SPAWN` (cruise 175) in `js/world.js`, regenerate the course with
+   `node tools/make-course-ldtk.mjs`, and the server picks it up from the
+   file (the parity check now enforces agreement). Verify with
+   `tools/sim-ai.py` (five-car platoon spacing) and `npm test`. The offline
+   traffic brain mirrors fuel burn from ROSTER automatically.
+7. Optional flavour: a parked Sparkle in `PARKED_CARS` by the gas pump.
+8. Not a blocker: the 3D asset pipeline under `assets/cars/` (untracked)
+   gets its own `sparkle.asset.js` in the carkit pattern when that work
+   resumes.
+
+### Verification
+
+- `node --check` every touched `js/*.js`; `ast.parse` `server.py`.
+- Playwright probes: roster length 5; key 5 selects Sparkle; two-tab gust
+  probe — target car slides ~35–45 px sideways, **zero damage**, surge
+  applies to Sparkle, remote tint visible; cannon/silk/charge immunities
+  still behave.
+- `npm test` stays 3/3 (parity check included); `tools/sim-ai.py` if the
+  traffic phase lands.
+
+---
+
 ## Build order
 
 1. ~~**0.1 boost**~~ — done (verified: browser probes + user driving test)
@@ -624,6 +736,8 @@ boost flames, brake lights) and the touch on/off toggle remain queued.
 7. ~~**5 network particles**~~ — done (verified: two-tab relay probes,
    crash-exclusion + bystander-burst formula check)
 8. **0.2 map expansion** (whenever; Burger Dog already exists by then)
+9. **7 Sparkle — purple gust car** (independent of everything above; the
+   traffic phase rides the LDtk pipeline + parity check)
 
 ## Verification checklist (per feature)
 
