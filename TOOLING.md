@@ -1,0 +1,162 @@
+# Agent tooling
+
+How agents working in this repo should drive the game in a browser, and how to
+make new 3D props for it. Two tools: **Playwright** (repeatable browser tests)
+and **skap** (3D asset → top-down sprite). Plus a short note on the course-data
+pipeline, since both tools touch it.
+
+---
+
+## Playwright — automated browser tests
+
+The game has no build step and no module exports. Everything an agent needs is
+reachable from page globals once the page has booted.
+
+### Setup (once per machine)
+
+```
+npm install                                  # @playwright/test, pinned 1.65.2
+npx playwright install chromium --only-shell # only if the browser is missing
+```
+
+The pinned version matters: Playwright refuses a browser build whose revision
+doesn't match. The headless shell lives in the shared cache
+(`%LOCALAPPDATA%\ms-playwright`), so a matching install reuses it.
+
+### Running
+
+```
+npm test                    # whole suite, headless
+npx playwright test tests/smoke.spec.js --reporter=line   # one file
+npm run test:headed         # watch it happen
+```
+
+`playwright.config.js` boots `python server.py --port 8123` for the run
+(`reuseExistingServer: !CI`) and kills it afterwards. Port 8092 is the
+developer's own server; tests never use it.
+
+### Driving the game (the pattern to copy for new tests)
+
+- Boot gate: `main.js` fetches `assets/course.ldtk` and applies it *before*
+  `new Phaser.Game(config)`, so wait for the game object first, then for the
+  join handshake:
+
+  ```js
+  await page.goto('/');
+  await page.fill('#nameInput', 'TestDriver');
+  await page.click('#joinBtn');
+  await page.waitForFunction(() => window.dustValley && window.dustValley.scene
+    && window.dustValley.scene.scenes.length > 0, null, { timeout: 20000 });
+  await page.waitForFunction(() => {
+    const s = window.dustValley.scene.scenes[0];
+    return !!(s && s.locals && s.locals.length && s.locals[0].net && s.locals[0].net.joined);
+  }, null, { timeout: 20000 });
+  ```
+
+- Live state, all plain globals / object graphs:
+  - `window.dustValley` — the `Phaser.Game`; `…scene.scenes[0]` — the scene.
+  - `scene.locals[i]` — per-seat player: `.player` (container/sprite),
+    `.roster[scene.locals[i].current]` (the car: `damage`, `fuel`), `.net`.
+  - `world()`, `terrainAt(x, y)`, `roadBands()` — `js/world.js` globals.
+  - `scene.damageSmoke`, `scene.crashBurst`, `scene.dust`, `scene.smoke` —
+    particle emitters. To assert "particles happened", wrap the emitter:
+    `const orig = e.emitParticleAt.bind(e); e.emitParticleAt = (...a) => { n++; return orig(...a); }`.
+- Assert on geometry through `world()` (gates, bands, waypoints), not pixels:
+  pixel checks are brittle, geometry checks are the contract.
+- New specs go in `tests/*.spec.js`; `testDir: './tests'` picks them up.
+
+### Gotchas learned the hard way
+
+- **rAF throttling**: background tabs (and some unfocused setups) run the game
+  loop at ~1 fps. Never assert with fixed `waitForTimeout` alone — poll with
+  `waitForFunction`. Headless Playwright pages run rAF normally.
+- **No `/index.html` route**: `server.py` serves `/` and `/webgl-test.html`
+  only. Health-check and `goto` URLs must be `/`.
+- **Console-error assertions** must ignore favicon 404s (and ideally any
+  expected 404), or the test fails for reasons unrelated to the change.
+- **Join overlay refs/ids**: `#nameInput`, `#joinBtn`, `#joinForm`. The
+  overlay is intentionally not stylable by agents (see BUGS/PLAN notes) —
+  don't "fix" it.
+
+### When to use which browser tool
+
+- **Playwright** for anything that must stay working: assertions, regressions,
+  CI-shaped runs. Prefer adding a spec over doing a thing by hand twice.
+- **OpenCode in-app browser** (`browser.*`) for interactive looks: eyeballing a
+  visual change, clicking through a flow once, reading console/network of a
+  live session. It shows the person what you see; it is not repeatable.
+
+---
+
+## skap — 3D props → game sprites
+
+`skap` is a CLI that treats game assets as plain three.js files
+(`<name>.asset.js`): render orthographic views to PNG, check, animate and
+export them. Installed from `C:\Users\Chris\Documents\GitHub\threeforge` and
+`npm link`ed, so `skap` works from anywhere; renders go through the same
+headless-shell Chromium as Playwright.
+
+### When to use it
+
+- You need a **new prop/sprite** (crate, sign, barrel, rock variant…) and
+  hand-pixeling is the wrong tool: model it once in an asset file, render the
+  top view at the game's pixel size, drop the PNG in.
+- You need to **validate** an asset before shipping it: `skap check`.
+- You need **geometry** elsewhere (print, another engine): `skap export`.
+- You want a **contact sheet / clip preview** of an animated asset: `skap animate`.
+
+### When NOT to use it
+
+- Most game art already lives as procedural canvas work in `js/textures.js`
+  (dirt, sand, walls, HUD). Don't reach for 3D when a fillRect will do.
+- Anything 2D-authored (UI panels, minimap) — not skap's job.
+- `draum` (sibling clone at `C:\Users\Chris\Documents\GitHub\draum`) is
+  dormant: deps intentionally not installed. Don't touch or install it.
+
+### Commands
+
+```
+skap check <asset.js>                       # static + build + quality checks
+skap render <asset.js> --views top --size 64 --out out.png
+skap render <asset.js> --views front,iso --size 256 --mode clay
+skap export <asset.js> --format glb|obj|stl # glb: metres/Y-up; stl: mm/Z-up
+skap animate <asset.js> --clip <name>       # contact-sheet PNG (+ optional MP4)
+skap manifest [folder]                      # check+render every *.asset.js, write assets.manifest.json
+skap view <path>                            # live viewer for a person (reloads on save)
+skap init                                   # starter asset + AGENTS.md in a folder
+```
+
+Render flags worth knowing: `--views` (front/back/left/right/top/bottom/iso/
+iso-back or `az/el` like `30/20`), `--size` px per view, `--out` (default
+`.skap/renders/…`), `--mode` (shaded/wire/normals/clay/uv), `--preset`
+(studio/sun/dark), `--clip`/`--t` for posed clips.
+
+### Workflow for a game prop
+
+1. Copy a template from `threeforge/examples/props/*.asset.js`.
+2. `skap check` it, then `skap render <asset> --views top --size <px> --out assets/sprites/<key>.png`
+   (the game's top-down view; size ≈ the sprite's world size in px).
+3. Register the PNG as a texture next to the procedural keys in
+   `js/textures.js` and use the key like any other sprite.
+4. Re-run `npm test` — the smoke suite boots the whole world, so a bad texture
+   key shows up as a console error there.
+
+---
+
+## Course data (LDtk)
+
+Both tools above sit on top of the course pipeline, so know it:
+
+- `assets/course.ldtk` is the **single source of truth** for geometry: roads,
+  gates, buildings, props, parked cars, services, AI waypoints/spawns, fountain.
+- Client: `js/ldtk.js` parses it; `js/world.js` `applyCourse()` overwrites the
+  built-in constants at boot (before the first scene); constants are the
+  fallback if the file is missing/broken.
+- Server: `server.py` `_course_ldtk()` reads the same file for gates,
+  waypoints and world size (same fallback rule).
+- Regenerate from the constants after editing `js/world.js`:
+  `node tools/make-course-ldtk.mjs`. After that, edit the course in the LDtk
+  editor (or the file) directly — the generator is a migration/reset tool,
+  not something to run every commit.
+- Gate/waypoint order is explicit (`index` fields), so reordering entities in
+  the editor is safe; `AI_SPAWN.wp` points at waypoint indices.
