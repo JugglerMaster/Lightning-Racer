@@ -70,15 +70,17 @@ def _course_ldtk():
     """Read course geometry from assets/course.ldtk — the same file the client
     boots from (see js/ldtk.js and tools/make-course-ldtk.mjs). Entity centres
     are px + size/2 (point entities pivot at 0.5). Returns
-    (gates, waypoints, w, h, wall, bands) or None on any problem, in which case
-    the built-in constants above stay in force. bands is None when the roads
-    layer is missing, empty or lacks a full ring — the caller then keeps
-    _ROAD_BANDS_DEFAULT."""
+    (gates, waypoints, w, h, wall, bands, spawns) or None on any problem, in
+    which case the built-in constants above stay in force. bands is None when
+    the roads layer is missing, empty or lacks a full ring — the caller then
+    keeps _ROAD_BANDS_DEFAULT. spawns is the traffic layer's AiSpawn entities
+    in file order (empty when the layer has none); the caller then keeps
+    _AI_DEFS_DEFAULT."""
     path = BASE / "assets" / "course.ldtk"
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         level = data["levels"][0]
-        gates, waypoints, bands = [], [], []
+        gates, waypoints, bands, spawns = [], [], [], []
         for layer in level.get("layerInstances", []):
             name = layer.get("__identifier")
             for inst in layer.get("entityInstances", []):
@@ -88,8 +90,21 @@ def _course_ldtk():
                 cy = inst["px"][1] + inst["height"] / 2
                 if name == "gates":
                     gates.append((vals.get("index", 0), cx, cy))
-                elif name == "traffic" and inst.get("__identifier") == "Waypoint":
-                    waypoints.append((vals.get("index", 0), cx, cy))
+                elif name == "traffic":
+                    kind = inst.get("__identifier")
+                    if kind == "Waypoint":
+                        waypoints.append((vals.get("index", 0), cx, cy))
+                    elif kind == "AiSpawn":
+                        # Float fields can serialize as ints (heading 0);
+                        # the defaults mirror js/ldtk.js.
+                        spawns.append({
+                            "key": vals.get("key") or "ai_comet",
+                            "name": vals.get("name") or "",
+                            "x": cx, "y": cy,
+                            "heading": float(vals.get("heading") or 0),
+                            "cruise": int(vals.get("cruise") or 120),
+                            "wp": int(vals.get("wp") or 0),
+                        })
                 elif name == "roads":
                     # RoadBand rects pivot at (0, 0), so px is the top-left
                     # corner: the band is (px, width, height), not centred.
@@ -117,6 +132,7 @@ def _course_ldtk():
             int(level.get("pxHei", WORLD_H)),
             wall,
             bands or None,
+            spawns,
         )
     except Exception as exc:  # missing/corrupt file: keep the defaults
         print(f"[course] assets/course.ldtk unavailable, using built-in constants: {exc}")
@@ -125,8 +141,9 @@ def _course_ldtk():
 
 _course = _course_ldtk()
 _ldtk_bands = None
+_ldtk_spawns = None
 if _course:
-    RACE_GATES, AI_WAYPOINTS, WORLD_W, WORLD_H, WALL, _ldtk_bands = _course
+    RACE_GATES, AI_WAYPOINTS, WORLD_W, WORLD_H, WALL, _ldtk_bands, _ldtk_spawns = _course
     print(f"[course] loaded assets/course.ldtk: {len(RACE_GATES)} gates, "
           f"{len(AI_WAYPOINTS)} waypoints, world {WORLD_W}x{WORLD_H}")
 
@@ -156,12 +173,25 @@ def _service_route(x: float, wp: int):
     return corners + [AI_MECH_MOUTH]
 
 
-AI_DEFS = [
+# Built-in spawn table. The traffic layer's AiSpawn entities override it when
+# the .ldtk file parses (see _course_ldtk). Either way the ids are "a" + file
+# order — network snapshots key AI cars by them (js/remote.js renders them).
+_AI_DEFS_DEFAULT = [
     {"id": "a0", "key": "ai_comet", "name": "Comet", "x": 900, "y": 400, "heading": math.pi / 2, "cruise": 175, "wp": 1},
     {"id": "a1", "key": "ai_boulder", "name": "Boulder", "x": 2950, "y": 700, "heading": math.pi, "cruise": 115, "wp": 2},
     {"id": "a2", "key": "ai_mosey", "name": "Mosey", "x": 2500, "y": 1800, "heading": -math.pi / 2, "cruise": 140, "wp": 3},
     {"id": "a3", "key": "ai_ridge", "name": "Ridge", "x": 350, "y": 1200, "heading": 0, "cruise": 150, "wp": 0},
 ]
+
+
+def _ldtk_ai_defs(spawns):
+    """Spawn dicts from the traffic layer, ids "a" + file order (a0..aN)."""
+    return [{"id": f"a{i}", **s} for i, s in enumerate(spawns)]
+
+
+AI_DEFS = _ldtk_ai_defs(_ldtk_spawns) if _ldtk_spawns else _AI_DEFS_DEFAULT
+if _ldtk_spawns:
+    print(f"[course] {len(AI_DEFS)} AI spawns from the traffic layer")
 
 # Dirt road bands, mirroring js/world.js roadBands() (ring + driveways +
 # fountain spurs). Used by the road-adhesion term in update_ai. Built-in
