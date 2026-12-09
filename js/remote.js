@@ -55,10 +55,10 @@ function createRemoteManager(scene) {
       // timers; snapTimer suppresses effects right after a respawn teleport
       sk: false, dmg: 0, ab: false,
       dustTimer: 0, skidTimer: 0, smokeTimer: 0, snapTimer: 0,
-      // GUST push (§7): decaying position impulse from a relayed gust —
-      // a visual prediction until the victim's own pushed position arrives
-      // in a snapshot (mirrors the locals' gkx/gky in cars.js)
-      gkx: 0, gky: 0,
+      // GUST cloud line (§7): the baked 44x128 cloud riding a remote
+      // Sparkle's nose — lazy created on the first gusting window, shown
+      // only while the ab flag is up (mirrors the local car in cars.js)
+      gustCloud: null,
       // FLIGHT (§9): seconds flown on the proxy's own copy of Blaze's 3 s
       // arc — the `ab` flag only marks the window, the proxy runs the ramp
       flightT: 0,
@@ -311,17 +311,23 @@ function createRemoteManager(scene) {
     const k = 1 - Math.exp(-dt * 18);
     for (const entity of players.values()) {
       step(entity, k);
-      // GUST push (§7): a relayed gust shoves the proxy sideways at the
-      // position level — the same decaying impulse the locals take — until
-      // the victim's own pushed position arrives in a snapshot
-      if (entity.gkx || entity.gky) {
-        entity.x += entity.gkx * dt;
-        entity.y += entity.gky * dt;
-        entity.container.x = entity.x;
-        entity.container.y = entity.y;
-        const decay = Math.exp(-3.5 * dt);
-        entity.gkx *= decay;
-        entity.gky *= decay;
+      // GUST cloud line (§7): a remote Sparkle with the window up rides the
+      // same baked cloud the local car shows — under the sprite, above the
+      // shadow — and it's gone the instant the ab flag drops. The proxy is
+      // never pushed by this tab: the victim's own tab (or the server's AI
+      // push) moves them and the result arrives in a snapshot
+      if (entity.ab && entity.car === 'car_sparkle') {
+        if (!entity.gustCloud && scene.textures.exists('gust_cloud')) {
+          entity.gustCloud = scene.add.image(0, -64, 'gust_cloud');
+          entity.container.addAt(entity.gustCloud, 1); // between shadow and sprite
+        }
+        if (entity.gustCloud) {
+          entity.gustCloud.setVisible(true);
+          entity.gustCloud.setScale(1 + Math.sin(scene.state.elapsed * 9) * 0.05, 1);
+          entity.gustCloud.setAlpha(0.85);
+        }
+      } else if (entity.gustCloud) {
+        entity.gustCloud.setVisible(false);
       }
       // FLIGHT (§9): a remote Blaze rides its own copy of the 3 s arc — the
       // `ab` flag marks the window, flightT drives the same scale/shadow
@@ -380,28 +386,17 @@ function createRemoteManager(scene) {
     return [...ai.values()].map((a) => ({ x: a.x, y: a.y }));
   }
 
-  // GUST push (§7): nudge remote proxies with the same lateral-away impulse
-  // applyGust in cars.js gives the locals — mirrors its 110 px reach,
-  // forward cone, proximity scale and 0.4x forward component. The shooter's
-  // own proxy is skipped: a car never pushes itself.
-  function pushFromGust(x, y, hx, hy, byId) {
-    const rx = -hy;
-    const ry = hx;
+  // GUST sources (§7): every remote Sparkle with the ability window up —
+  // cars.js updateGustWind derives the wind corridor from these, so the
+  // push stays in sync without any relayed gust event
+  function gustList() {
+    const out = [];
     for (const entity of players.values()) {
-      if (byId && entity.id === byId) continue;
-      const relx = entity.x - x;
-      const rely = entity.y - y;
-      const d = Math.hypot(relx, rely);
-      if (d > 110 + 14) continue;
-      const fwd = relx * hx + rely * hy;
-      if (fwd <= 0) continue;
-      const scale = Math.max(0, 1 - d / 110);
-      const lat = relx * rx + rely * ry;
-      const side = lat >= 0 ? 1 : -1;
-      const push = 180 * scale;
-      entity.gkx = (entity.gkx || 0) + side * rx * push + hx * push * 0.4;
-      entity.gky = (entity.gky || 0) + side * ry * push + hy * push * 0.4;
+      if (entity.ab && entity.car === 'car_sparkle') {
+        out.push({ id: entity.id, x: entity.x, y: entity.y, heading: entity.heading });
+      }
     }
+    return out;
   }
 
   function clear() {
@@ -428,7 +423,7 @@ function createRemoteManager(scene) {
     playerList,
     row: (id) => (id ? latest.get(id) || null : null),
     aiDots,
-    pushFromGust,
+    gustList,
     clear,
     get playerCount() { return players.size; },
     get aiCount() { return ai.size; },

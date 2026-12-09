@@ -856,11 +856,9 @@ class DustValleyScene extends Phaser.Scene {
     // Boulder spin-out (§6.6): sent to the struck seat, so it's per-seat
     net.on('spin', (msg) => this.onNetSpin(seat, msg));
     // cannon blasts are world events: one shared handler, applied to every
-    // local seat by applyBlast()
-    if (seat === 0) net.on('blast', (msg) => this.onNetBlast(msg));
-    // gusts (§7) are world events too: one shared handler, applied to every
-    // local seat and remote proxy by applyGust()/pushFromGust()
-    if (seat === 0) net.on('gust', (msg) => this.onNetGust(msg));
+    // local seat by applyBlast(). The gust (§7) has no relay: every client
+    // derives the wind corridor from the synced ab/car/heading state via
+    // updateGustWind in the update loop
     // fountain mode events (§6.2–6.5): scene-wide state, one handler each —
     // seat 0's connection is canonical, both seats see the same broadcasts
     if (seat === 0) {
@@ -890,26 +888,6 @@ class DustValleyScene extends Phaser.Scene {
     const mine = this.locals.some((l) => l.net && l.net.playerId === msg.by);
     if (!mine && this.blastBurst) this.blastBurst.emitParticleAt(x, y, 20);
     applyBlast(this, x, y, msg.by || null);
-  }
-
-  onNetGust(msg) {
-    const x = Number(msg.x);
-    const y = Number(msg.y);
-    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
-    // same hidden-tab rule as onNetBlast: no events while the physics loop
-    // is paused, or the push impulses pile up unseen
-    if (document.hidden) return;
-    const mine = this.locals.some((l) => l.net && l.net.playerId === msg.by);
-    // the shooter already saw its own streaks at fire time — only emit the
-    // visual here for everyone else
-    if (!mine && this.gustStreaks) this.gustStreaks.emitParticleAt(x, y, 14);
-    // the server normalises the heading before relaying; a malformed one
-    // nullifies the push rather than guessing a direction
-    const hx = Number(msg.hx);
-    const hy = Number(msg.hy);
-    if (!Number.isFinite(hx) || !Number.isFinite(hy)) return;
-    if (this.remotes) this.remotes.pushFromGust(x, y, hx, hy, msg.by || null);
-    applyGust(this, x, y, hx, hy, msg.by || null);
   }
 
   // ------------------------------------------------- fountain mode state (§6.2–6.5)
@@ -1488,6 +1466,10 @@ class DustValleyScene extends Phaser.Scene {
 
     this.state.elapsed += dt;
     if (this.goFlash > 0) this.goFlash = Math.max(0, this.goFlash - dt);
+    // sustained gust wind (§7): every active Sparkle window — local seat or
+    // remote proxy — pushes the cars this tab owns, before updatePlayer
+    // integrates their gk fields
+    updateGustWind(this, dt);
     for (const local of this.locals) {
       // staging convoy driver (§6.3): the AI holds this seat's pedals until
       // GO, so it must run before the autopilot/clear block below — that

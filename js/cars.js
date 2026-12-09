@@ -53,9 +53,10 @@ const ROSTER = [
     blurb: 'fast · gusty · light',
     maxSpeed: 350, accel: 290, grip: 8.5, turn: 3.0,
     fuelDrain: 0.0065, damageMult: 1.10, sandSpeed: 0.55, sandGrip: 0.45,
-    // GUST (§7): 0.4 s surge (+35% top speed, +50% accel, no i-frames) plus
-    // a one-shot wind push that shoves cars ahead of the nose ~35-45 px
-    // sideways — a gap, not a launch, and never any damage
+    // GUST (§7): a 1.2 s sustained wind corridor — +35% top speed, +50% accel,
+    // no i-frames — blowing a car-sized cloud line ahead of the nose. Every
+    // car inside the line takes a continuous forward push on the decaying gk
+    // field: a point-blank car slides ~170 px down the lane, never any damage
     ability: { kind: 'gust', letter: 'W', cd: 6, name: 'GUST' },
   },
   {
@@ -184,8 +185,12 @@ function createPlayer(scene, local) {
     // Boulder spin-out (§6.6): seconds left of the whip + its direction
     spin: 0, spinDir: 1,
     // GUST push (§7): position-level decaying impulse — integrated and
-    // decayed in updatePlayer like the traffic cannon knock (kx/ky)
+    // decayed in updatePlayer like the traffic cannon knock (kx/ky), fed
+    // per frame by updateGustWind while a Sparkle window is up
     gkx: 0, gky: 0,
+    // GUST cloud line (§7): the baked 44x128 cloud riding the nose, lazy
+    // created on the first gust and shown only while the window is up
+    gustCloud: null,
     // FLIGHT (§9): true for the 3 s arc while Blaze is airborne — gates the
     // building pass, every damage path and the scale/shadow ramp
     flying: false,
@@ -305,12 +310,29 @@ function updatePlayer(scene, local, dt) {
   // map contact (buildings, parked cars, the fountain, walls) ends the
   // charge, and the endCharge hooks below grant a 0.2 s damage grace
   const charging = player.abilityActive > 0 && car.ability && car.ability.kind === 'charge';
-  // GUST surge window (§7, Sparkle): the 0.4 s abilityActive right after
+  // GUST surge window (§7, Sparkle): the 1.2 s abilityActive right after
   // firing — top speed and accel pick up the burst multipliers below
   const gusting = player.abilityActive > 0 && car.ability && car.ability.kind === 'gust';
   // Boulder's static scoop (§6.6): the fixed blade rides the nose only while
   // CHARGE is up and is gone the instant the charge ends — no particles
   player.scoop.setVisible(charging);
+  // GUST cloud line (§7): the baked skap cloud rides the nose ahead of the
+  // car — under the sprite so the tail tucks beneath the hood — and is gone
+  // the instant the 1.2 s window ends. A slow breathing wobble keeps the
+  // line reading as wind rather than a decal.
+  if (gusting) {
+    if (!player.gustCloud && scene.textures.exists('gust_cloud')) {
+      player.gustCloud = scene.add.image(0, -GUST_CLOUD_OFF, 'gust_cloud');
+      player.container.addAt(player.gustCloud, 1); // between shadow and sprite
+    }
+    if (player.gustCloud) {
+      player.gustCloud.setVisible(true);
+      player.gustCloud.setScale(1 + Math.sin(scene.state.elapsed * 9) * 0.05, 1);
+      player.gustCloud.setAlpha(0.85);
+    }
+  } else if (player.gustCloud) {
+    player.gustCloud.setVisible(false);
+  }
   // SILK RIDE see-through (§6.6): Mosey's whole car — shadow and all — goes
   // translucent for the duration of the ability
   player.container.setAlpha(silk ? 0.45 : 1);
@@ -354,7 +376,7 @@ function updatePlayer(scene, local, dt) {
     maxSpeed *= 2;
     accel *= 2.2;
   }
-  // GUST surge (§7, Sparkle): +35% top speed and +50% accel for the 0.4 s
+  // GUST surge (§7, Sparkle): +35% top speed and +50% accel for the 1.2 s
   // window — no i-frames, no phasing, the gust is not a dash
   if (gusting) {
     maxSpeed *= 1.35;
@@ -1028,85 +1050,103 @@ function applyBlast(scene, x, y, byId, ownerLocal) {
 
 // ---------------------------------------------------------------- gust (§7)
 
-// GUST — Sparkle's wind push. One-shot on the press edge: the 0.4 s surge
-// (applied in updatePlayer), a popup, the whoosh and a burst of wind
-// streaks ahead of the nose, then the lane push itself. Relay-or-local
-// mirrors detonate(): online, the server carries the event and pushes its
-// own AI inside handle_gust; offline (or mid-disconnect) it lands locally.
+// GUST — Sparkle's wind push, reworked as a sustained corridor (§7). The
+// press edge opens a 1.2 s window (3x the old 0.4 s burst) and a car-sized
+// cloud line rides the nose; while the window is up, every car inside that
+// line — GUST_REACH px of reach, GUST_HALF_W px wide — takes a continuous
+// forward acceleration on the decaying gkx/gky field. There is no gust event
+// to relay: every client and the server derive the corridor from the synced
+// position / heading / ab state (updateGustWind below, _gust_scale in
+// server.py), so the push stays in sync across snapshots and hidden tabs.
 function gustBurst(scene, local, player, fx, fy) {
-  player.abilityActive = 0.4;
+  player.abilityActive = GUST_DUR;
   if (scene.showPopup) scene.showPopup('GUST!', local.seat);
   if (window.DustAudio && DustAudio.whoosh) DustAudio.whoosh();
   const nx = player.container.x + fx * (player.radius + 12);
   const ny = player.container.y + fy * (player.radius + 12);
   if (scene.gustStreaks) scene.gustStreaks.emitParticleAt(nx, ny, 10);
-  // the wind originates at Sparkle itself: 110 px reach, forward cone only
-  const x = player.container.x;
-  const y = player.container.y;
-  const net = local.net;
-  if (net && net.sendGust && net.sendGust(x, y, fx, fy)) return;
-  applyGust(scene, x, y, fx, fy, null, local);
 }
 
-const GUST_REACH = 110;     // px from Sparkle — one car width plus clearance
-// Full-strength lateral impulse. Cars can't sit closer than the 28 px
-// collision floor (player radius 14 + traffic radius 14), so the reachable
-// slide band is ~38 px at the floor tapering to zero at the reach edge —
-// the PLAN's ~35-45 px point-blank gap.
-const GUST_LATERAL = 180;
-const GUST_FORWARD = 0.4;   // forward component, 0.4x the lateral
+const GUST_DUR = 1.2;       // ability window — 3x the old 0.4 s one-shot (§7)
+const GUST_REACH = 130;     // px ahead of Sparkle's centre: the cloud line's reach
+const GUST_HALF_W = 26;     // half the corridor width (52 px across ≈ two cars)
+const GUST_ACC = 620;       // peak push acceleration at the nose, px/s² on gkx/gky
+const GUST_KMAX = 220;      // wind-speed cap on the gk field, px/s
+const GUST_CLOUD_OFF = 64;  // px ahead of the centre the baked cloud rides
 
-// A gust landed (§7): a position-level push for every local seat within
-// GUST_REACH px of Sparkle and ahead of its nose line (rel-pos · heading > 0).
-// No damage anywhere — the push is the decaying gkx/gky impulse updatePlayer
-// integrates, the same cannon-knock decay traffic uses, so a point-blank car
-// ends up ~35-45 px to the side: a gap, not a launch. Boulder mid-CHARGE is
-// unstoppable, Comet's nitro i-frames and Mosey's silk ride resist the wind;
-// Sparkle never pushes itself. Offline AI traffic is pushed directly; in
-// multiplayer the server applies the same push to its AI in handle_gust.
-function applyGust(scene, x, y, hx, hy, byId, ownerLocal) {
-  const rx = -hy;
-  const ry = hx;
-  for (const local of scene.locals) {
-    const p = local.player;
-    const car = local.roster[local.current];
-    if (local === ownerLocal) continue; // shooter, offline (no net ids)
-    if (byId && local.net && local.net.playerId === byId) continue; // shooter
-    const relx = p.container.x - x;
-    const rely = p.container.y - y;
-    const d = Math.hypot(relx, rely);
-    if (d > GUST_REACH + p.radius) continue;
-    const fwd = relx * hx + rely * hy;
-    if (fwd <= 0) continue; // behind the nose line: the wind doesn't reach
-    const active = p.abilityActive > 0;
-    const kind = car.ability ? car.ability.kind : null;
-    if (active && (kind === 'nitro' || kind === 'charge' || kind === 'silk' || kind === 'flight')) continue;
-    // proximity scale: full strength dead ahead, zero at the region edge
-    const scale = Math.max(0, 1 - d / GUST_REACH);
-    // lateral offset from Sparkle's lane line decides which way the wind
-    // shoves the car — perpendicular, away from the centreline
-    const lat = relx * rx + rely * ry;
-    const side = lat >= 0 ? 1 : -1;
-    const push = GUST_LATERAL * scale;
-    p.gkx = (p.gkx || 0) + side * rx * push + hx * push * GUST_FORWARD;
-    p.gky = (p.gky || 0) + side * ry * push + hy * push * GUST_FORWARD;
+// Corridor membership: 0 outside the cloud line, else the forward falloff
+// (full strength at the nose, zero at the reach edge). Mirrored server-side
+// by _gust_scale in server.py — keep the two in step.
+function gustScaleAt(sx, sy, heading, x, y) {
+  const hfx = Math.sin(heading);
+  const hfy = -Math.cos(heading);
+  const relx = x - sx;
+  const rely = y - sy;
+  const fwd = relx * hfx + rely * hfy;
+  if (fwd <= 0 || fwd > GUST_REACH) return 0;
+  const lat = relx * -hfy + rely * hfx;
+  if (Math.abs(lat) > GUST_HALF_W) return 0;
+  return 1 - fwd / GUST_REACH;
+}
+
+// Sustained gust wind (§7): called once per frame before the seat loop.
+// Every Sparkle window that is up — a local seat or a remote proxy — blows
+// the cars this tab owns: the other seats and (offline) the AI traffic. The
+// push lands on the same decaying gk field the cannon knock uses, so the
+// slide is gk/3.5 once the window ends: a point-blank car now travels ~170
+// px down the lane instead of the old ~40. Remote proxies are never touched
+// here (the victim's own tab pushes them, and online the server pushes its
+// AI with the same corridor math); the shooter never pushes itself.
+function updateGustWind(scene, dt) {
+  const sources = [];
+  for (const l of scene.locals) {
+    const p = l.player;
+    const car = l.roster[l.current];
+    if (p.abilityActive > 0 && car.ability && car.ability.kind === 'gust') {
+      sources.push({ x: p.container.x, y: p.container.y, heading: p.heading, seat: l });
+    }
   }
-  // offline AI traffic gets pushed directly; in multiplayer the server
-  // applies the same decaying push to its AI inside handle_gust
-  if (!scene.state.multiplayer) {
-    for (const t of scene.traffic) {
-      const relx = t.container.x - x;
-      const rely = t.container.y - y;
-      const d = Math.hypot(relx, rely);
-      if (d > GUST_REACH + 14) continue;
-      const fwd = relx * hx + rely * hy;
-      if (fwd <= 0) continue;
-      const scale = Math.max(0, 1 - d / GUST_REACH);
-      const lat = relx * rx + rely * ry;
-      const side = lat >= 0 ? 1 : -1;
-      const push = GUST_LATERAL * scale;
-      t.kx = (t.kx || 0) + side * rx * push + hx * push * GUST_FORWARD;
-      t.ky = (t.ky || 0) + side * ry * push + hy * push * GUST_FORWARD;
+  if (scene.remotes) {
+    for (const e of scene.remotes.gustList()) {
+      sources.push({ x: e.x, y: e.y, heading: e.heading, id: e.id });
+    }
+  }
+  if (!sources.length) return;
+  for (const src of sources) {
+    const hfx = Math.sin(src.heading);
+    const hfy = -Math.cos(src.heading);
+    for (const l of scene.locals) {
+      if (src.seat === l || (src.id && l.net && l.net.playerId === src.id)) continue;
+      const p = l.player;
+      const car = l.roster[l.current];
+      // immunities (consistent with §6.6): the wind doesn't touch an active
+      // ability — nitro i-frames, mid-CHARGE, mid-SILK, mid-FLIGHT
+      if (p.abilityActive > 0 && car.ability) {
+        const kind = car.ability.kind;
+        if (kind === 'nitro' || kind === 'charge' || kind === 'silk' || kind === 'flight') continue;
+      }
+      const scale = gustScaleAt(src.x, src.y, src.heading, p.container.x, p.container.y);
+      if (!scale) continue;
+      let gx = (p.gkx || 0) + hfx * GUST_ACC * scale * dt;
+      let gy = (p.gky || 0) + hfy * GUST_ACC * scale * dt;
+      const mag = Math.hypot(gx, gy);
+      if (mag > GUST_KMAX) { gx *= GUST_KMAX / mag; gy *= GUST_KMAX / mag; }
+      p.gkx = gx;
+      p.gky = gy;
+    }
+    // offline AI traffic gets the same corridor; online the server applies
+    // it to its AI inside update_ai
+    if (!scene.state.multiplayer) {
+      for (const t of scene.traffic) {
+        const scale = gustScaleAt(src.x, src.y, src.heading, t.container.x, t.container.y);
+        if (!scale) continue;
+        let kx = (t.kx || 0) + hfx * GUST_ACC * scale * dt;
+        let ky = (t.ky || 0) + hfy * GUST_ACC * scale * dt;
+        const mag = Math.hypot(kx, ky);
+        if (mag > GUST_KMAX) { kx *= GUST_KMAX / mag; ky *= GUST_KMAX / mag; }
+        t.kx = kx;
+        t.ky = ky;
+      }
     }
   }
 }

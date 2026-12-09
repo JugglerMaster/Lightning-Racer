@@ -615,9 +615,9 @@ boost flames, brake lights) and the touch on/off toggle remain queued.
 ## 7. Sparkle — the purple gust car `[x]`
 
 Specified 2026-12-09 (user). A fifth roster car: **purple**, named
-**Sparkle**, with a **wind power that pushes cars out of its lane** so it can
-zoom forwards. The push is deliberately small — enough that one car's worth
-of space opens where they were. Top speed matches **Comet**.
+**Sparkle**, with a **sustained wind corridor** — a car-sized cloud line
+that rides ahead of its nose for 1.2 s and shoves every car inside it down
+the lane. Top speed matches **Comet**.
 
 ### Locked decisions
 
@@ -626,9 +626,11 @@ of space opens where they were. Top speed matches **Comet**.
 - **Speed:** same as Comet — `maxSpeed: 350`.
 - **Ability: GUST** — `{ kind: 'gust', letter: 'W', cd: 6, name: 'GUST' }`
   (letter W, 6 s cooldown like NITRO/CANNON; F key / touch AB like the rest).
-- **The push is gentle:** ~35–45 px of lateral displacement — one car width
-  (22 px) plus clearance, so Sparkle fits through the lane that just was.
-  No damage, no spin-out, no tag contact from the gust itself.
+- **The push is a corridor, not a shove:** a 1.2 s window (3× the original
+  0.4 s one-shot) during which a **130 px reach × 52 px wide** wind line
+  ahead of Sparkle accelerates every car inside it forward. A point-blank
+  car slides ~170 px down the lane. No damage, no spin-out, no tag contact
+  from the wind itself.
 
 ### Stats proposal (tune in testing)
 
@@ -646,38 +648,46 @@ Sparkle wins it on straightaways *and* clears the traffic in front of it.
 
 ### GUST mechanics (`js/cars.js`)
 
-- **Trigger:** new `gust` branch in `triggerAbility()` — one-shot on the
-  press edge (no channel, no hold). Sets `abilityActive = 0.4` (the surge +
-  tint window) and starts the cooldown.
-- **Zoom forwards:** for 0.4 s Sparkle gets **+35% top speed, +50% accel**.
-  No i-frames, no object phasing — the gust is not a dash.
-- **The lane push:** for every *other* car within **110 px** of Sparkle and
-  **ahead of its nose line** (rel-pos · heading > 0): compute the car's
-  lateral offset from Sparkle's lane line (the line through Sparkle along its
-  heading); apply a velocity impulse **perpendicular, away from the
-  centreline**, magnitude scaled by proximity (full strength dead ahead,
-  zero at the region edge), plus a small forward component (0.4× lateral).
-  Reuse the cannon-knock decay (~0.5 s) so a point-blank car ends up ~35–45
-  px to the side — a gap, not a launch.
-- **Immunities (consistent with §6.6):** Boulder mid-CHARGE is untouched
-  (unstoppable), Mosey mid-SILK RIDE is not knocked back (silk resists
-  knockback), Sparkle never pushes itself.
+- **Trigger:** `gust` branch in `triggerAbility()` — one-shot on the press
+  edge. Sets `abilityActive = GUST_DUR` (1.2 s: the surge + cloud window)
+  and starts the cooldown.
+- **Zoom forwards:** for the 1.2 s window Sparkle gets **+35% top speed,
+  +50% accel**. No i-frames, no object phasing — the gust is not a dash.
+- **The corridor (`gustScaleAt`):** every frame, for each car inside the
+  line ahead of Sparkle — **fwd ≤ GUST_REACH (130 px)** and
+  **|lat| ≤ GUST_HALF_W (26 px)** — apply a continuous forward acceleration
+  **GUST_ACC (620 px/s²)** scaled by the forward falloff `1 − fwd/REACH`
+  onto the decaying `gkx/gky` field (cannon-knock decay `e^(−3.5·dt)`),
+  clamped to **GUST_KMAX (220 px/s)**. Point-blank: ~170 px of slide once
+  the window ends. Recomputed each frame from live position/heading, so the
+  wind follows Sparkle as she moves.
+- **Immunities (consistent with §6.6):** cars with an active ability resist
+  — nitro i-frames, mid-CHARGE, mid-SILK RIDE, mid-FLIGHT. Sparkle never
+  pushes itself.
 
-### Authority — client physics, server relay (the cannon pattern)
+### Authority — state-derived wind, no relay
 
-- **2P local:** push the other seat's car directly.
-- **Offline traffic:** push locally (same path as offline cannon knocks).
-- **MP:** shooter sends `{t:'gust', x, y, hx, hy}`; the server sanity-relays
-  it near the shooter exactly like `{t:'blast'}`. Each client applies the
-  push to the cars **it owns** — its own seat's car, its offline traffic —
-  and the server applies the decaying impulse itself to its AI traffic
-  (the existing `kx/ky` decay). Remote players push themselves from the
-  relay. No new damage path anywhere.
+There is no `gust` message any more. The window is visible in the state sync
+(`ab` + `car`), and **every tab derives the corridor from live positions**:
+
+- **Sources:** local seats with `abilityActive > 0` and a gust car, plus
+  remote proxies via `remotes.gustList()` (players with `ab && car_sparkle`).
+- **Ownership:** each tab pushes the cars **it owns** — its local seats
+  (skipping the shooter) and, offline only, its AI traffic. Remote proxies
+  are never pushed by this tab: the victim's own tab pushes them and the
+  result arrives in a snapshot.
+- **Server:** `update_ai` applies the same `_gust_scale` corridor math to
+  its AI every frame (`AI_GUST_*` constants mirror the client).
+- No new damage path anywhere.
 
 ### Visuals / audio / HUD
 
-- Wind-streak particles fanning out ahead of Sparkle for ~0.4 s (reuse the
-  damage-smoke / boost-flame particle infra).
+- **The cloud line:** `assets/cars/gust-cloud.asset.js` — six squashed dome
+  puffs baked on their own 44×128 grid (`gust_cloud`, no procedural
+  fallback). A 44×128 image rides 64 px ahead of Sparkle's centre
+  (`GUST_CLOUD_OFF`), wobble-scaling at alpha 0.85, **shown only while the
+  window is up** — locally and on remote proxies alike.
+- Wind-streak particles fanning out ahead of Sparkle on the press.
 - Surge tint: pale lavender `0xd9b8ff` while `abilityActive > 0`;
   `js/remote.js` gains a `car_sparkle` case beside the boulder-gold /
   silk-cyan tints (alpha stays 1).
@@ -715,10 +725,10 @@ Sparkle wins it on straightaways *and* clears the traffic in front of it.
 ### Verification
 
 - `node --check` every touched `js/*.js`; `ast.parse` `server.py`.
-- Playwright probes: roster length 5; key 5 selects Sparkle; two-tab gust
-  probe — target car slides ~35–45 px sideways, **zero damage**, surge
-  applies to Sparkle, remote tint visible; cannon/silk/charge immunities
-  still behave.
+- Playwright probes: roster length 6; key 5 selects Sparkle; two-tab gust
+  probe — target car slides ~150+ px forward down the lane, **zero damage**,
+  surge applies to Sparkle, remote tint + cloud visible; nitro / charge /
+  silk / flight immunities still behave.
 - `npm test` stays 3/3 (parity check included); `tools/sim-ai.py` if the
   traffic phase lands.
 

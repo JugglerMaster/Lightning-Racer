@@ -250,7 +250,9 @@ test('Blaze flight probe: arc, drive-over, immunities, walls, landing nudges', a
   // Direct calls on the flyer tab, mirroring the gust probe's phase 2: the
   // network chain is proven by phase 1's remote tint, and every check reads
   // the ability kind + abilityActive (applySpin reads the flying flag, which
-  // is set by hand here so the synchronous call sees it).
+  // is set by hand here so the synchronous call sees it). The gust is the
+  // sustained corridor now (updateGustWind + gustList), so a synthetic Sparkle
+  // source is injected through gustList and the wind run by hand.
   const immunity = await page.evaluate(() => {
     const s = window.dustValley.scene.scenes[0];
     const l = s.locals[0];
@@ -268,9 +270,14 @@ test('Blaze flight probe: arc, drive-over, immunities, walls, landing nudges', a
       p.flying = flying;
     };
     const out = {};
-    // control: an ordinary grounded car takes the push and the blast
+    // a Sparkle 30 px behind the flyer, facing east: the same corridor the
+    // network delivers. Eight 60 fps frames build a clear field.
+    const origGustList = s.remotes.gustList;
+    s.remotes.gustList = () => [{ id: 'probe-gust', x: 1970, y: 1000, heading: Math.PI / 2 }];
+    const runWind = () => { for (let i = 0; i < 8; i++) updateGustWind(s, 1 / 60); };
+    // control: an ordinary grounded car takes the wind and the blast
     reset(false);
-    applyGust(s, 1970, 1000, 1, 0, 'probe-control');
+    runWind();
     out.gustControl = { gkx: p.gkx || 0, gky: p.gky || 0 };
     const dmg0 = car.damage;
     // origin 30 px off the car: a dead-centre blast has no knock direction
@@ -280,7 +287,7 @@ test('Blaze flight probe: arc, drive-over, immunities, walls, landing nudges', a
     out.spinControl = p.spin;
     // flying: the wind, the shell and the spin all pass under
     reset(true);
-    applyGust(s, 1970, 1000, 1, 0, 'probe-flight');
+    runWind();
     out.gustFlight = { gkx: p.gkx || 0, gky: p.gky || 0 };
     const dmg1 = car.damage;
     applyBlast(s, 1970, 1000, null, null);
@@ -292,9 +299,11 @@ test('Blaze flight probe: arc, drive-over, immunities, walls, landing nudges', a
     car.damage = dmg0;
     p.container.x = 2000;
     p.container.y = 1000;
+    s.remotes.gustList = origGustList;
     return out;
   });
-  expect(immunity.gustControl.gky, 'control push landed').toBeGreaterThan(100);
+  expect(immunity.gustControl.gkx, 'control push landed').toBeGreaterThan(40);
+  expect(immunity.gustControl.gky, 'the corridor push is forward').toBeCloseTo(0, 5);
   expect(immunity.blastControl.damage, 'control took cannon damage').toBeCloseTo(0.22, 5);
   expect(immunity.blastControl.knock, 'control took cannon knockback').toBeGreaterThan(100);
   expect(immunity.spinControl, 'control spun out').toBeGreaterThan(0);

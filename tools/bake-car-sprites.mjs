@@ -1,13 +1,15 @@
 // tools/bake-car-sprites.mjs
-// Bakes top-down sprites for the 2D game from the skap 3D car models.
+// Bakes top-down sprites for the 2D game from the skap 3D models: the six
+// roster cars + their AI/parked variants, and Sparkle's gust cloud line
+// (§7, assets/cars/gust-cloud.asset.js -- baked on its own 44 x 128 grid).
 //
 // For each sprite: `skap render --views top` (orthographic, nose-down), then
-// key out the render's blue-grey grid background, keep the car (largest
+// key out the render's blue-grey grid background, keep the subject (largest
 // connected component plus any small satellite parts like mirrors), crop to
 // its bounds, flip it top-bottom (the render is a vertical mirror of the game
 // sprite: nose-down render + roof digits drawn top-toward-nose), and
-// box-filter down to the game's 22 x 36 sprite grid. The result is raw
-// RGBA, base64-encoded into js/car-sprites.js (synchronous putImageData at
+// box-filter down to the sprite's game grid. The result is raw RGBA,
+// base64-encoded into js/car-sprites.js (synchronous putImageData at
 // boot; no binary assets, no loader ordering).
 //
 // Usage:  node tools/bake-car-sprites.mjs [--out <js file>] [--preview <dir>]
@@ -26,7 +28,8 @@ const SPRITE_W = 22, SPRITE_H = 36;
 const RENDER_SIZE = 512;
 
 // key, asset source, optional body/set param overrides (AI traffic colours,
-// parked greys + number suppression)
+// parked greys + number suppression) and an optional [w, h] output grid
+// (default 22 x 36, the car sprite; the gust cloud is wider and longer)
 const SPRITES = [
   { key: 'car_comet', asset: 'comet' },
   { key: 'car_boulder', asset: 'boulder' },
@@ -41,6 +44,10 @@ const SPRITES = [
   // Grey Mosey re-render with the #21 suppressed: a generic prop, not a
   // roster car (PLAN.md §8 -- the parked car stays plain).
   { key: 'parked_car', asset: 'mosey', body: '#9a9a9a', set: { number: 'false' } },
+  // Sparkle's sustained gust corridor (§7): the cloud line modeled in
+  // assets/cars/gust-cloud.asset.js, baked on its own 44 x 128 grid and
+  // drawn ahead of the nose only while the ability window is up.
+  { key: 'gust_cloud', asset: 'gust-cloud', grid: [44, 128] },
 ];
 
 // ---- PNG decode (8-bit RGBA only, which is all skap writes) ----
@@ -181,7 +188,7 @@ function carMask(img) {
   return { keep, x0: bb.x0, x1: bb.x1, y0: bb.y0, y1: bb.y1 };
 }
 
-// ---- bake one car ----
+// ---- bake one sprite ----
 function bake(spec, tmpDir) {
   const png = join(tmpDir, `${spec.key}.png`);
   let cmd = `skap render assets/cars/${spec.asset}.asset.js --views top --size ${RENDER_SIZE} --out "${png}"`;
@@ -192,21 +199,22 @@ function bake(spec, tmpDir) {
   const img = decodePNG(readFileSync(png));
   const { keep, x0, x1, y0, y1 } = carMask(img);
   const cw = x1 - x0 + 1, ch = y1 - y0 + 1;
+  const [gw, gh] = spec.grid || [SPRITE_W, SPRITE_H];
 
   // box-filter down, sampling with a vertical flip: the render is nose-down
   // (+Z at image bottom) while the roof digits are drawn top-toward-nose per
   // the sprite convention, so the raw render is a top-bottom mirror of the
   // game sprite -- not a 180 deg rotation (rotating would mirror the digits
   // left-right). Left-right already matches; only rows are reversed.
-  const out = Buffer.alloc(SPRITE_W * SPRITE_H * 4);
-  for (let ty = 0; ty < SPRITE_H; ty++) {
-    const e0 = Math.floor(ty * ch / SPRITE_H);
-    const e1 = Math.max(Math.floor((ty + 1) * ch / SPRITE_H), e0 + 1);
+  const out = Buffer.alloc(gw * gh * 4);
+  for (let ty = 0; ty < gh; ty++) {
+    const e0 = Math.floor(ty * ch / gh);
+    const e1 = Math.max(Math.floor((ty + 1) * ch / gh), e0 + 1);
     const sy0 = y0 + (ch - 1 - e1);
     const sy1 = y0 + (ch - 1 - e0);
-    for (let tx = 0; tx < SPRITE_W; tx++) {
-      const f0 = Math.floor(tx * cw / SPRITE_W);
-      const f1 = Math.max(Math.floor((tx + 1) * cw / SPRITE_W), f0 + 1);
+    for (let tx = 0; tx < gw; tx++) {
+      const f0 = Math.floor(tx * cw / gw);
+      const f1 = Math.max(Math.floor((tx + 1) * cw / gw), f0 + 1);
       const sx0 = x0 + f0;
       const sx1 = x0 + f1 - 1;
       let r = 0, g = 0, b = 0, n = 0, total = 0;
@@ -220,7 +228,7 @@ function bake(spec, tmpDir) {
           r += img.px[o]; g += img.px[o + 1]; b += img.px[o + 2];
         }
       }
-      const o = (ty * SPRITE_W + tx) * 4;
+      const o = (ty * gw + tx) * 4;
       if (n) {
         out[o] = Math.round(r / n);
         out[o + 1] = Math.round(g / n);
@@ -229,7 +237,7 @@ function bake(spec, tmpDir) {
       }
     }
   }
-  return { out, cw, ch };
+  return { out, cw, ch, gw, gh };
 }
 
 // ---- main ----
@@ -240,16 +248,16 @@ mkdirSync(tmpDir, { recursive: true });
 
 const entries = [];
 for (const spec of SPRITES) {
-  const { out, cw, ch } = bake(spec, tmpDir);
+  const { out, cw, ch, gw, gh } = bake(spec, tmpDir);
   entries.push(`  ${spec.key}: '${out.toString('base64')}'`);
-  console.log(`${spec.key}: baked from ${cw}x${ch} render crop`);
+  console.log(`${spec.key}: baked from ${cw}x${ch} render crop -> ${gw}x${gh}`);
   if (previewDir) {
     mkdirSync(previewDir, { recursive: true });
-    // nearest x8 preview so the 22x36 sprite is legible
-    const pw = SPRITE_W * 8, ph = SPRITE_H * 8;
+    // nearest x8 preview so the sprite is legible
+    const pw = gw * 8, ph = gh * 8;
     const prev = Buffer.alloc(pw * ph * 4);
     for (let y = 0; y < ph; y++) for (let x = 0; x < pw; x++) {
-      const s = (((y / 8) | 0) * SPRITE_W + ((x / 8) | 0)) * 4;
+      const s = (((y / 8) | 0) * gw + ((x / 8) | 0)) * 4;
       const d = (y * pw + x) * 4;
       out.copy(prev, d, s, s + 4);
     }
@@ -259,9 +267,10 @@ for (const spec of SPRITES) {
 
 const header = `// js/car-sprites.js
 // GENERATED by tools/bake-car-sprites.mjs -- do not edit by hand.
-// Top-down bakes of the skap 3D car models in assets/cars/: orthographic top
+// Top-down bakes of the skap 3D models in assets/cars/: orthographic top
 // view, background keyed out, rotated nose-up, box-filtered to the game's
-// 22 x 36 sprite grid. Raw RGBA pixels, base64, decoded synchronously at boot.
+// sprite grids (22 x 36 for the cars, 44 x 128 for the gust cloud line).
+// Raw RGBA pixels, base64, decoded synchronously at boot.
 // Re-run the tool after editing any assets/cars/*.asset.js or the AI/parked
 // body colours below.
 const CAR_SPRITE_PIXELS = {

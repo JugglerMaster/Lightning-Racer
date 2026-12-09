@@ -1,18 +1,29 @@
 // tests/gust-probe.spec.js — §7 Sparkle gust probe, two live tabs against
 // server.py (see playwright.config.js).
 //
+// The gust is a SUSTAINED wind corridor (§7), not a one-shot impulse: the
+// press opens a 1.2 s window and a car-sized cloud line rides Sparkle's nose.
+// While the window is up, every car inside the line — GUST_REACH 130 px of
+// reach, GUST_HALF_W 26 px wide — takes a continuous forward acceleration on
+// the decaying gkx/gky field. There is no relayed gust event any more: every
+// client and the server derive the corridor from the synced position / heading
+// / ab state (js/cars.js updateGustWind + remote.js gustList, server.py
+// _gust_scale), so the push stays in sync across snapshots and hidden tabs.
+//
 // Covers PLAN §7's verification list end to end:
 //   - roster length 6 (Sparkle is #5; §9's Blaze came after), key 5 selects
 //     Sparkle (through the mechanic gate)
-//   - two-tab gust: the victim's car slides ~35-45 px sideways, zero damage,
-//     the shooter never pushes itself, remote tint visible
-//   - gust immunities: nitro i-frames / mid-CHARGE / mid-SILK resist the wind
-//   - surge: +35% top speed / +50% accel for the 0.4 s window
+//   - two-tab gust: the victim's car slides forward down the lane, zero
+//     damage, the shooter never pushes itself, remote tint + cloud visible
+//   - gust immunities: nitro i-frames / mid-CHARGE / mid-SILK / mid-FLIGHT
+//     resist the wind (updateGustWind skips them)
+//   - surge: +35% top speed / +50% accel for the 1.2 s window
 //
-// Geometry (verified against js/cars.js applyGust):
-//   shooter (2000,1000) heading PI/2 -> forward (1,0), lateral r = (0,1)
-//   victim  (2030,1008): rel (30,8), d 31.0, scale 1-31/110 = 0.718,
-//   push 180*0.718 = 129.2 -> gk (51.7, 129.2) -> slide gk/3.5 = (14.8, 36.9)
+// Geometry (verified against js/cars.js gustScaleAt):
+//   shooter (2000,1000) heading PI/2 -> forward (1,0) (east)
+//   victim  (2030,1008): rel (30,8), fwd 30 <= 130 and lat 8 <= 26 -> inside
+//   the corridor, scale 1 - 30/130 = 0.769. The push is purely forward (east):
+//   the victim slides down the lane with no lateral component.
 //
 // Headless Chromium keeps every page "visible" with rAF running (verified),
 // so both tabs simulate physics simultaneously.
@@ -68,15 +79,19 @@ async function installPeakSampler(page) {
 
 // watches the victim tab's display list for the shooter's remote Sparkle:
 // first appearance = the car switch synced; lavender tint = the `ab` flag
-// landed and remote.js glowed the proxy (§7 remote tint)
+// landed and remote.js glowed the proxy; a visible gust_cloud image = the
+// remote proxy rode the baked cloud line while the window was up (§7)
 async function installTintScanner(page) {
   await page.evaluate(() => {
-    window.__tint = { sparkleSeen: false, tintSeen: false };
+    window.__tint = { sparkleSeen: false, tintSeen: false, cloudSeen: false };
     const walk = (list) => {
       for (const o of list) {
         if (o && o.texture && o.texture.key === 'car_sparkle') {
           window.__tint.sparkleSeen = true;
           if (o.tintTopLeft === 0xd9b8ff) window.__tint.tintSeen = true;
+        }
+        if (o && o.texture && o.texture.key === 'gust_cloud' && o.visible) {
+          window.__tint.cloudSeen = true;
         }
         if (o && o.list && o.list.length) walk(o.list);
       }
@@ -103,7 +118,7 @@ async function localState(page) {
   });
 }
 
-test('Sparkle gust probe: lane push, immunities, surge, remote tint', async ({ page, context }) => {
+test('Sparkle gust probe: corridor push, immunities, surge, remote tint + cloud', async ({ page, context }) => {
   const victim = await context.newPage();
   const errors = [];
   for (const [tag, p] of [['shooter', page], ['victim', victim]]) {
@@ -170,7 +185,7 @@ test('Sparkle gust probe: lane push, immunities, surge, remote tint', async ({ p
     null, { timeout: 15000 },
   );
 
-  // ---- phase 1: stationary gust -> lane push, zero damage, remote tint ----
+  // ---- phase 1: sustained gust -> forward lane push, zero damage ----
   await page.evaluate(() => {
     const l = window.dustValley.scene.scenes[0].locals[0];
     const p = l.player;
@@ -196,8 +211,8 @@ test('Sparkle gust probe: lane push, immunities, surge, remote tint', async ({ p
     p.gkx = 0;
     p.gky = 0;
   });
-  // let the shooter's position reach the server (the gust origin is clamped
-  // near the server's copy of it) and the snapshots settle
+  // let the shooter's position + car reach the server so the victim's remote
+  // Sparkle proxy is in place (and its ab/car sync) before the window opens
   await page.waitForTimeout(300);
 
   const before = await localState(victim);
@@ -207,7 +222,7 @@ test('Sparkle gust probe: lane push, immunities, surge, remote tint', async ({ p
     DustKeys.setVirtual(0, 'ability', true);
     DustKeys.setVirtual(0, 'ability', false);
   });
-  await page.waitForTimeout(1600); // 0.4 s surge window + slide decay + relay
+  await page.waitForTimeout(1700); // 1.2 s window + slide decay + sync
 
   const after = await localState(victim);
   const tint = await victim.evaluate(() => window.__tint);
@@ -221,15 +236,14 @@ test('Sparkle gust probe: lane push, immunities, surge, remote tint', async ({ p
     };
   });
 
-  const dy = after.y - before.y;
   const dx = after.x - before.x;
-  expect(dy, 'lateral slide ~37 px (PLAN: 35-45)').toBeGreaterThanOrEqual(30);
-  expect(dy).toBeLessThanOrEqual(45);
-  expect(dx, 'forward component ~15 px').toBeGreaterThanOrEqual(8);
-  expect(dx).toBeLessThanOrEqual(25);
+  const dy = after.y - before.y;
+  expect(dx, 'victim slid forward down the lane').toBeGreaterThan(50);
+  expect(Math.abs(dy), 'the push is forward, not lateral').toBeLessThan(25);
   expect(after.damage).toBe(before.damage); // the gust deals no damage
   expect(after.abilityActive).toBe(0);      // the victim wasn't the shooter
   expect(tint.tintSeen, 'remote lavender tint landed').toBe(true);
+  expect(tint.cloudSeen, 'remote Sparkle rode the gust cloud').toBe(true);
   // the shooter never pushes itself
   expect(
     Math.hypot(shooterAfter.x - shooterBefore.x, shooterAfter.y - shooterBefore.y),
@@ -240,45 +254,49 @@ test('Sparkle gust probe: lane push, immunities, surge, remote tint', async ({ p
   expect(shooterAfter.peak.ems, 'effectiveMaxSpeed rose during the window').toBeGreaterThan(250);
 
   // ---- phase 2: immunities — the wind doesn't touch active abilities ----
-  // Direct applyGust calls on the victim tab: the network chain is proven by
-  // phase 1, and CHARGE pins its own throttle, so the impulse check (gk stays
-  // zero) is the sound assertion for every kind.
+  // updateGustWind is the only push path now. We inject a synthetic Sparkle
+  // source through gustList and run the corridor push by hand on the victim
+  // tab: phase 1 proved the network chain, so this isolates the immunity gate
+  // (ability kind + abilityActive). Eight 60 fps frames build a clear field.
   const immunity = await victim.evaluate(() => {
     const s = window.dustValley.scene.scenes[0];
     const l = s.locals[0];
     const p = l.player;
+    const origGustList = s.remotes.gustList;
+    // a Sparkle 30 px behind the victim, facing east, dead-centre in the lane
+    s.remotes.gustList = () => [{ id: 'probe-src', x: 2000, y: 1000, heading: Math.PI / 2 }];
     if (!window.__origAbility) window.__origAbility = l.roster[l.current].ability;
     const reset = () => {
       p.container.x = 2030;
       p.container.y = 1008;
-      p.vx = 0;
-      p.vy = 0;
       p.gkx = 0;
       p.gky = 0;
       p.abilityActive = 0;
     };
-    // control: an ordinary car does get the push
-    reset();
-    applyGust(s, 2000, 1000, 1, 0, 'probe-control');
-    const control = { gkx: p.gkx || 0, gky: p.gky || 0 };
+    const run = () => { for (let i = 0; i < 8; i++) updateGustWind(s, 1 / 60); };
     const results = {};
-    for (const kind of ['nitro', 'charge', 'silk']) {
+    // control: an ordinary car gets shoved forward (east) by the wind
+    reset();
+    run();
+    results.control = { gkx: p.gkx || 0, gky: p.gky || 0 };
+    for (const kind of ['nitro', 'charge', 'silk', 'flight']) {
       reset();
       l.roster[l.current].ability = Object.assign({}, window.__origAbility, { kind });
-      p.abilityActive = 0.5; // mid-ability: i-frames / unstoppable / silk-held
-      applyGust(s, 2000, 1000, 1, 0, 'probe-immunity');
+      p.abilityActive = 0.5; // mid-ability: i-frames / unstoppable / silk / flying
+      run();
       results[kind] = { gkx: p.gkx || 0, gky: p.gky || 0 };
     }
-    // restore the victim's real car + state
+    // restore the victim's real car + state and the real gust source list
     l.roster[l.current].ability = window.__origAbility;
     reset();
-    return { control, results };
+    s.remotes.gustList = origGustList;
+    return results;
   });
-  expect(immunity.control.gky, 'control push landed').toBeGreaterThan(100);
-  expect(immunity.control.gkx).toBeGreaterThan(30);
-  for (const kind of ['nitro', 'charge', 'silk']) {
-    expect(immunity.results[kind].gkx, `${kind} mid-ability was pushed`).toBe(0);
-    expect(immunity.results[kind].gky).toBe(0);
+  expect(immunity.control.gkx, 'control was shoved forward').toBeGreaterThan(40);
+  expect(immunity.control.gky, 'the push has no lateral component').toBeCloseTo(0, 5);
+  for (const kind of ['nitro', 'charge', 'silk', 'flight']) {
+    expect(immunity[kind].gkx, `${kind} mid-ability was pushed`).toBe(0);
+    expect(immunity[kind].gky).toBe(0);
   }
 
   // ---- phase 3: surge on road — top speed 350 -> 472.5, actual speed > 400 ----
@@ -311,7 +329,7 @@ test('Sparkle gust probe: lane push, immunities, surge, remote tint', async ({ p
     DustKeys.setVirtual(0, 'ability', true);
     DustKeys.setVirtual(0, 'ability', false);
   });
-  await page.waitForTimeout(650); // 0.4 s surge window + clamp-back
+  await page.waitForTimeout(650); // peak lands well inside the 1.2 s window
   await page.evaluate(() => { DustKeys.setVirtual(0, 'up', false); });
 
   const surge = await page.evaluate(() => window.__peak);

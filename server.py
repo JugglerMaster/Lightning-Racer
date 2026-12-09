@@ -67,6 +67,32 @@ RACE_RESULT_HOLD = 6.0  # seconds the results stay up before free roam
 # RIDE, §9 Blaze FLIGHT): the server skips all player <-> AI contact for
 # them, mirroring the client's collideCars early-return on player.phase
 PHASING_CARS = frozenset({"car_mosey", "car_blaze"})
+# Sparkle's GUST wind corridor (§7): a sustained push on AI traffic while a
+# Sparkle window is up, replacing the old one-shot gust relay. These mirror
+# the client constants in js/cars.js (GUST_REACH / GUST_HALF_W / GUST_ACC /
+# GUST_KMAX) — keep the two in step.
+AI_GUST_REACH = 130      # px ahead of Sparkle's centre: the cloud line's reach
+AI_GUST_HALF_W = 26      # half the corridor width (52 px across ≈ two cars)
+AI_GUST_ACC = 620        # peak push acceleration at the nose, px/s² on kx/ky
+AI_GUST_KMAX = 220       # wind-speed cap on the kx/ky field, px/s
+
+
+def _gust_scale(sx, sy, heading, x, y):
+    """Corridor membership for a Sparkle gust (§7): 0 outside the cloud line,
+    else the forward falloff (full strength at the nose, zero at the reach
+    edge). Mirrored client-side by gustScaleAt in js/cars.js — keep in step."""
+    hfx = math.sin(heading)
+    hfy = -math.cos(heading)
+    relx = x - sx
+    rely = y - sy
+    fwd = relx * hfx + rely * hfy
+    if fwd <= 0 or fwd > AI_GUST_REACH:
+        return 0.0
+    lat = relx * -hfy + rely * hfx
+    if abs(lat) > AI_GUST_HALF_W:
+        return 0.0
+    return 1 - fwd / AI_GUST_REACH
+
 
 # ---------------------------------------------------------------- road graph
 # The AI routing backbone (Phase B of the AI-brain work): the course's road
@@ -1247,59 +1273,6 @@ class Game:
                 ai["kx"] = ai["kx"] + adx / d * 120
                 ai["ky"] = ai["ky"] + ady / d * 120
 
-    async def handle_gust(self, player: Player, data):
-        """Relay a Sparkle gust, sanity-clamped near the shooter (§7). There
-        is no damage path anywhere: the relay carries the push event, each
-        client applies it to the cars it owns, and this server applies the
-        decaying lateral impulse to its AI traffic itself."""
-        if not player.joined or not isinstance(data, dict):
-            return
-        x = clamp(number(data.get("x"), player.x), 0.0, float(WORLD_W))
-        y = clamp(number(data.get("y"), player.y), 0.0, float(WORLD_H))
-        dx, dy = x - player.x, y - player.y
-        distance = math.hypot(dx, dy)
-        if distance > BLAST_SANITY:
-            scale = BLAST_SANITY / distance
-            x = player.x + dx * scale
-            y = player.y + dy * scale
-        # normalise the gust heading; fall back to the shot direction, then
-        # straight up, so a malformed message can't nullify the push
-        hx = number(data.get("hx"), 0.0)
-        hy = number(data.get("hy"), 0.0)
-        hlen = math.hypot(hx, hy)
-        if hlen > 0.001:
-            hx, hy = hx / hlen, hy / hlen
-        else:
-            sdx, sdy = x - player.x, y - player.y
-            slen = math.hypot(sdx, sdy)
-            if slen > 1:
-                hx, hy = sdx / slen, sdy / slen
-            else:
-                hx, hy = 0.0, -1.0
-        await self.send_others(player, {
-            "t": "gust", "x": round(x, 1), "y": round(y, 1),
-            "hx": round(hx, 3), "hy": round(hy, 3), "by": player.id,
-        })
-        # AI traffic eats the gust server-side: the same lateral-away push
-        # applyGust gives the locals (110 px reach, forward cone, proximity
-        # scale, 0.4x forward component), via the decaying kx/ky impulse —
-        # no damage, no cruise change
-        for ai in self.ai:
-            adx = ai["x"] - x
-            ady = ai["y"] - y
-            d = math.hypot(adx, ady)
-            if d > 110 + AI_RADIUS:
-                continue
-            fwd = adx * hx + ady * hy
-            if fwd <= 0:
-                continue
-            scale = max(0.0, 1 - d / 110)
-            rx, ry = -hy, hx
-            side = 1 if (adx * rx + ady * ry) >= 0 else -1
-            push = 180 * scale
-            ai["kx"] = ai["kx"] + side * rx * push + hx * push * 0.4
-            ai["ky"] = ai["ky"] + side * ry * push + hy * push * 0.4
-
     # ------------------------------------------------------------- mode ticks
 
     async def update_mode(self, now: float):
@@ -1476,6 +1449,14 @@ class Game:
 
     def update_ai(self, dt: float, now: float):
         players = self.joined_players()
+        # Sparkle gust sources (§7): joined players with a Sparkle window up.
+        # The server applies the same sustained wind corridor the client does,
+        # pushing its AI traffic along the decaying kx/ky field — there is no
+        # relayed gust event to consume any more.
+        gust_sources = [
+            (p.x, p.y, p.heading) for p in players
+            if p.car == "car_sparkle" and p.ab
+        ]
 
         for ai in self.ai:
             # ---- Boulder spin-out (§6.6): a car struck while a charging
@@ -1860,6 +1841,25 @@ class Game:
             ai["speed"] += (target - ai["speed"]) * min(1, dt * 2.5)
             ai["vx"] = math.sin(ai["heading"]) * ai["speed"]
             ai["vy"] = -math.cos(ai["heading"]) * ai["speed"]
+            # Sparkle gust wind (§7): every active Sparkle window blows this AI
+            # along the corridor — continuous acceleration onto the same
+            # decaying kx/ky field the cannon knock uses, clamped to the wind
+            # cap. Traffic has no ability so nothing is immune, and the shooter
+            # is a player, never an AI, so there's no self-push.
+            for sx, sy, sh in gust_sources:
+                scale = _gust_scale(sx, sy, sh, ai["x"], ai["y"])
+                if not scale:
+                    continue
+                hfx = math.sin(sh)
+                hfy = -math.cos(sh)
+                kx = ai["kx"] + hfx * AI_GUST_ACC * scale * dt
+                ky = ai["ky"] + hfy * AI_GUST_ACC * scale * dt
+                mag = math.hypot(kx, ky)
+                if mag > AI_GUST_KMAX:
+                    kx *= AI_GUST_KMAX / mag
+                    ky *= AI_GUST_KMAX / mag
+                ai["kx"] = kx
+                ai["ky"] = ky
             ai["x"] += (ai["vx"] + ai["kx"]) * dt
             ai["y"] += (ai["vy"] + ai["ky"]) * dt
             # cannon knock decays quickly; the AI steers itself back onto
@@ -2151,8 +2151,6 @@ async def websocket_handler(request):
                         await game.handle_mode(player, data)
                     elif kind == "blast":
                         await game.handle_blast(player, data)
-                    elif kind == "gust":
-                        await game.handle_gust(player, data)
             elif message.type == WSMsgType.ERROR:
                 break
     except asyncio.TimeoutError:

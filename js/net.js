@@ -230,10 +230,6 @@ const DustNet = (() => {
           if (net.joined) emit('blast', msg);
           break;
         }
-        case 'gust': {
-          if (net.joined) emit('gust', msg);
-          break;
-        }
         case 'tagged': {
           if (net.joined) emit('tagged', msg);
           break;
@@ -379,21 +375,6 @@ const DustNet = (() => {
       return true;
     }
 
-    // fire a gust (§7): the server sanity-clamps the point near the shooter,
-    // normalises the heading and relays {t:'gust', x, y, hx, hy, by} to
-    // everyone but the shooter — the gust never pushes its own car
-    function sendGust(x, y, hx, hy) {
-      if (!net.joined || !net.ws || net.ws.readyState !== WebSocket.OPEN) return false;
-      net.ws.send(JSON.stringify({
-        t: 'gust',
-        x: Math.round(x * 10) / 10,
-        y: Math.round(y * 10) / 10,
-        hx: Math.round(hx * 1000) / 1000,
-        hy: Math.round(hy * 1000) / 1000,
-      }));
-      return true;
-    }
-
     // fountain menu (§6.2): ask the server to start / stop / restart a mode
     function sendMode(action, mode) {
       if (!net.joined || !net.ws || net.ws.readyState !== WebSocket.OPEN) return false;
@@ -413,7 +394,6 @@ const DustNet = (() => {
       reset,
       sendState,
       sendBlast,
-      sendGust,
       sendMode,
       setCar,
       emitOfflineMode,

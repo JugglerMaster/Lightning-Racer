@@ -592,16 +592,17 @@ function drawPause(ctx, w, h) {
   ctx.fillText('Esc to resume', w / 2, h / 2 + 22);
 }
 
-// Baked 22x36 car sprite from js/car-sprites.js (raw RGBA, base64), or null
-// when the module/key is unavailable -- callers then draw procedurally.
-function bakedCarCanvas(key) {
+// Baked sprite from js/car-sprites.js (raw RGBA, base64), or null when the
+// module/key is unavailable -- callers then draw procedurally. The cars bake
+// on the 22 x 36 grid; Sparkle's gust cloud line (§7) on its own 44 x 128.
+function bakedCarCanvas(key, w = 22, h = 36) {
   if (typeof CAR_SPRITE_PIXELS === 'undefined' || !CAR_SPRITE_PIXELS[key]) return null;
   const bin = atob(CAR_SPRITE_PIXELS[key]);
   const data = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) data[i] = bin.charCodeAt(i);
-  const canvas = makeCanvas(22, 36);
+  const canvas = makeCanvas(w, h);
   const ctx = canvas.getContext('2d');
-  const img = ctx.createImageData(22, 36);
+  const img = ctx.createImageData(w, h);
   img.data.set(data);
   ctx.putImageData(img, 0, 0);
   return canvas;
@@ -761,6 +762,12 @@ function generateTextures(game) {
     tire: '#2b2b2b',
     headlight: '#e8e2d4',
   });
+
+  // Sparkle's gust cloud line (§7): the 44 x 128 top-down bake of the skap
+  // cloud model, drawn ahead of the nose only while her ability window is
+  // up. No procedural fallback -- without the bake there is no cloud.
+  const gustBaked = bakedCarCanvas('gust_cloud', 44, 128);
+  if (gustBaked) game.textures.addCanvas('gust_cloud', gustBaked);
 
   // buildings
   drawBuilding(game, 'gas_station', drawGasStation, 96, 64);
