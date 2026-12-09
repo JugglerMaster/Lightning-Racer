@@ -2,7 +2,8 @@
 // server.py (see playwright.config.js).
 //
 // Covers PLAN §7's verification list end to end:
-//   - roster length 5, key 5 selects Sparkle (through the mechanic gate)
+//   - roster length 6 (Sparkle is #5; §9's Blaze came after), key 5 selects
+//     Sparkle (through the mechanic gate)
 //   - two-tab gust: the victim's car slides ~35-45 px sideways, zero damage,
 //     the shooter never pushes itself, remote tint visible
 //   - gust immunities: nitro i-frames / mid-CHARGE / mid-SILK resist the wind
@@ -133,7 +134,7 @@ test('Sparkle gust probe: lane push, immunities, surge, remote tint', async ({ p
       cd: ROSTER[4].ability.cd,
     },
   }));
-  expect(roster.len).toBe(5);
+  expect(roster.len).toBe(6);
   expect(roster.keys[4]).toBe('car_sparkle');
   expect(roster.sparkle).toEqual({ name: 'Sparkle', kind: 'gust', letter: 'W', cd: 6 });
 

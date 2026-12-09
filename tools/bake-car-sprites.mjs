@@ -33,6 +33,7 @@ const SPRITES = [
   { key: 'car_mosey', asset: 'mosey' },
   { key: 'car_ridge', asset: 'ridge' },
   { key: 'car_sparkle', asset: 'sparkle' },
+  { key: 'car_blaze', asset: 'blaze' },
   { key: 'ai_comet', asset: 'comet', body: '#2b4a6b' },
   { key: 'ai_boulder', asset: 'boulder', body: '#d4c4a4' },
   { key: 'ai_mosey', asset: 'mosey', body: '#6b8a9a' },

@@ -232,14 +232,14 @@ function buildWorld(scene) {
 const FM_HOLD = 5; // seconds of E held to activate the selected item
 const FM_LABELS = ['RACE', 'TAG', 'STOP', 'RESTART'];
 
-// the touch overlay's 1-5 buttons double as menu selectors while the panel
+// the touch overlay's 1-6 buttons double as menu selectors while the panel
 // is open — relabel them so the mapping is obvious on a phone. The fountain
-// menu keeps 1-4 mode selectors; the fifth button goes inert (blank) while
-// the panel is open, and its press is drained in updateFountainMenu
+// menu keeps 1-4 mode selectors; the fifth and sixth buttons go inert (blank)
+// while the panel is open, and their presses are drained in updateFountainMenu
 function relabelTouchCars(open) {
   if (!document.documentElement.classList.contains('touch-mode')) return;
-  const labels = open ? ['RACE', 'TAG', 'STOP', 'RST', ''] : ['1', '2', '3', '4', '5'];
-  for (let i = 0; i < 5; i++) {
+  const labels = open ? ['RACE', 'TAG', 'STOP', 'RST', '', ''] : ['1', '2', '3', '4', '5', '6'];
+  for (let i = 0; i < 6; i++) {
     const el = document.querySelector('[data-touch="car' + (i + 1) + '"]');
     if (el) el.textContent = labels[i];
   }
@@ -387,9 +387,10 @@ function updateFountainMenu(scene, local, dt, interact, speed, hud) {
       if (window.DustAudio) DustAudio.blip(560 + i * 70, { level: 0.14, duration: 0.05 });
     }
   }
-  // the fifth key isn't a menu selector — drain it so the press can't leak
-  // out and swap cars the moment the menu closes
+  // the fifth and sixth keys aren't menu selectors — drain them so the
+  // presses can't leak out and swap cars the moment the menu closes
   inp.pressed('car5');
+  inp.pressed('car6');
 
   const binds = DustKeys.bindsFor(local.seat);
   const interactName = prettyKeyName(binds.interact.code);
@@ -474,7 +475,7 @@ function handleInteractions(scene, local, dt) {
   }
   closeFountainMenu(scene, local);
 
-  const carKeys = ['car1', 'car2', 'car3', 'car4', 'car5'];
+  const carKeys = ['car1', 'car2', 'car3', 'car4', 'car5', 'car6'];
   const canSwitch = nearMech && speed <= 45;
   if (!canSwitch) {
     // drain presses so arriving at the shop never auto-switches a car
@@ -533,7 +534,7 @@ function handleInteractions(scene, local, dt) {
       hud.prompt = 'REPAIRING...';
     }
 
-    // free car switch: 1-4 (or whatever they're rebound to)
+    // free car switch: 1-6 (or whatever they're rebound to)
     for (let i = 0; i < carKeys.length; i++) {
       if (inp.pressed(carKeys[i])) {
         if (switchCar(scene, local, i)) {

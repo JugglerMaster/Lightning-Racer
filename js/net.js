@@ -10,7 +10,7 @@
 
 const DustNet = (() => {
   const COOKIE_AGE = 60 * 60 * 24 * 365;
-  const VALID_CARS = new Set(['car_comet', 'car_boulder', 'car_mosey', 'car_ridge', 'car_sparkle']);
+  const VALID_CARS = new Set(['car_comet', 'car_boulder', 'car_mosey', 'car_ridge', 'car_sparkle', 'car_blaze']);
   const SEAT_SETTING_KEY = 'dv_local_players';
 
   // ------------------------------------------------------------ seat count

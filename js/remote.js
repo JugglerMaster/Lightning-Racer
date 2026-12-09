@@ -2,6 +2,10 @@
 // Renders other players and the server-owned AI traffic.
 // Snapshots arrive ~30x/second and are smoothed between updates.
 
+// Blaze's FLIGHT arc (§9) runs 3 s; the proxy copies the local car's ramp,
+// so this mirrors the dur in the car_blaze roster entry (js/cars.js)
+const FLIGHT_DUR = 3;
+
 function createRemoteManager(scene) {
   const players = new Map(); // id -> remote player entity
   const ai = new Map();      // id -> server AI entity
@@ -55,6 +59,9 @@ function createRemoteManager(scene) {
       // a visual prediction until the victim's own pushed position arrives
       // in a snapshot (mirrors the locals' gkx/gky in cars.js)
       gkx: 0, gky: 0,
+      // FLIGHT (§9): seconds flown on the proxy's own copy of Blaze's 3 s
+      // arc — the `ab` flag only marks the window, the proxy runs the ramp
+      flightT: 0,
     };
   }
 
@@ -122,9 +129,9 @@ function createRemoteManager(scene) {
     entity.dmg = Number(info.dmg) || 0;
 
     // ability glow (§6.6): the state sync carries the `ab` flag — Boulder
-    // glows gold while charging, Sparkle lavender while gusting, Mosey blue
-    // while silk riding (and Comet flashes blue through his 0.3 s nitro
-    // i-frames)
+    // glows gold while charging, Sparkle lavender while gusting, Blaze pale
+    // orange while flying, Mosey blue while silk riding (and Comet flashes
+    // blue through his 0.3 s nitro i-frames)
     const abOn = !!info.ab;
     if (abOn !== entity.ab) {
       entity.ab = abOn;
@@ -132,8 +139,11 @@ function createRemoteManager(scene) {
         entity.sprite.setTint(
           entity.car === 'car_boulder' ? 0xffd24a
             : entity.car === 'car_sparkle' ? 0xd9b8ff
-              : 0x9adcf0
+              : entity.car === 'car_blaze' ? 0xffb37a
+                : 0x9adcf0
         );
+        // a remote Blaze takeoff starts the proxy's own copy of the 3 s arc
+        if (entity.car === 'car_blaze') entity.flightT = 0;
       } else {
         entity.sprite.clearTint();
       }
@@ -312,6 +322,35 @@ function createRemoteManager(scene) {
         const decay = Math.exp(-3.5 * dt);
         entity.gkx *= decay;
         entity.gky *= decay;
+      }
+      // FLIGHT (§9): a remote Blaze rides its own copy of the 3 s arc — the
+      // `ab` flag marks the window, flightT drives the same scale/shadow
+      // ramp the local car uses (0.4 s climb, 2.2 s cruise, 0.4 s settle)
+      if (entity.ab && entity.car === 'car_blaze') {
+        entity.flightT = Math.min(entity.flightT + dt, FLIGHT_DUR);
+        const t = entity.flightT;
+        const lift = t < 0.4 ? t / 0.4
+          : t < FLIGHT_DUR - 0.4 ? 1
+            : Math.max(0, (FLIGHT_DUR - t) / 0.4);
+        entity.sprite.setScale(1 + 0.25 * lift);
+        // shadow detaches with a fixed world-space offset (the proxy's
+        // default alpha is 0.18, not the locals' 0.20)
+        const th = entity.container.rotation;
+        const cos = Math.cos(th), sin = Math.sin(th);
+        const wx = 1 + lift * 9;
+        const wy = 3 + lift * 13;
+        entity.shadow.rotation = -th;
+        entity.shadow.x = wx * cos + wy * sin;
+        entity.shadow.y = -wx * sin + wy * cos;
+        entity.shadow.setScale(1 - lift * 0.35);
+        entity.shadow.setAlpha(0.18 * (1 - lift * 0.65));
+      } else if (entity.sprite.scale !== 1 || entity.shadow.alpha !== 0.18) {
+        entity.sprite.setScale(1);
+        entity.shadow.rotation = 0;
+        entity.shadow.x = 1;
+        entity.shadow.y = 3;
+        entity.shadow.setScale(1);
+        entity.shadow.setAlpha(0.18);
       }
       entity.tag.x = entity.x;
       entity.tag.y = entity.y - 26;

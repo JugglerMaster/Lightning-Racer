@@ -92,6 +92,21 @@ const DustAudio = (() => {
       wave: { count: 16, rolloff: 1.3, peak: 5, peakGain: 1.4 },
       crash: { thudHi: 150, thudLo: 50, filterHi: 4600, filterLo: 480, clank: 2900, length: 0.27 },
     },
+    car_blaze: {
+      name: 'Blaze',
+      idle: 36, redline: 365,
+      waveA: 'sawtooth', waveB: 'square', ratioB: 0.5, mixB: 0.28, detune: 14,
+      ratioSub: 0.5, mixSub: 0.5,
+      filterMin: 300, filterMax: 3300, filterQ: 8,
+      gainIdle: 0.070, gainRev: 0.095, gainThrottle: 0.045,
+      noiseIdle: 0.020, noiseFull: 0.115,
+      noiseFilterMin: 350, noiseFilterMax: 3600,
+      lfoRate: 7, lfoDepth: 0.020,
+      // loose and loud: big-displacement lope with a hard bump at h2 and raw
+      // exhaust noise — the loudest idle on the roster
+      wave: { count: 10, rolloff: 1.8, peak: 2, peakGain: 1.55 },
+      crash: { thudHi: 100, thudLo: 34, filterHi: 2100, filterLo: 230, clank: 1300, length: 0.36 },
+    },
   };
 
   let ctx = null;

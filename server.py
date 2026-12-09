@@ -278,7 +278,7 @@ SPAWNS = [
     (350, 600, 0),
 ]
 
-VALID_CARS = {"car_comet", "car_boulder", "car_mosey", "car_ridge", "car_sparkle"}
+VALID_CARS = {"car_comet", "car_boulder", "car_mosey", "car_ridge", "car_sparkle", "car_blaze"}
 
 
 def clamp(value: float, low: float, high: float) -> float:

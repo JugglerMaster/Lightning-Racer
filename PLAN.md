@@ -810,7 +810,7 @@ part of the roster — untouched.
 
 ---
 
-## 9. Blaze — the flying orange hot rod `[ ]`
+## 9. Blaze — the flying orange hot rod `[x]`
 
 Specified 2026-12-09 (user). A sixth roster car: **orange hot rod**, named
 **Blaze**, whose special ability is **FLIGHT** — for three seconds it lifts

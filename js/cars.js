@@ -57,6 +57,16 @@ const ROSTER = [
     // sideways — a gap, not a launch, and never any damage
     ability: { kind: 'gust', letter: 'W', cd: 6, name: 'GUST' },
   },
+  {
+    key: 'car_blaze', name: 'Blaze', color: '#e8641f',
+    blurb: 'loose · loud · flies',
+    maxSpeed: 315, accel: 270, grip: 7.0, turn: 3.1,
+    fuelDrain: 0.0058, damageMult: 0.95, sandSpeed: 0.60, sandGrip: 0.48,
+    // FLIGHT (§9): 3 s airborne — climbs over cars, parked cars, traffic,
+    // the other seat, the fountain and buildings (walls stay solid), immune
+    // to every damage path, then settles back down with a landing nudge
+    ability: { kind: 'flight', letter: 'L', cd: 7, dur: 3, name: 'FLIGHT' },
+  },
 ];
 
 // Boulder spin-out (§6.6): a car struck while Boulder's CHARGE is up loses
@@ -124,7 +134,7 @@ function createPlayer(scene, local) {
   container.add([shadow, sprite, scoop]);
 
   const player = {
-    container, sprite, scoop,
+    container, sprite, scoop, shadow,
     heading: Math.PI / 2,
     vx: 0, vy: 0, speed: 0,
     radius: 14,
@@ -146,6 +156,9 @@ function createPlayer(scene, local) {
     // GUST push (§7): position-level decaying impulse — integrated and
     // decayed in updatePlayer like the traffic cannon knock (kx/ky)
     gkx: 0, gky: 0,
+    // FLIGHT (§9): true for the 3 s arc while Blaze is airborne — gates the
+    // building pass, every damage path and the scale/shadow ramp
+    flying: false,
   };
   local.player = player;
   return player;
@@ -224,19 +237,29 @@ function updatePlayer(scene, local, dt) {
     triggerAbility(scene, local, player, car);
   }
   // active-ability visuals: Boulder's charge glows gold, Sparkle's gust a
-  // pale lavender, Mosey's silk ride and Comet's nitro i-frames a soft blue
+  // pale lavender, Blaze's flight a pale orange, Mosey's silk ride and
+  // Comet's nitro i-frames a soft blue
   if (player.abilityActive > 0 && car.ability) {
     player.sprite.setTint(
       car.ability.kind === 'charge' ? 0xffd24a
         : car.ability.kind === 'gust' ? 0xd9b8ff
-          : 0x9adcf0
+          : car.ability.kind === 'flight' ? 0xffb37a
+            : 0x9adcf0
     );
   } else {
     player.sprite.clearTint();
   }
-  // SILK RIDE phase-through: walls stay solid, everything else is ignored
+  // FLIGHT (§9, Blaze): the 3 s airborne arc. A distinct flag rather than an
+  // overloading of `phase` — the building pass, the damage immunity and the
+  // scale/shadow ramp are flight-only, and silk's 0.45 alpha must not leak
+  // into the flight visuals. The landing nudge fires the instant the arc ends.
+  const flying = player.abilityActive > 0 && car.ability && car.ability.kind === 'flight';
+  if (player.flying && !flying) resolveFlightLanding(scene, local, player);
+  player.flying = flying;
+  // SILK RIDE phase-through: walls stay solid, everything else is ignored.
+  // Flight phases further — the building pass goes too (walls stay solid).
   const silk = player.abilityActive > 0 && car.ability && car.ability.kind === 'silk';
-  player.phase = silk || player.ghost;
+  player.phase = silk || player.ghost || flying;
   // CHARGE (§6.6, Boulder): a ~1 s unstoppable burst — throttle pinned, no
   // brakes or handbrake, 200% top speed, sand penalties ignored; steering
   // still works, and any solid contact ends the charge (the endCharge hooks
@@ -448,14 +471,49 @@ function updatePlayer(scene, local, dt) {
       2
     );
   }
+  // FLIGHT visuals (§9): the sprite scales 1 -> 1.25 -> 1 across the arc
+  // (0.4 s climb, 2.2 s cruise, 0.4 s settle) and the ground shadow detaches,
+  // shrinks and fades with altitude — scale + shadow separation sells
+  // altitude better than a tint alone
+  if (flying) {
+    const t = car.ability.dur - player.abilityActive; // elapsed since takeoff
+    const lift = t < 0.4 ? t / 0.4
+      : t < car.ability.dur - 0.4 ? 1
+        : Math.max(0, (car.ability.dur - t) / 0.4);
+    player.sprite.setScale(1 + 0.25 * lift);
+    // the shadow detaches: it keeps a fixed world-space offset (down-and-
+    // right, as if lit from the upper left) while shrinking and fading with
+    // altitude. The shadow is a child of the rotating container, so its
+    // orientation AND its offset are counter-rotated back into local space
+    const th = player.container.rotation;
+    const cos = Math.cos(th), sin = Math.sin(th);
+    const wx = 1 + lift * 9;
+    const wy = 3 + lift * 13;
+    player.shadow.rotation = -th;
+    player.shadow.x = wx * cos + wy * sin;
+    player.shadow.y = -wx * sin + wy * cos;
+    player.shadow.setScale(1 - lift * 0.35);
+    player.shadow.setAlpha(0.20 * (1 - lift * 0.65));
+  } else if (player.sprite.scale !== 1 || player.shadow.alpha !== 0.2) {
+    // back on the ground: everything snaps home
+    player.sprite.setScale(1);
+    player.shadow.rotation = 0;
+    player.shadow.x = 1;
+    player.shadow.y = 3;
+    player.shadow.setScale(1);
+    player.shadow.setAlpha(0.2);
+  }
   carEffects(scene, player, car, terrain, handbrake, dt);
 }
 
 function carEffects(scene, player, car, terrain, handbrake, dt) {
   const speed = player.speed;
-  const slipping = handbrake && speed > 55;
+  // a flying Blaze leaves no rubber on the ground (§9) — skids and sand dust
+  // stay put while the car is airborne; boost flames and engine smoke carry on
+  const airborne = player.flying;
+  const slipping = handbrake && speed > 55 && !airborne;
 
-  if (slipping || player.drifting) {
+  if (!airborne && (slipping || player.drifting)) {
     player.skidTimer -= dt;
     if (player.skidTimer <= 0) {
       player.skidTimer = 0.035;
@@ -550,6 +608,11 @@ function endCharge(scene, local, player) {
 }
 
 function crash(scene, local, player, impact, ix, iy) {
+  // FLIGHT (§9, Blaze): a flying car takes no crash damage from any path —
+  // buildings, parked cars, traffic, seats, cannon hits and the map walls
+  // (the wall clamp in clampToWorld still holds position; only the damage
+  // and the sound are suppressed while airborne)
+  if (player.flying) return;
   if (player.crashCooldown > 0) return;
   player.crashCooldown = 0.45;
   const car = local.roster[local.current];
@@ -580,6 +643,9 @@ function crash(scene, local, player, impact, ix, iy) {
 // collideLocals spin and the server's relayed spin never stack into a longer
 // (or doubled-rate) whip.
 function applySpin(player, shooterX, shooterY) {
+  // FLIGHT (§9, Blaze): a flying car can't be spun out — the wind of a cannon
+  // or a charging bumper passes under it
+  if (player.flying) return;
   const nx = player.container.x - shooterX;
   const ny = player.container.y - shooterY;
   const cross = nx * (player.vy || 0) - ny * (player.vx || 0);
@@ -608,6 +674,14 @@ function triggerAbility(scene, local, player, car) {
   } else if (ab.kind === 'silk' || ab.kind === 'charge') {
     player.abilityActive = ab.dur;
     if (scene.showPopup) scene.showPopup(ab.name + '!', local.seat);
+  } else if (ab.kind === 'flight') {
+    // FLIGHT (§9, Blaze): the 3 s airborne arc starts now — updatePlayer's
+    // flying flag gates the building pass, every damage path and the
+    // scale/shadow ramp. Presses made mid-flight hit the 7 s cooldown and are
+    // discarded (the press edge is consumed, never buffered)
+    player.abilityActive = ab.dur;
+    if (scene.showPopup) scene.showPopup(ab.name + '!', local.seat);
+    if (window.DustAudio && DustAudio.whoosh) DustAudio.whoosh();
   } else if (ab.kind === 'cannon') {
     spawnProjectile(scene, local, player, fx, fy);
   } else if (ab.kind === 'gust') {
@@ -687,6 +761,75 @@ function nitroDash(scene, local, player, fx, fy) {
   player.container.y = ey;
   if (scene.cameraFor) scene.cameraFor(local.seat).shake(60, 0.002);
   if (scene.showPopup) scene.showPopup('NITRO!', local.seat);
+}
+
+// FLIGHT landing (§9, Blaze): the instant the 3 s arc ends the car is back on
+// the ground — if the landing spot overlaps a building, the fountain basin, a
+// parked car, traffic or the other seat, walk it out past the near edge (or
+// the far side, for the small objects) exactly like nitroDash's landing
+// resolution. No crash damage from the nudge: the car touched down, it didn't
+// collide. The world clamp runs later in the same frame, so nothing can end
+// up inside a wall either.
+function resolveFlightLanding(scene, local, player) {
+  // buildings: shortest push out of the rectangle, to just past the near edge
+  for (const b of BUILDINGS) {
+    const left = b.x - b.w / 2;
+    const top = b.y - b.h / 2;
+    const nx = Phaser.Math.Clamp(player.container.x, left, left + b.w);
+    const ny = Phaser.Math.Clamp(player.container.y, top, top + b.h);
+    let dx = player.container.x - nx;
+    let dy = player.container.y - ny;
+    let d = Math.hypot(dx, dy);
+    if (d >= player.radius) continue;
+    if (d === 0) {
+      // dead centre of the slab: exit along the shallowest axis
+      const toL = player.container.x - left;
+      const toR = left + b.w - player.container.x;
+      const toT = player.container.y - top;
+      const toB = top + b.h - player.container.y;
+      const m = Math.min(toL, toR, toT, toB);
+      if (m === toL) { dx = -1; dy = 0; }
+      else if (m === toR) { dx = 1; dy = 0; }
+      else if (m === toT) { dx = 0; dy = -1; }
+      else { dx = 0; dy = 1; }
+      d = 1;
+    }
+    player.container.x = nx + (dx / d) * (player.radius + 2);
+    player.container.y = ny + (dy / d) * (player.radius + 2);
+  }
+  // fountain basin: circular push-out, just past the rim
+  const fdx = player.container.x - FOUNTAIN.x;
+  const fdy = player.container.y - FOUNTAIN.y;
+  const fd = Math.hypot(fdx, fdy);
+  const frr = FOUNTAIN.r + player.radius + 2;
+  if (fd < frr) {
+    const ux = fd === 0 ? 1 : fdx / fd;
+    const uy = fd === 0 ? 0 : fdy / fd;
+    player.container.x = FOUNTAIN.x + ux * frr;
+    player.container.y = FOUNTAIN.y + uy * frr;
+  }
+  // small objects (parked cars, traffic, other seats): land just past the far
+  // side, same object set and radii as nitroDash
+  const objs = [];
+  for (const p of scene.parked) objs.push({ x: p.x, y: p.y, r: p.radius + 6 });
+  for (const t of (scene.state.multiplayer ? [] : scene.traffic)) {
+    objs.push({ x: t.container.x, y: t.container.y, r: 20 });
+  }
+  if (scene.remotes && scene.remotes.playerList) {
+    for (const rp of scene.remotes.playerList()) objs.push({ x: rp.x, y: rp.y, r: 20 });
+  }
+  if (scene.remotes && scene.remotes.aiDots) {
+    for (const ra of scene.remotes.aiDots()) objs.push({ x: ra.x, y: ra.y, r: 20 });
+  }
+  for (const o of objs) {
+    const dx = player.container.x - o.x;
+    const dy = player.container.y - o.y;
+    const d = Math.hypot(dx, dy);
+    const rr = o.r + player.radius + 4;
+    if (d >= rr || d === 0) continue;
+    player.container.x = o.x + (dx / d) * rr;
+    player.container.y = o.y + (dy / d) * rr;
+  }
 }
 
 // CANNON — Ridge's projectile: 600 px/s, 240 px range or first car hit. The
@@ -799,9 +942,10 @@ function applyBlast(scene, x, y, byId, ownerLocal) {
     if (d > 350 + p.radius) continue;
     const active = p.abilityActive > 0;
     const kind = car.ability ? car.ability.kind : null;
-    // cannon can't touch a charging Boulder, and Comet's nitro i-frames
-    // block it too — only solid contact stops the charge
-    if (active && (kind === 'nitro' || kind === 'charge')) continue;
+    // cannon can't touch a charging Boulder, Comet's nitro i-frames block it
+    // too — only solid contact stops the charge — and a flying Blaze is over
+    // the top of everything (§9)
+    if (active && (kind === 'nitro' || kind === 'charge' || kind === 'flight')) continue;
     car.damage = Math.min(1, car.damage + 0.22);
     if (!(active && kind === 'silk')) {
       // small knockback impulse straight away from the blast
@@ -886,7 +1030,7 @@ function applyGust(scene, x, y, hx, hy, byId, ownerLocal) {
     if (fwd <= 0) continue; // behind the nose line: the wind doesn't reach
     const active = p.abilityActive > 0;
     const kind = car.ability ? car.ability.kind : null;
-    if (active && (kind === 'nitro' || kind === 'charge' || kind === 'silk')) continue;
+    if (active && (kind === 'nitro' || kind === 'charge' || kind === 'silk' || kind === 'flight')) continue;
     // proximity scale: full strength dead ahead, zero at the region edge
     const scale = Math.max(0, 1 - d / GUST_REACH);
     // lateral offset from Sparkle's lane line decides which way the wind
