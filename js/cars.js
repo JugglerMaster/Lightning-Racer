@@ -105,22 +105,21 @@ function createPlayer(scene, local) {
   const container = scene.add.container(x, 400).setDepth(10);
   const shadow = scene.add.ellipse(1, 3, 24, 34, 0x000000, 0.20);
   const sprite = scene.add.sprite(0, 0, car.key).setOrigin(0.5, 0.5);
-  const scratches = scene.add.graphics();
   // Boulder's static scoop (§6.6): a fixed dump-truck blade riding the nose.
   // Drawn once, shown only while CHARGE is up and hidden the instant it ends
   // — the ability carries no particles at all
   const scoop = scene.add.graphics();
   drawScoop(scoop);
   scoop.setVisible(false);
-  container.add([shadow, sprite, scratches, scoop]);
+  container.add([shadow, sprite, scoop]);
 
   const player = {
-    container, sprite, scratches, scoop,
+    container, sprite, scoop,
     heading: Math.PI / 2,
     vx: 0, vy: 0, speed: 0,
     radius: 14,
     skidTimer: 0, dustTimer: 0, smokeTimer: 0,
-    crashCooldown: 0, scratchLevel: -1,
+    crashCooldown: 0,
     outOfFuelShown: false,
     towTimer: 0,
     drifting: false, terrain: 'road',
@@ -135,32 +134,8 @@ function createPlayer(scene, local) {
     // Boulder spin-out (§6.6): seconds left of the whip + its direction
     spin: 0, spinDir: 1,
   };
-  drawScratches(player, 0);
   local.player = player;
   return player;
-}
-
-function pseudo(i, s) {
-  const v = Math.sin(i * 127.1 + s * 311.7) * 43758.5453;
-  return v - Math.floor(v);
-}
-
-function drawScratches(player, damage) {
-  const tier = damage <= 0.02 ? 0 : Math.min(4, Math.ceil(damage * 4));
-  if (tier === player.scratchLevel) return;
-  player.scratchLevel = tier;
-  const g = player.scratches;
-  g.clear();
-  for (let i = 0; i < tier; i++) {
-    const x1 = -10 + pseudo(i, 1) * 20;
-    const y1 = -16 + pseudo(i, 2) * 32;
-    const len = 4 + pseudo(i, 3) * 9;
-    const ang = pseudo(i, 4) * Math.PI;
-    g.lineStyle(1, 0xf0e8d8, 0.8);
-    g.lineBetween(x1, y1, x1 + Math.cos(ang) * len, y1 + Math.sin(ang) * len);
-    g.lineStyle(1, 0x2b2b2b, 0.65);
-    g.lineBetween(x1 + 2, y1 - 2, x1 + 2 + Math.cos(ang + 1) * len * 0.6, y1 - 2 + Math.sin(ang + 1) * len * 0.6);
-  }
 }
 
 // Boulder's static scoop (§6.6): a dump-truck style blade in local container
@@ -198,8 +173,6 @@ function switchCar(scene, local, index) {
   player.sprite.setTexture(car.key);
   player.sprite.clearTint();
   player.scoop.setVisible(false);
-  player.scratchLevel = -1;
-  drawScratches(player, car.damage);
   player.outOfFuelShown = false;
   player.towTimer = 0;
   if (window.DustAudio) DustAudio.setCar(car.key, local.seat);
@@ -485,16 +458,19 @@ function carEffects(scene, player, car, terrain, handbrake, dt) {
   }
 
   const outOfFuel = car.fuel <= 0 && speed > 8;
-  const heavilyDamaged = car.damage > 0.65 && speed > 15;
-  if (outOfFuel || heavilyDamaged) {
+  // Damage smoke ramps up with the damage bar: a thin wisp from ~25%
+  // damage, a thick continuous plume by 100%. This replaces the old
+  // tier-based scratch graphics (no more lines/ticks on the car body).
+  const damaged = car.damage > 0.25;
+  if (outOfFuel || damaged) {
     player.smokeTimer -= dt;
     if (player.smokeTimer <= 0) {
-      player.smokeTimer = outOfFuel ? 0.11 : 0.2;
+      const t = Math.min(1, Math.max(0, (car.damage - 0.25) / 0.75));
+      player.smokeTimer = outOfFuel ? 0.11 : 0.32 - 0.2 * t;
       const sx = player.container.x - Math.sin(player.heading) * 15;
       const sy = player.container.y + Math.cos(player.heading) * 15;
-      if (heavilyDamaged) {
-        // 5x the old puff, in random directions
-        scene.damageSmoke.emitParticleAt(sx, sy, 5);
+      if (damaged) {
+        scene.damageSmoke.emitParticleAt(sx, sy, 1 + Math.round(t * 3));
       }
       if (outOfFuel) {
         scene.smoke.emitParticleAt(sx, sy, 1);
@@ -543,7 +519,6 @@ function crash(scene, local, player, impact, ix, iy) {
   const dmg = Math.min(0.22, (impact / 2000) * car.damageMult);
   if (dmg < 0.005) return;
   car.damage = Math.min(1, car.damage + dmg);
-  drawScratches(player, car.damage);
   const cx = ix === undefined ? player.container.x : ix;
   const cy = iy === undefined ? player.container.y : iy;
   if (scene.crashBurst) scene.crashBurst.emitParticleAt(cx, cy, 10);
@@ -778,7 +753,6 @@ function applyBlast(scene, x, y, byId, ownerLocal) {
     // block it too — only solid contact stops the charge
     if (active && (kind === 'nitro' || kind === 'charge')) continue;
     car.damage = Math.min(1, car.damage + 0.22);
-    drawScratches(p, car.damage);
     if (!(active && kind === 'silk')) {
       // small knockback impulse straight away from the blast
       let ux = 0, uy = 0;

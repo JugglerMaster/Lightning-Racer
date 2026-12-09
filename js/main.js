@@ -524,7 +524,6 @@ function handleInteractions(scene, local, dt) {
     let repairing = false;
     if (interact && car.damage > 0.001) {
       car.damage = Math.max(0, car.damage - 0.55 * dt);
-      drawScratches(player, car.damage);
       repairing = true;
       hud.prompt = 'REPAIRING...';
     }

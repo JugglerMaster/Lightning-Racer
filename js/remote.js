@@ -238,13 +238,15 @@ function createRemoteManager(scene) {
         while (scene.skids.length > 260) scene.skids.shift().destroy();
       }
     }
-    // heavy damage: the same 5-puff burst / 0.2 s cadence as the local car
-    if (entity.dmg > 0.65) {
+    // damage smoke: same ramp as the local car — thin wisp past 25%,
+    // thick plume by 100%
+    if (entity.dmg > 0.25) {
       entity.smokeTimer -= dt;
       if (entity.smokeTimer <= 0 && scene.damageSmoke) {
-        entity.smokeTimer = 0.2;
+        const t = Math.min(1, (entity.dmg - 0.25) / 0.75);
+        entity.smokeTimer = 0.32 - 0.2 * t;
         const [sx, sy] = rearOffset(entity);
-        scene.damageSmoke.emitParticleAt(sx, sy, 5);
+        scene.damageSmoke.emitParticleAt(sx, sy, 1 + Math.round(t * 3));
       }
     }
   }
@@ -252,14 +254,15 @@ function createRemoteManager(scene) {
   function aiEffects(entity, dt) {
     if (entity.snapTimer > 0) return;
     // traffic damage is server-authoritative and already tints the sprite;
-    // heavily damaged traffic smokes too (traffic always cruises, so no
+    // damaged traffic smokes too (traffic always cruises, so no
     // speed gate is needed)
-    if (entity.damage > 0.65) {
+    if (entity.damage > 0.25) {
       entity.smokeTimer -= dt;
       if (entity.smokeTimer <= 0 && scene.damageSmoke) {
-        entity.smokeTimer = 0.2;
+        const t = Math.min(1, (entity.damage - 0.25) / 0.75);
+        entity.smokeTimer = 0.32 - 0.2 * t;
         const [sx, sy] = rearOffset(entity);
-        scene.damageSmoke.emitParticleAt(sx, sy, 5);
+        scene.damageSmoke.emitParticleAt(sx, sy, 1 + Math.round(t * 3));
       }
     }
   }
