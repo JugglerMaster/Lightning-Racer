@@ -523,12 +523,15 @@ arbitrates mode logic (gates, tag, staging) — same authority model as §5.
   i-frames; passes cars/objects, far-side / in-front-of-near-edge resolution,
   wall clamp);
   Boulder **CHARGE** (1 s burst: 200% top speed, throttle pinned, steering
-  only, sand penalties ignored; only solid contact — buildings, traffic,
-  parked cars, other seats, walls — ends it, with full crash damage;
-  cannon-immune, untaggable while the `ab` flag is up); Mosey **SILK RIDE**
+  only, sand penalties ignored; plows through AI traffic and other seats —
+  the struck car is spun and damaged, the charger keeps his line and takes
+  no damage — and only solid map contact (buildings, parked cars, the
+  fountain, walls) ends it, with a 0.2 s crash-damage grace after the burst
+  ends; cannon-immune, untaggable while the `ab` flag is up); Mosey **SILK RIDE**
   (5 s: drift speed retention, full turn rate, phases through objects, cannon
   damage without knockback); Ridge **CANNON** (600 px/s projectile, 240 px
-  range or first car hit, 70 px blast ~0.22 dmg + ~120 px/s knockback,
+  range or first car hit — the hitbox is the 5x-size shell itself (20 px +
+  car radius), 350 px blast ~0.22 dmg + ~120 px/s knockback,
   shooter immune, charging Boulder immune, Mosey damage-only; AI traffic
   is hittable too — server-owned cars in MP take damage + a decaying
   server-side knock impulse, offline traffic cars are hit locally).

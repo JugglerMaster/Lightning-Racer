@@ -63,6 +63,10 @@ BLAST_SANITY = 300      # a blast further than this from its sender is clamped
 SPIN_TIME = 0.9
 SPIN_RATE = 11.0
 RACE_RESULT_HOLD = 6.0  # seconds the results stay up before free roam
+# Cars whose active ability phases them through traffic (§6.6 Mosey SILK
+# RIDE, §9 Blaze FLIGHT): the server skips all player <-> AI contact for
+# them, mirroring the client's collideCars early-return on player.phase
+PHASING_CARS = frozenset({"car_mosey", "car_blaze"})
 
 # ---------------------------------------------------------------- road graph
 # The AI routing backbone (Phase B of the AI-brain work): the course's road
@@ -1910,13 +1914,27 @@ class Game:
                 ux = dx / distance
                 uy = dy / distance
                 push = (PLAYER_RR - distance) / 2
-                first.x -= ux * push
-                first.y -= uy * push
-                second.x += ux * push
-                second.y += uy * push
+                first_charging = first.ab and first.car == "car_boulder"
+                second_charging = second.ab and second.car == "car_boulder"
+                # CHARGE plow-through (§6.6): a charging Boulder bulldozes
+                # through the other seat too — the struck seat is shoved
+                # fully aside, spun and hit, while the charger keeps his line
+                # (no push, no impulse, no bump/hit relay to him). Two
+                # charging Boulders pass straight through each other.
+                if first_charging and not second_charging:
+                    second.x += ux * 2 * push
+                    second.y += uy * 2 * push
+                elif second_charging and not first_charging:
+                    first.x -= ux * 2 * push
+                    first.y -= uy * 2 * push
+                elif not (first_charging or second_charging):
+                    first.x -= ux * push
+                    first.y -= uy * push
+                    second.x += ux * push
+                    second.y += uy * push
 
                 closing = -((second.vx - first.vx) * ux + (second.vy - first.vy) * uy)
-                if closing > 0:
+                if closing > 0 and not (first_charging or second_charging):
                     impulse = closing * 0.7
                     first.vx -= ux * impulse
                     first.vy -= uy * impulse
@@ -1927,23 +1945,27 @@ class Game:
                 pair = self.pairs.setdefault(key, {"bump": 0.0, "hit": 0.0, "spin": 0.0})
                 if now >= pair["bump"]:
                     pair["bump"] = now + 0.1
-                    await self.send(first.ws, {
-                        "t": "bump",
-                        "x": round(first.x, 1), "y": round(first.y, 1),
-                        "vx": round(first.vx, 1), "vy": round(first.vy, 1),
-                    })
-                    await self.send(second.ws, {
-                        "t": "bump",
-                        "x": round(second.x, 1), "y": round(second.y, 1),
-                        "vx": round(second.vx, 1), "vy": round(second.vy, 1),
-                    })
+                    if not first_charging:
+                        await self.send(first.ws, {
+                            "t": "bump",
+                            "x": round(first.x, 1), "y": round(first.y, 1),
+                            "vx": round(first.vx, 1), "vy": round(first.vy, 1),
+                        })
+                    if not second_charging:
+                        await self.send(second.ws, {
+                            "t": "bump",
+                            "x": round(second.x, 1), "y": round(second.y, 1),
+                            "vx": round(second.vx, 1), "vy": round(second.vy, 1),
+                        })
                 if closing > 80 and now >= pair["hit"]:
                     pair["hit"] = now + 0.5
                     cx = first.x + ux * PLAYER_RADIUS
                     cy = first.y + uy * PLAYER_RADIUS
                     hit = {"t": "hit", "impact": round(closing, 1), "x": round(cx, 1), "y": round(cy, 1)}
-                    await self.send(first.ws, hit)
-                    await self.send(second.ws, hit)
+                    if not first_charging:
+                        await self.send(first.ws, hit)
+                    if not second_charging:
+                        await self.send(second.ws, hit)
                     await self.broadcast_crash(
                         cx, cy, closing, first.car, exclude={first.id, second.id}
                     )
@@ -1952,10 +1974,10 @@ class Game:
                 # player. The struck client applies the spin locally — its
                 # heading override flows through the normal state sync, so
                 # everyone sees the spin. The per-pair cooldown keeps a
-                # sustained contact from re-firing every tick.
-                first_charging = first.ab and first.car == "car_boulder"
-                second_charging = second.ab and second.car == "car_boulder"
-                if (first_charging or second_charging) and now >= pair["spin"]:
+                # sustained contact from re-firing every tick. Two charging
+                # Boulders plow through each other, so neither is spun.
+                if (first_charging or second_charging) and not (first_charging and second_charging) \
+                        and now >= pair["spin"]:
                     pair["spin"] = now + 0.5
                     if first_charging:
                         await self.send(second.ws, {"t": "spin", "by": first.id})
@@ -1964,6 +1986,15 @@ class Game:
 
         # player <-> AI
         for player in players:
+            # SILK RIDE / FLIGHT phase-through (§6.6, §9): a phasing player
+            # slips straight past traffic — no push, no impulse, no contact
+            # events. Online the server is the only collision authority for
+            # AI cars (the client skips traffic collisions while multiplayer),
+            # so without this check a silk/flight car gets shoved out of
+            # every car it tries to phase through.
+            if player.ab and player.car in PHASING_CARS:
+                continue
+            boulder_charging = player.ab and player.car == "car_boulder"
             for ai in self.ai:
                 dx = player.x - ai["x"]
                 dy = player.y - ai["y"]
@@ -1973,19 +2004,26 @@ class Game:
                 ux = dx / distance
                 uy = dy / distance
                 push = (PLAYER_AI_RR - distance) / 2
-                player.x += ux * push
-                player.y += uy * push
-                ai["x"] -= ux * push
-                ai["y"] -= uy * push
+                if boulder_charging:
+                    # CHARGE plow-through (§6.6): Boulder bulldozes traffic —
+                    # the AI is shoved fully aside and spun, but Boulder
+                    # keeps his line: no push, no impulse, no bump/hit relay
+                    ai["x"] -= ux * 2 * push
+                    ai["y"] -= uy * 2 * push
+                else:
+                    player.x += ux * push
+                    player.y += uy * push
+                    ai["x"] -= ux * push
+                    ai["y"] -= uy * push
 
-                relative = math.hypot(player.vx - ai["vx"], player.vy - ai["vy"])
-                closing = -((player.vx - ai["vx"]) * ux + (player.vy - ai["vy"]) * uy)
-                if closing > 0:
-                    impulse = closing * 0.65
-                    player.vx += ux * impulse
-                    player.vy += uy * impulse
-                    ai["vx"] -= ux * impulse
-                    ai["vy"] -= uy * impulse
+                    relative = math.hypot(player.vx - ai["vx"], player.vy - ai["vy"])
+                    closing = -((player.vx - ai["vx"]) * ux + (player.vy - ai["vy"]) * uy)
+                    if closing > 0:
+                        impulse = closing * 0.65
+                        player.vx += ux * impulse
+                        player.vy += uy * impulse
+                        ai["vx"] -= ux * impulse
+                        ai["vy"] -= uy * impulse
 
                 # Boulder spin-out (§6.6): a charging Boulder whips any server
                 # AI it touches — the AI loses steering and spins out (update_ai
@@ -1996,6 +2034,9 @@ class Game:
                     ny = ai["y"] - player.y
                     cross = nx * ai["vy"] - ny * ai["vx"]
                     ai["spin_dir"] = 1 if cross >= 0 else -1
+
+                if boulder_charging:
+                    continue
 
                 if now >= player.bump_ready:
                     player.bump_ready = now + 0.1

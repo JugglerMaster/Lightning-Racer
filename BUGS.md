@@ -4,6 +4,21 @@ Running list of known bugs and fix notes. Add new items at the top.
 
 ## Fixed
 
+- **Online collision trio + CHARGE redesign** (reported in play, fixed
+  2026-12-09): (1) Mosey's SILK RIDE / Blaze's FLIGHT stopped phasing
+  through AI cars online — the client skips traffic collisions while
+  multiplayer, so the server's player↔AI push was the only contact
+  authority and shoved phasing cars out of every car they tried to phase
+  through; `resolve_contacts` now skips player↔AI contact entirely for
+  `PHASING_CARS`. (2) Ridge's CANNON detonated ~80 px before contact — the
+  5x shell-size overhaul (`53c0ad7`) grew the *hit* radii 5x too; hit
+  detection is circle-vs-circle at the shell's own size (20 + 14 px) now,
+  the 350 px blast area unchanged. (3) Boulder's CHARGE redesigned by
+  decision: it plows through AI traffic and other seats (the struck car is
+  spun and damaged, the charger keeps his line and takes no damage), and
+  only solid map contact — buildings, parked cars, the fountain, walls —
+  ends it, with a 0.2 s crash-damage grace after the burst ends.
+
 - **Blind merges at driveway mouths** (Phase C, landed 2026-12-09): service
   cars exiting the bay / pump merged into loop traffic with no knowledge of
   the merge — a car mid-lane-change clipped the merge, and an exiting car

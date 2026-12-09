@@ -24,8 +24,9 @@ const ROSTER = [
     maxSpeed: 250, accel: 200, grip: 10.0, turn: 2.3,
     fuelDrain: 0.0085, damageMult: 0.50, sandSpeed: 0.68, sandGrip: 0.62,
     // CHARGE (§6.6): a ~1 s unstoppable burst — 200% top speed, throttle
-    // pinned, steering only; anything it runs into is the one thing that ends
-    // the charge (crash damage and knockback apply as usual)
+    // pinned, steering only. Plows through AI traffic and other seats (the
+    // struck car is spun and damaged, the charger keeps his line); only
+    // solid map contact ends it, with a 0.2 s damage grace afterwards
     ability: { kind: 'charge', letter: 'B', cd: 7, dur: 1, name: 'CHARGE' },
   },
   {
@@ -76,6 +77,11 @@ const ROSTER = [
 // returns the instant the timer runs out.
 const SPIN_TIME = 0.9;
 const SPIN_RATE = 11;
+
+// CHARGE grace (§6.6, Boulder): the 0.2 s window right after CHARGE ends —
+// by timeout or by solid contact — during which crash damage is suppressed,
+// so the collision that ended the burst doesn't land on top of the plow
+const CHARGE_GRACE = 0.2;
 
 // Lane-indexed following (Phase A of the AI-brain work) — mirrors the
 // server's AI_LANE_* constants in server.py and the lane logic in its
@@ -163,6 +169,7 @@ function createPlayer(scene, local) {
     radius: 14,
     skidTimer: 0, dustTimer: 0, smokeTimer: 0,
     crashCooldown: 0,
+    chargeGrace: 0,     // CHARGE-end damage immunity window (Boulder, §6.6)
     outOfFuelShown: false,
     towTimer: 0,
     drifting: false, terrain: 'road',
@@ -249,7 +256,16 @@ function updatePlayer(scene, local, dt) {
   // car ability (§6.6): cooldown + active-effect timers tick every frame;
   // F (or the touch AB button) fires it when off cooldown
   if (player.abilityCd > 0) player.abilityCd = Math.max(0, player.abilityCd - dt);
-  if (player.abilityActive > 0) player.abilityActive = Math.max(0, player.abilityActive - dt);
+  if (player.abilityActive > 0) {
+    player.abilityActive = Math.max(0, player.abilityActive - dt);
+    // CHARGE grace (§6.6): the moment the burst times out, Boulder gets the
+    // damage-immunity window (endCharge grants the same window when solid
+    // contact ends it early)
+    if (player.abilityActive === 0 && car.ability && car.ability.kind === 'charge') {
+      player.chargeGrace = CHARGE_GRACE;
+    }
+  }
+  if (player.chargeGrace > 0) player.chargeGrace = Math.max(0, player.chargeGrace - dt);
   // The press edge is consumed unconditionally: a press made while the
   // ability is on cooldown (or during grid staging, where the AI holds the
   // pedals) is discarded, never buffered. Buffering used to auto-fire the
@@ -285,8 +301,9 @@ function updatePlayer(scene, local, dt) {
   player.phase = silk || player.ghost || flying;
   // CHARGE (§6.6, Boulder): a ~1 s unstoppable burst — throttle pinned, no
   // brakes or handbrake, 200% top speed, sand penalties ignored; steering
-  // still works, and any solid contact ends the charge (the endCharge hooks
-  // in the collision functions below are the only interrupt)
+  // still works. AI traffic and other seats are plowed through; only solid
+  // map contact (buildings, parked cars, the fountain, walls) ends the
+  // charge, and the endCharge hooks below grant a 0.2 s damage grace
   const charging = player.abilityActive > 0 && car.ability && car.ability.kind === 'charge';
   // GUST surge window (§7, Sparkle): the 0.4 s abilityActive right after
   // firing — top speed and accel pick up the burst multipliers below
@@ -614,19 +631,23 @@ function isInvulnerable(local, player) {
   const ab = local.roster[local.current].ability;
   if (!(player.abilityActive > 0) || !ab) return false;
   // Comet NITRO: i-frames for the 0.3 s window right after the dash.
-  // Boulder's CHARGE is deliberately NOT on this list — running into things
-  // is the one thing that stops the burst, so its collisions land fully.
+  // Boulder's CHARGE is not an i-frame state — he plows through cars, and
+  // the 0.2 s window right after the burst ends is handled separately
+  // (player.chargeGrace, checked in crash).
   return ab.kind === 'nitro';
 }
 
-// CHARGE interrupt (§6.6): any solid contact — buildings, the fountain basin,
-// parked cars, traffic, other seats, the map walls — ends Boulder's charge.
-// The crash itself (damage, knockback, sound) then plays out as normal.
+// CHARGE interrupt (§6.6): solid map contact — buildings, the fountain basin,
+// parked cars, the map walls — ends Boulder's charge. AI traffic and other
+// seats are plowed through instead (collideCars / collideLocals). The ending
+// collision grants a 0.2 s crash-damage grace so the burst doesn't end with
+// damage on top; knockback and sound still play out as normal.
 function endCharge(scene, local, player) {
   if (player.abilityActive <= 0) return;
   const car = local.roster[local.current];
   if (!car.ability || car.ability.kind !== 'charge') return;
   player.abilityActive = 0;
+  player.chargeGrace = CHARGE_GRACE;
   if (scene.cameraFor) scene.cameraFor(local.seat).shake(70, 0.004);
 }
 
@@ -642,9 +663,10 @@ function crash(scene, local, player, impact, ix, iy) {
   if (window.DustAudio) DustAudio.crash(impact, { carKey: car.key });
   // NITRO i-frames (§6.6): Comet takes no crash damage inside the 0.3 s
   // dash window — the crunch still plays, the damage bar doesn't move.
-  // (A charging Boulder is deliberately NOT immune: running into things is
-  // what ends the charge, and the crash lands in full.)
-  if (isInvulnerable(local, player)) {
+  // CHARGE grace (§6.6): same treatment for the 0.2 s window right after
+  // Boulder's burst ends — the collision that ended the charge doesn't
+  // land damage on top of the plow-through.
+  if (isInvulnerable(local, player) || player.chargeGrace > 0) {
     const cx0 = ix === undefined ? player.container.x : ix;
     const cy0 = iy === undefined ? player.container.y : iy;
     if (scene.crashBurst) scene.crashBurst.emitParticleAt(cx0, cy0, 4);
@@ -856,11 +878,15 @@ function resolveFlightLanding(scene, local, player) {
 }
 
 // CANNON — Ridge's projectile: 600 px/s, 240 px range or first car hit. The
-// shell is 5x the old size and its hit/blast radii are 5x as well (§6.6).
+// shell is 5x the old size; its hitbox is the shell itself (shell radius +
+// car radius, 34 px) so it bursts the moment it visibly reaches a car, and
+// the blast area stays 350 px (§6.6).
+const SHELL_R = 20;
+
 function spawnProjectile(scene, local, player, fx, fy) {
   const sx = player.container.x + fx * 20;
   const sy = player.container.y + fy * 20;
-  const img = scene.add.circle(sx, sy, 20, 0xffa030).setDepth(9);
+  const img = scene.add.circle(sx, sy, SHELL_R, 0xffa030).setDepth(9);
   scene.projectiles.push({
     img, x: sx, y: sy,
     vx: fx * 600, vy: fy * 600,
@@ -887,11 +913,12 @@ function updateProjectiles(scene, dt) {
     // the shooter never hits himself. In multiplayer the AI cars are the
     // server-owned ones (rendered via the remote manager); offline they're
     // the local traffic list.
+    // hitbox = the shell itself: shell radius + target radius (cars are 14)
     if (!hit) {
       for (const local of scene.locals) {
         if (local === pr.owner) continue;
         const p = local.player;
-        if (Math.hypot(p.container.x - pr.x, p.container.y - pr.y) < (p.radius + 6) * 5) {
+        if (Math.hypot(p.container.x - pr.x, p.container.y - pr.y) < p.radius + SHELL_R) {
           hit = true;
           break;
         }
@@ -899,7 +926,7 @@ function updateProjectiles(scene, dt) {
     }
     if (!hit && scene.remotes && scene.remotes.playerList) {
       for (const rp of scene.remotes.playerList()) {
-        if (Math.hypot(rp.x - pr.x, rp.y - pr.y) < 100) {
+        if (Math.hypot(rp.x - pr.x, rp.y - pr.y) < 14 + SHELL_R) {
           hit = true;
           break;
         }
@@ -907,7 +934,7 @@ function updateProjectiles(scene, dt) {
     }
     if (!hit && scene.remotes && scene.remotes.aiDots) {
       for (const ra of scene.remotes.aiDots()) {
-        if (Math.hypot(ra.x - pr.x, ra.y - pr.y) < 110) {
+        if (Math.hypot(ra.x - pr.x, ra.y - pr.y) < 14 + SHELL_R) {
           hit = true;
           break;
         }
@@ -915,7 +942,7 @@ function updateProjectiles(scene, dt) {
     }
     if (!hit && !scene.state.multiplayer && scene.traffic) {
       for (const t of scene.traffic) {
-        if (Math.hypot(t.container.x - pr.x, t.container.y - pr.y) < 110) {
+        if (Math.hypot(t.container.x - pr.x, t.container.y - pr.y) < 14 + SHELL_R) {
           hit = true;
           break;
         }
@@ -1174,15 +1201,22 @@ function collideCars(scene, local) {
     if (d >= rr || d === 0) continue;
     const ux = dx / d, uy = dy / d;
     const push = (rr - d) / 2;
-    player.container.x += ux * push;
-    player.container.y += uy * push;
-    ai.container.x -= ux * push;
-    ai.container.y -= uy * push;
-
     const rel = Math.hypot(player.vx - (ai.vx || 0), player.vy - (ai.vy || 0));
-    endCharge(scene, local, player);
-    if (boulderCharging) applySpin(ai, player.container.x, player.container.y);
-    if (rel > 80) crash(scene, local, player, rel, ai.container.x + ux * 14, ai.container.y + uy * 14);
+    if (boulderCharging) {
+      // CHARGE plow-through (§6.6): Boulder bulldozes traffic — the struck
+      // car is shoved fully aside and spun, but Boulder keeps his line: no
+      // push, no endCharge, no crash damage
+      ai.container.x -= ux * 2 * push;
+      ai.container.y -= uy * 2 * push;
+      applySpin(ai, player.container.x, player.container.y);
+    } else {
+      player.container.x += ux * push;
+      player.container.y += uy * push;
+      ai.container.x -= ux * push;
+      ai.container.y -= uy * push;
+      endCharge(scene, local, player);
+      if (rel > 80) crash(scene, local, player, rel, ai.container.x + ux * 14, ai.container.y + uy * 14);
+    }
     if (ai.crashCooldown <= 0 && rel > 60) {
       ai.crashCooldown = 0.6;
       ai.damage = Math.min(1, ai.damage + Math.min(0.25, rel / 2500));
@@ -1209,17 +1243,29 @@ function collideLocals(scene, locals) {
   if (d >= rr || d === 0) return;
   const ux = dx / d, uy = dy / d;
   const push = (rr - d) / 2;
-  a.container.x -= ux * push;
-  a.container.y -= uy * push;
-  b.container.x += ux * push;
-  b.container.y += uy * push;
   // capture the charge state before endCharge clears it (§6.6 spin-out)
   const carA = locals[0].roster[locals[0].current];
   const carB = locals[1].roster[locals[1].current];
   const aCharging = a.abilityActive > 0 && carA.ability && carA.ability.kind === 'charge';
   const bCharging = b.abilityActive > 0 && carB.ability && carB.ability.kind === 'charge';
-  endCharge(scene, locals[0], a);
-  endCharge(scene, locals[1], b);
+  // CHARGE plow-through (§6.6): a charging seat bulldozes through the other
+  // seat's car too — the struck seat is shoved fully aside, spun and
+  // crashed; the charger keeps his line (no push, no endCharge, no crash
+  // damage). Two charging Boulders pass straight through each other.
+  if (aCharging && !bCharging) {
+    b.container.x += ux * 2 * push;
+    b.container.y += uy * 2 * push;
+  } else if (bCharging && !aCharging) {
+    a.container.x -= ux * 2 * push;
+    a.container.y -= uy * 2 * push;
+  } else {
+    a.container.x -= ux * push;
+    a.container.y -= uy * push;
+    b.container.x += ux * push;
+    b.container.y += uy * push;
+  }
+  if (!aCharging) endCharge(scene, locals[0], a);
+  if (!bCharging) endCharge(scene, locals[1], b);
   // Boulder spin-out (§6.6): a charging seat whips the other seat's car.
   // Applied locally for instant feedback; the server's resolve_contacts also
   // relays a spin to the struck seat — applySpin is idempotent (it just
@@ -1231,8 +1277,10 @@ function collideLocals(scene, locals) {
   if (rel > 80) {
     const ix = a.container.x + ux * a.radius;
     const iy = a.container.y + uy * a.radius;
-    crash(scene, locals[0], a, rel, ix, iy);
-    crash(scene, locals[1], b, rel, ix, iy);
+    // the charger is plowed through, not crashed into — only the struck
+    // seat takes the hit
+    if (!aCharging) crash(scene, locals[0], a, rel, ix, iy);
+    if (!bCharging) crash(scene, locals[1], b, rel, ix, iy);
   }
 }
 
