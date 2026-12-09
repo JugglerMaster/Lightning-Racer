@@ -753,6 +753,7 @@ style.
 | Mosey | **21** | cruiser number, distinct from the others |
 | Ridge | **13** | off-road underdog |
 | Sparkle (§7) | **5** | the fifth car; bakes in when the roster grows |
+| Blaze (§9) | **88** | the sixth car; the classic hot-rod number |
 
 AI variants inherit their model's number (a fleet look — all Comet traffic
 is #27, like today). Per-driver random numbers would need texture variants
@@ -809,6 +810,149 @@ part of the roster — untouched.
 
 ---
 
+## 9. Blaze — the flying orange hot rod `[ ]`
+
+Specified 2026-12-09 (user). A sixth roster car: **orange hot rod**, named
+**Blaze**, whose special ability is **FLIGHT** — for three seconds it lifts
+off the ground and sails over everything. The flyer is the roster's
+utility/escape pick: it trades ground handling for a moment where nothing
+on the map can touch it.
+
+### Locked decisions
+
+- **Name / look:** Blaze, orange hot rod — working palette `#e8641f`
+  (tune on first render; it has to read against the sand like the other
+  five do). Silhouette: **wide rear tires, narrow fronts, hood blower
+  poking through the hood, chopped roof, cycle fenders** — deliberately
+  unlike the racer/pickup/sedan/jeep shapes so it reads instantly from
+  above (a sports car would sit too close to Comet).
+- **Racing number:** **88** (§8's two-digit rule holds; the classic
+  hot-rod number). Bakes in with the roster like Sparkle's #5.
+- **Speed:** mid-pack — flight is the edge, not top speed.
+- **Ability: FLIGHT** — `{ kind: 'flight', letter: 'L', cd: 7, dur: 3,
+  name: 'FLIGHT' }` (letter L is free; cd 7 sits between nitro's 6 and
+  silk's 8; the 3 s window is user-specified). F key / touch AB like the
+  rest.
+- **Full sky:** while airborne Blaze passes over cars, parked cars,
+  traffic, the other seat, the fountain **and buildings**; only the map
+  walls stay solid (`clampToWorld` is untouched — you cannot fly off the
+  map). Nothing below can hit it: no cannon damage, no crash damage, no
+  gust push (§7 targets are checked).
+
+### Stats proposal (tune in testing)
+
+| stat | value | why |
+|---|---|---|
+| maxSpeed | 315 | mid-pack; between Mosey/Ridge and the 350s |
+| accel | 270 | hot rod launches hard |
+| grip / turn | 7.0 / 3.1 | loose and tail-happy on the ground — character, not punishment |
+| fuelDrain | 0.0058 | mid-pack sip |
+| damageMult | 0.95 | tough-ish, but not Boulder |
+| sandSpeed / sandGrip | 0.60 / 0.48 | street machine — sand is Ridge's game |
+
+Blurb: `loose · loud · flies`. Identity: everyone else races the map;
+Blaze occasionally skips it.
+
+### FLIGHT mechanics (`js/cars.js`)
+
+- **Trigger:** new `flight` branch in `triggerAbility()` — one-shot on the
+  press edge; sets `player.abilityActive = 3` and starts the 7 s cooldown.
+  Presses **during** flight are discarded (no re-trigger, no attacking
+  mid-air), same rule as cooldown presses.
+- **The arc (3 s):** 0.4 s climb → 2.2 s cruise → 0.4 s settle. Sprite
+  scale ramps 1 → 1.25 (climb), holds, ramps back (settle); the ground
+  shadow detaches, shrinks and fades with altitude. Scale + shadow
+  separation sells altitude better than a tint alone; the tint (below)
+  marks it for remote players.
+- **Phasing:** flight reuses the silk mechanism but goes further —
+  `player.phase` (parked/traffic/seat/fountain) **plus** the building
+  collision pass. Keep a distinct `player.flying` flag rather than
+  overloading `phase`: buildings, damage immunity and the visual ramp are
+  flight-only, and silk's 0.45 alpha must not leak into flight visuals.
+- **Immunity:** while `flying`, every damage path ignores Blaze —
+  `crash()` callers, cannon `applyBlast` hits, §7 gust pushes, Boulder
+  spin-out contacts. Flying cars are also skipped by nitro's landing
+  object list (you don't "land past" something that's above you) and by
+  `collideLocals`-style contact passes.
+- **Landing resolution:** if a car or building sits under the landing
+  point at t = 3 s, nudge Blaze out just past its far side along the
+  landing direction — the same trick `nitroDash` already uses, so landing
+  never traps a car inside geometry.
+- **Walls:** solid, unchanged. `clampToWorld` still applies; touching a
+  wall mid-flight does no damage (impact crashes are suppressed while
+  flying) and does not cancel flight — only the map edge stops you.
+
+### Authority — client physics, visuals over the wire
+
+Flight is entirely client-local for its owner, exactly like every other
+ability: the server only ever sees the `ab` flag in the state sync. No
+server physics, no relay payload, no new damage path. Remote players see
+Blaze rise, phase and land through the existing per-player state; each
+client's renderer needs the flying flag (scale/shadow/tint) — it rides
+alongside the `abilityActive` information that already drives the
+boulder-gold and silk-cyan tints.
+
+### Visuals / audio / HUD
+
+- Tint: pale orange glow while flying, a `remote.js` case beside
+  boulder-gold / silk-cyan (alpha stays 1).
+- Shadow: the car's own ground shadow ellipse separates and fades (the
+  sprite itself scales; no second sprite needed).
+- Audio: `PROFILES.car_blaze` engine entry in `audio.js` (explicit, like
+  §7's — the `|| car_comet` fallback would work but per-car voices stay
+  honest); reuse a whoosh-family sound on takeoff/landing.
+- HUD: standard cooldown arc, letter **L**, `showPopup('FLIGHT!')` on fire.
+
+### Roster integration checklist (everywhere cars are enumerated)
+
+1. `js/cars.js` — ROSTER entry #6 + the `flight` ability branch,
+   `player.flying` plumbing, damage-path immunity checks, landing
+   resolution. Car-swap loop and HUD prompts extend themselves
+   (`carKeys`-driven).
+2. `js/keys.js` — `car6` action (`Digit6`, group *World & Cars*);
+   `js/main.js` `carKeys` +1; touch UI: sixth car button in `index.html`.
+3. `js/textures.js` — `car_blaze` texture: new `hotrod` branch in
+   `drawCarShape` (fallback path) with its §8 number anchor painted last
+   — propose roof-centre `(7,15)`/`(12,15)`, tune on first render; wide
+   rear wheels distinguish it from `racer`.
+4. `assets/cars/blaze.asset.js` — new hot rod model in the carkit
+   pattern (wide rear wheelbase via `WHEEL_R`/`WHEEL_X`, blower slab
+   through the hood, chopped roof, cycle fenders, side exhausts) with the
+   #88 roof glyph; `--set body=` gives the `ai_blaze` variant free.
+   Re-bake with `node tools/bake-car-sprites.mjs` (SPRITES table +1).
+5. `js/net.js` + `server.py` — add `car_blaze` to both `VALID_CARS` sets
+   (server falls back to `car_comet` for unknowns, unchanged).
+6. `js/remote.js` — flying tint case; scale/shadow state for remote
+   Blazes rides the existing player-state sync.
+7. **Optional phases (not blockers):** `ai_blaze` AI traffic (it never
+   flies — AI keeps its wheels on the ground; cruise ~170, five-car
+   platoon via `tools/sim-ai.py`), a parked Blaze by the gas pump, and a
+   takeoff dust ring using the existing `dust` emitter.
+
+### §7 / §8 interactions
+
+- **§7:** gust pushes skip flying cars (Blaze is immune); Sparkle's #5
+  and Blaze's #88 both bake in when the roster grows.
+- **§8:** Blaze ships with its number from day one — #88 in the 3D model
+  (primary) and the `drawCarShape` fallback, no game-side double-draw.
+- The §8 GLYPHS 0–9 extension covers the 8s in "88"; no new glyph work.
+
+### Verification
+
+- `node --check` every touched `js/*.js`; `ast.parse` `server.py`.
+- Playwright probes: roster length 6; key 6 selects Blaze; flight probe —
+  drive Blaze into a parked car mid-flight: **zero crash damage**, passes
+  through; cannon fired at a flying Blaze from a second tab: no damage;
+  map walls still solid (cannot leave the world); landing on a car nudges
+  out, never traps; presses during flight are discarded; §7 gust does not
+  push a flying Blaze; cannon/silk/charge immunities still behave.
+- Visual: headless texture extraction shows the hot rod silhouette + #88;
+  a live flight screenshot shows scale-up and the detached shadow.
+- `npm test` stays green (smoke suite boots the whole world; a bad texture
+  key or roster entry shows up as a console error).
+
+---
+
 ## Build order
 
 1. ~~**0.1 boost**~~ — done (verified: browser probes + user driving test)
@@ -828,6 +972,10 @@ part of the roster — untouched.
    traffic phase rides the LDtk pipeline + parity check)
 10. **8 Racing numbers on every car** (small; land alongside §7 so Sparkle's
     #5 ships with the roster)
+11. **9 Blaze — the flying orange hot rod** (after §7+§8 land: the roster's
+    sixth slot, its #88 and the GLYPHS 0–9 set all ride along; the flight
+    mechanics — extended phasing, damage immunity, landing resolution —
+    are the new heavy part; the 3D hot rod follows the carkit pattern)
 
 ## Verification checklist (per feature)
 
