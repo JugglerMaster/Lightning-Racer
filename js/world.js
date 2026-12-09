@@ -19,7 +19,7 @@ const ROAD = {
 };
 
 // Dirt drives that link the loop to the gas pump, mechanic bay and Burger Dog
-const DRIVEWAYS = [
+let DRIVEWAYS = [
   { x: 1250, y: 450,  w: 100, h: 350 }, // top road -> gas pump (100 wide,
                                         // matching the apron below — a narrow
                                         // driveway left a sand notch at its
@@ -32,7 +32,7 @@ const DRIVEWAYS = [
 // Fountain plaza (§6.1): spurs from the top and bottom roads plus a square
 // band around the fountain. Joined into roadBands() so terrain, minimap and
 // pathing pick them up for free. main.js draws the plaza band as a circle.
-const FOUNTAIN_ROAD = [
+let FOUNTAIN_ROAD = [
   { x: 1550, y: 450,  w: 100, h: 640 }, // top road -> plaza
   { x: 1550, y: 1310, w: 100, h: 440 }, // bottom road -> plaza
   { x: 1490, y: 1090, w: 220, h: 220 }, // plaza band around the fountain
@@ -46,7 +46,7 @@ function roadBands() {
 }
 
 // Race course gates (§6.4): the existing dirt loop, clockwise, 6 gates.
-const RACE_GATES = [
+let RACE_GATES = [
   { x: 1400, y: 400 },  // G0 finish / start
   { x: 2950, y: 400 },
   { x: 2950, y: 1800 },
@@ -60,7 +60,7 @@ const RACE_GATES = [
 // perpendicular to travel across the full road band; corner gates (G1, G2,
 // G4, G5) are diagonal bands cutting across the 100x100 corner overlap,
 // outer corner to inner corner, so every leg is crossed exactly once.
-const GATE_LINES = [
+let GATE_LINES = [
   { x1: 1400, y1: 350,  x2: 1400, y2: 450  }, // G0 finish: across the top road
   { x1: 3000, y1: 350,  x2: 2900, y2: 450  }, // G1: top-right corner diagonal
   { x1: 3000, y1: 1850, x2: 2900, y2: 1750 }, // G2: bottom-right corner diagonal
@@ -71,10 +71,10 @@ const GATE_LINES = [
 
 // Finish band: ~one car thick (the sprite is 22x36) spanning the road width,
 // centred on the G0 line — a checkered strip of alternating dark/pale cells
-const FINISH_BAND = { x: 1384, y: 350, w: 32, h: 100, cellW: 16, cellH: 20 };
+let FINISH_BAND = { x: 1384, y: 350, w: 32, h: 100, cellW: 16, cellH: 20 };
 
 // 0,0 is centred on each building's texture.
-const BUILDINGS = [
+let BUILDINGS = [
   { key: 'gas_station',   x: 1300, y: 880,  w: 96, h: 64, label: 'GAS STATION',   refuel: true },
   { key: 'mechanic_shop', x: 1300, y: 1500, w: 96, h: 64, label: 'MECHANIC SHOP', repair: true },
   { key: 'diner',         x: 900,  y: 1200, w: 80, h: 48, label: 'DINER' },
@@ -86,14 +86,14 @@ const BUILDINGS = [
 ];
 
 // Interaction points (pump / service bay)
-const INTERACT = {
+let INTERACT = {
   gas:      { x: 1300, y: 806,  r: 64, label: 'GAS STATION' },
   mechanic: { x: 1300, y: 1592, r: 68, label: 'MECHANIC SHOP' },
   burger:   { x: 2200, y: 812,  r: 64, label: 'BURGER DOG' },
   fountain: { x: 1600, y: 1200, r: 130, label: 'FOUNTAIN PLAZA' },
 };
 
-const PARKED_CARS = [
+let PARKED_CARS = [
   // showroom row outside the garage: all four drivable models on display
   { x: 1148, y: 1600, rotation: 0, key: 'car_comet' },
   { x: 1216, y: 1600, rotation: 0, key: 'car_boulder' },
@@ -105,7 +105,7 @@ const PARKED_CARS = [
   { x: 2010, y: 1250, rotation: 1.57, key: 'parked_car' },
 ];
 
-const DESERT_PROPS = [
+let DESERT_PROPS = [
   { key: 'cactus', x: 400,  y: 300 },
   { key: 'rock',   x: 500,  y: 300 },
   { key: 'cactus', x: 2700, y: 300 },
@@ -133,19 +133,114 @@ const DESERT_PROPS = [
 ];
 
 // AI traffic loop (road centres)
-const AI_WAYPOINTS = [
+let AI_WAYPOINTS = [
   { x: 350,  y: 400 },
   { x: 2950, y: 400 },
   { x: 2950, y: 1800 },
   { x: 350,  y: 1800 },
 ];
 
-const AI_SPAWN = [
+let AI_SPAWN = [
   { x: 900,  y: 400,  heading: Math.PI / 2,  key: 'ai_comet',   name: 'Comet',   cruise: 175, wp: 1 },
   { x: 2950, y: 700,  heading: Math.PI,      key: 'ai_boulder', name: 'Boulder', cruise: 115, wp: 2 },
   { x: 2500, y: 1800, heading: -Math.PI / 2, key: 'ai_mosey',   name: 'Mosey',   cruise: 140, wp: 3 },
   { x: 350,  y: 1200, heading: 0,            key: 'ai_ridge',   name: 'Ridge',   cruise: 150, wp: 0 },
 ];
+
+// ---------------------------------------------------------------- LDtk course
+// assets/course.ldtk is the source of truth for the geometry above; js/ldtk.js
+// parses it and main.js calls applyCourse() at boot, before the first scene
+// runs. tools/make-course-ldtk.mjs regenerates the file from these constants.
+// If the fetch or parse fails, the constants above stand on their own.
+
+// Straight marking across the road at a gate (see the GATE_LINES notes):
+// mid-leg gates run perpendicular to travel across the full road band,
+// corner gates cut diagonally across the corner overlap, outer to inner.
+function gateLineFor(g) {
+  const vBand = [ROAD.left, ROAD.right].find((b) => g.x >= b.x && g.x <= b.x + b.w);
+  const hBand = [ROAD.top, ROAD.bottom].find((b) => g.y >= b.y && g.y <= b.y + b.h);
+  if (g.kind === 'corner' && vBand && hBand) {
+    const leftSide = vBand.x + vBand.w / 2 < WORLD.width / 2;
+    const topSide = hBand.y + hBand.h / 2 < WORLD.height / 2;
+    const outerX = leftSide ? vBand.x : vBand.x + vBand.w;
+    const innerX = leftSide ? vBand.x + vBand.w : vBand.x;
+    const outerY = topSide ? hBand.y : hBand.y + hBand.h;
+    const innerY = topSide ? hBand.y + hBand.h : hBand.y;
+    return { x1: outerX, y1: outerY, x2: innerX, y2: innerY };
+  }
+  if (hBand) return { x1: g.x, y1: hBand.y, x2: g.x, y2: hBand.y + hBand.h };
+  if (vBand) return { x1: vBand.x, y1: g.y, x2: vBand.x + vBand.w, y2: g.y };
+  return { x1: g.x - 50, y1: g.y, x2: g.x + 50, y2: g.y };
+}
+
+// Checkered finish strip centred on the finish gate, spanning its road band.
+function finishBandFor(g) {
+  const hBand = [ROAD.top, ROAD.bottom].find((b) => g.y >= b.y && g.y <= b.y + b.h);
+  const vBand = [ROAD.left, ROAD.right].find((b) => g.x >= b.x && g.x <= b.x + b.w);
+  if (hBand) return { x: g.x - 16, y: hBand.y, w: 32, h: hBand.h, cellW: 16, cellH: 20 };
+  if (vBand) return { x: vBand.x, y: g.y - 16, w: vBand.w, h: 32, cellW: 20, cellH: 16 };
+  return { x: g.x - 16, y: g.y - 50, w: 32, h: 100, cellW: 16, cellH: 20 };
+}
+
+function toBand(b) {
+  const out = { x: b.x, y: b.y, w: b.w, h: b.h };
+  if (b.pad) out.pad = true;
+  return out;
+}
+
+// Overwrite every geometry constant from a parsed course file (js/ldtk.js).
+// Throws if the file is missing a piece the game needs, so the boot gate can
+// fall back to the built-in constants instead of half-applying it.
+function applyCourse(c) {
+  if (!c || !c.world || !Array.isArray(c.bands) || !Array.isArray(c.gates)) {
+    throw new Error('course file incomplete');
+  }
+  const band = (name) => c.bands.find((b) => b.band === name);
+  if (!band('top') || !band('bottom') || !band('left') || !band('right')) {
+    throw new Error('course file missing a road band');
+  }
+  if (!c.gates.length || !c.waypoints.length) throw new Error('course file missing gates/waypoints');
+
+  WORLD.width = c.world.width;
+  WORLD.height = c.world.height;
+  WORLD.wall = c.world.wall;
+
+  ROAD.top = band('top');
+  ROAD.bottom = band('bottom');
+  ROAD.left = band('left');
+  ROAD.right = band('right');
+  DRIVEWAYS = c.bands.filter((b) => b.band === 'driveway').map(toBand);
+  FOUNTAIN_ROAD = c.bands.filter((b) => b.band === 'fountain').map(toBand);
+
+  RACE_GATES = c.gates.map((g) => ({ x: g.x, y: g.y }));
+  GATE_LINES = c.gates.map(gateLineFor);
+  const finish = c.gates.find((g) => g.kind === 'finish');
+  if (finish) FINISH_BAND = finishBandFor(finish);
+
+  BUILDINGS = c.buildings.map((b) => {
+    const out = { key: b.key, x: b.x, y: b.y, w: b.w, h: b.h, label: b.label };
+    if (b.refuel) out.refuel = true;
+    if (b.repair) out.repair = true;
+    if (b.food) out.food = true;
+    return out;
+  });
+  INTERACT = {};
+  for (const kind of Object.keys(c.services)) {
+    const s = c.services[kind];
+    INTERACT[kind] = { x: s.x, y: s.y, r: s.r, label: s.label };
+  }
+  PARKED_CARS = c.cars.map((p) => ({ x: p.x, y: p.y, rotation: p.rotation, key: p.key }));
+  DESERT_PROPS = c.props.map((p) => ({ key: p.key, x: p.x, y: p.y }));
+  AI_WAYPOINTS = c.waypoints.map((w) => ({ x: w.x, y: w.y }));
+  AI_SPAWN = c.spawns.map((s) => ({
+    x: s.x, y: s.y, heading: s.heading, key: s.key, name: s.name, cruise: s.cruise, wp: s.wp,
+  }));
+  if (c.fountain) {
+    FOUNTAIN.x = c.fountain.x;
+    FOUNTAIN.y = c.fountain.y;
+    FOUNTAIN.r = c.fountain.r;
+  }
+}
 
 // Terrain sampling: 'wall' | 'road' | 'sand'
 function terrainAt(x, y) {

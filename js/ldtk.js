@@ -1,0 +1,136 @@
+// js/ldtk.js
+// Minimal LDtk importer for the course file (assets/course.ldtk).
+//
+// LDtk stores everything in one project JSON: defs (definitions) + levels
+// (instance data). Course geometry lives in entity layers; each entity
+// instance carries px (top-left), width/height, __pivot and a
+// fieldInstances array of {__identifier, __value, __type}.
+//
+// The parser is deliberately tolerant: it reads only the keys it needs and
+// tolerates missing/extra fields, so hand edits in the LDtk editor (and
+// future format drift) keep working. world.js calls DustLdk.parse() at boot
+// and feeds the result into applyCourse(); if the file is missing or broken
+// the built-in constants in world.js are used instead.
+
+window.DustLdk = (function () {
+  // Centre of an entity instance: px + pivot * size.
+  function centre(inst) {
+    const w = inst.width || 32;
+    const h = inst.height || 32;
+    const p = inst.__pivot || [0, 0];
+    return { x: inst.px[0] + w * p[0], y: inst.px[1] + h * p[1], w, h };
+  }
+
+  function fieldValue(inst, name) {
+    const f = (inst.fieldInstances || []).find((fi) => fi.__identifier === name);
+    return f ? f.__value : undefined;
+  }
+
+  function boolField(inst, name) {
+    return fieldValue(inst, name) === true;
+  }
+
+  function parse(json) {
+    if (!json || !Array.isArray(json.levels)) return null;
+    // First level wins: the project ships exactly one (DustValley).
+    const level = json.levels[0];
+    if (!level || !Array.isArray(level.layerInstances)) return null;
+
+    const layers = {};
+    for (const li of level.layerInstances) {
+      if (li && li.__identifier) layers[li.__identifier] = li.entityInstances || [];
+    }
+    const ents = (name) => layers[name] || [];
+
+    // ---- world size + level fields ----
+    const world = {
+      width: level.pxWid || 3200,
+      height: level.pxHei || 2400,
+      wall: 150,
+    };
+    for (const f of level.fieldInstances || []) {
+      if (f.__identifier === 'wall' && typeof f.__value === 'number') world.wall = f.__value;
+    }
+
+    // ---- road bands (roads layer) ----
+    const bands = [];
+    for (const inst of ents('roads')) {
+      const c = centre(inst);
+      bands.push({
+        band: fieldValue(inst, 'band') || 'driveway',
+        pad: boolField(inst, 'pad'),
+        x: c.x, y: c.y, w: c.w, h: c.h,
+      });
+    }
+
+    // ---- race gates (gates layer, ordered by index field) ----
+    const gates = ents('gates')
+      .map((inst) => {
+        const c = centre(inst);
+        return {
+          index: fieldValue(inst, 'index') || 0,
+          kind: fieldValue(inst, 'kind') || 'checkpoint',
+          x: c.x, y: c.y,
+        };
+      })
+      .sort((a, b) => a.index - b.index);
+
+    // ---- town furniture ----
+    const buildings = ents('buildings').map((inst) => {
+      const c = centre(inst);
+      const b = { key: fieldValue(inst, 'key'), x: c.x, y: c.y, w: c.w, h: c.h, label: fieldValue(inst, 'label') };
+      if (boolField(inst, 'refuel')) b.refuel = true;
+      if (boolField(inst, 'repair')) b.repair = true;
+      if (boolField(inst, 'food')) b.food = true;
+      return b;
+    });
+    const props = ents('props').map((inst) => {
+      const c = centre(inst);
+      return { key: fieldValue(inst, 'key'), x: c.x, y: c.y };
+    });
+    const cars = ents('cars').map((inst) => {
+      const c = centre(inst);
+      return { key: fieldValue(inst, 'key'), x: c.x, y: c.y, rotation: fieldValue(inst, 'rotation') || 0 };
+    });
+    const services = {};
+    for (const inst of ents('services')) {
+      const c = centre(inst);
+      const kind = fieldValue(inst, 'kind');
+      if (kind) services[kind] = { x: c.x, y: c.y, r: fieldValue(inst, 'radius') || 64, label: fieldValue(inst, 'label') };
+    }
+
+    // ---- traffic ----
+    const waypoints = [];
+    const spawns = [];
+    for (const inst of ents('traffic')) {
+      const c = centre(inst);
+      if (inst.__identifier === 'Waypoint') {
+        // AI_SPAWN.wp indexes into the waypoint loop, so layer order is not
+        // enough: sort by the explicit index field.
+        waypoints.push({ x: c.x, y: c.y, index: fieldValue(inst, 'index') || 0 });
+      } else if (inst.__identifier === 'AiSpawn') {
+        spawns.push({
+          key: fieldValue(inst, 'key'), name: fieldValue(inst, 'name'),
+          x: c.x, y: c.y,
+          heading: fieldValue(inst, 'heading') || 0,
+          cruise: fieldValue(inst, 'cruise') || 120,
+          wp: fieldValue(inst, 'wp') || 0,
+        });
+      }
+    }
+
+    // ---- fountain ----
+    let fountain = null;
+    for (const inst of ents('misc')) {
+      if (inst.__identifier === 'Fountain') {
+        const c = centre(inst);
+        fountain = { x: c.x, y: c.y, r: fieldValue(inst, 'radius') || 45 };
+      }
+    }
+
+    waypoints.sort((a, b) => a.index - b.index);
+    return { world, bands, gates, buildings, props, cars, services, waypoints, spawns, fountain };
+  }
+
+  return { parse };
+})();

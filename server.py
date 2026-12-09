@@ -61,6 +61,55 @@ RACE_RESULT_HOLD = 6.0  # seconds the results stay up before free roam
 
 AI_WAYPOINTS = [(350, 400), (2950, 400), (2950, 1800), (350, 1800)]
 
+
+def _course_ldtk():
+    """Read course geometry from assets/course.ldtk — the same file the client
+    boots from (see js/ldtk.js and tools/make-course-ldtk.mjs). Entity centres
+    are px + size/2 (point entities pivot at 0.5). Returns
+    (gates, waypoints, w, h, wall) or None on any problem, in which case the
+    built-in constants above stay in force."""
+    path = BASE / "assets" / "course.ldtk"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        level = data["levels"][0]
+        gates, waypoints = [], []
+        for layer in level.get("layerInstances", []):
+            name = layer.get("__identifier")
+            for inst in layer.get("entityInstances", []):
+                vals = {f.get("__identifier"): f.get("__value")
+                        for f in inst.get("fieldInstances", [])}
+                cx = inst["px"][0] + inst["width"] / 2
+                cy = inst["px"][1] + inst["height"] / 2
+                if name == "gates":
+                    gates.append((vals.get("index", 0), cx, cy))
+                elif name == "traffic" and inst.get("__identifier") == "Waypoint":
+                    waypoints.append((vals.get("index", 0), cx, cy))
+        gates.sort()
+        waypoints.sort()
+        if not gates or not waypoints:
+            return None
+        wall = WALL
+        for f in level.get("fieldInstances", []):
+            if f.get("__identifier") == "wall" and isinstance(f.get("__value"), (int, float)):
+                wall = int(f["__value"])
+        return (
+            [(g[1], g[2]) for g in gates],
+            [(w[1], w[2]) for w in waypoints],
+            int(level.get("pxWid", WORLD_W)),
+            int(level.get("pxHei", WORLD_H)),
+            wall,
+        )
+    except Exception as exc:  # missing/corrupt file: keep the defaults
+        print(f"[course] assets/course.ldtk unavailable, using built-in constants: {exc}")
+        return None
+
+
+_course = _course_ldtk()
+if _course:
+    RACE_GATES, AI_WAYPOINTS, WORLD_W, WORLD_H, WALL = _course
+    print(f"[course] loaded assets/course.ldtk: {len(RACE_GATES)} gates, "
+          f"{len(AI_WAYPOINTS)} waypoints, world {WORLD_W}x{WORLD_H}")
+
 # Service errand (§6 parity with the offline traffic brain): the server AI has
 # no fuel, so the errand is repair-only — a wrecked car breaks off patrol,
 # drives to the mechanic bay, heals there and rejoins the loop in the traffic
@@ -1234,7 +1283,8 @@ async def no_cache_js(request, handler):
     """Always revalidate JS and the page shell so dev changes land on the
     next page load on every client (phones included)."""
     response = await handler(request)
-    if request.path.startswith("/js/") or request.path in ("/", "/index.html", "/webgl-test.html"):
+    if (request.path.startswith("/js/") or request.path.startswith("/assets/")
+            or request.path in ("/", "/index.html", "/webgl-test.html")):
         response.headers["Cache-Control"] = "no-cache"
     return response
 
@@ -1335,6 +1385,7 @@ def create_app():
     app.router.add_get("/webgl-test.html", webgl_test)
     app.router.add_get("/ws", websocket_handler)
     app.router.add_static("/js/", BASE / "js")
+    app.router.add_static("/assets/", BASE / "assets")
     app.on_startup.append(start_background)
     app.on_cleanup.append(stop_background)
     return app

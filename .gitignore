@@ -4,6 +4,8 @@ __pycache__/
 
 # Node (test tooling: playwright)
 node_modules/
+test-results/
+playwright-report/
 
 # skap render output
 .skap/

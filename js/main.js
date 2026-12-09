@@ -1507,4 +1507,19 @@ const config = {
   scene: [DustValleyScene],
 };
 
-window.dustValley = new Phaser.Game(config);
+// Boot gate: course geometry lives in assets/course.ldtk (the single source
+// of truth shared with server.py). Fetch and parse it before the first scene
+// runs; on any failure the built-in constants in js/world.js stand in.
+async function bootGame() {
+  try {
+    const res = await fetch('assets/course.ldtk');
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const parsed = window.DustLdk ? DustLdk.parse(await res.json()) : null;
+    if (!parsed) throw new Error('parse returned null');
+    applyCourse(parsed);
+  } catch (err) {
+    console.warn('[course] assets/course.ldtk unavailable, using built-in constants:', err);
+  }
+  window.dustValley = new Phaser.Game(config);
+}
+bootGame();
