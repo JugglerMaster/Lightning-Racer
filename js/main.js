@@ -676,6 +676,9 @@ class DustValleyScene extends Phaser.Scene {
       frequency: -1,
     }).setDepth(9);
 
+    // out-of-fuel exhaust: depth 11, over the cars (10) — the baked 3D
+    // silhouettes fill their whole sprite grid, so smoke emitted under them
+    // at ground level stays hidden inside the car body
     this.smoke = this.add.particles(0, 0, 'dust', {
       lifespan: 850,
       speed: { min: 8, max: 28 },
@@ -685,7 +688,7 @@ class DustValleyScene extends Phaser.Scene {
       tint: 0x3d332a,
       quantity: 1,
       frequency: -1,
-    }).setDepth(9);
+    }).setDepth(11);
 
     // boost thrusters: orange/red flame burst trailing behind the car
     this.flames = this.add.particles(0, 0, 'dust', {
@@ -700,7 +703,10 @@ class DustValleyScene extends Phaser.Scene {
       frequency: -1,
     }).setDepth(9);
 
-    // heavy damage: five times the smoke, blown out in all directions
+    // heavy damage: five times the smoke, blown out in all directions.
+    // Depth 11, over the cars (10) — the smoke is emitted 15 px behind the
+    // centre, inside the baked 3D car's silhouette, so at ground level (9)
+    // the plume hid under the car body instead of rising over it
     this.damageSmoke = this.add.particles(0, 0, 'dust', {
       lifespan: 750,
       speed: { min: 25, max: 90 },
@@ -710,7 +716,7 @@ class DustValleyScene extends Phaser.Scene {
       tint: 0x3d332a,
       quantity: 1,
       frequency: -1,
-    }).setDepth(9);
+    }).setDepth(11);
 
     // crash burst: dust/debris kicked out of the impact point
     this.crashBurst = this.add.particles(0, 0, 'dust', {
