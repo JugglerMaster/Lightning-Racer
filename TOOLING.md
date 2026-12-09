@@ -173,3 +173,25 @@ Both tools above sit on top of the course pipeline, so know it:
   not something to run every commit.
 - Gate/waypoint order is explicit (`index` fields), so reordering entities in
   the editor is safe; `AI_SPAWN.wp` points at waypoint indices.
+
+### Parity check
+
+The client (`js/ldtk.js`) and the server (`server.py` `_course_ldtk()`) parse
+the file with deliberately tolerant, independent parsers — so a hand edit can
+satisfy one parser and break the other, and the two sides then silently
+disagree about the same course. `npm run check:course` (also runs first in
+`npm test`) parses `assets/course.ldtk` on both sides and diffs the EFFECTIVE
+geometry: world size/wall, gates and waypoints by index, road bands as a set
+of rects (plus the client's four-ring-band requirement), AI spawns (ids
+`a0..aN`, key/name/coords/heading/cruise/wp, 1e-6 tolerance) and the fountain
+gate (server `FOUNTAIN_X/Y/R` vs the client's services-layer `fountain`
+InteractPoint — NOT the misc-layer visual basin). It exits 1 on any mismatch,
+and also when either side silently fell back to its built-in constants (the
+same drift shape — e.g. the server's fallback still carries the pre-fix
+narrow gas-pump driveway).
+
+Run it after any hand edit to `assets/course.ldtk` (LDtk editor or direct)
+and after any change to either parser. The server half is
+`tools/dump-course-state.py`: it imports `server.py` and prints the globals
+it ended up using as JSON; the client half runs `js/ldtk.js` + `js/world.js`
+in a bare vm context (the `tools/make-course-ldtk.mjs` technique).

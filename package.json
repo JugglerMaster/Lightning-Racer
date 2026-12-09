@@ -3,8 +3,9 @@
   "private": true,
   "description": "Browser automation tests for the Dust Valley game. The game itself has no build step: plain scripts served by server.py.",
   "scripts": {
-    "test": "playwright test",
-    "test:headed": "playwright test --headed"
+    "test": "npm run check:course && playwright test",
+    "test:headed": "playwright test --headed",
+    "check:course": "node tools/check-parity.mjs"
   },
   "devDependencies": {
     "@playwright/test": "1.65.2"
