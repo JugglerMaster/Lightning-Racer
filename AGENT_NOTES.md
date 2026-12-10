@@ -29,7 +29,6 @@ are easy to spot.
 
 | File(s) | Agent | Started (UTC) | What | Status |
 |---------|-------|---------------|------|--------|
-| assets/cars/**, js/car-sprites.js, js/cars.js, js/ldtk.js, js/hud.js, js/main.js, js/textures.js, js/world.js, tools/make-course-ldtk.mjs, assets/course.ldtk, tests/gust-probe.spec.js | opencode/qwen4 | 2026-12-10 04:12 | asphalt race loop + light-pavement spurs (data-driven surfaces); per-car wheels/axles/spare stances, colour-tinted flames, sparkle+blaze GLB exports + renders; gust-probe errand-corridor fix | done — full suite green, awaiting commit |
 <!-- Example row (delete when adding real claims):
 | js/main.js | opencode/qwen4 | 2026-12-09 22:00 | raising internal render resolution to 1280x800 | in progress |
 -->

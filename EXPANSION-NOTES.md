@@ -1,5 +1,11 @@
 # §0.2 Map expansion — build notes
 
+> **Direction change (2026-12-10):** the expansion ships as a **new map**
+> (a second course in the §15 registry), not an in-place doubling of Dust
+> Valley. Everything below is the old in-place plan, kept only as reference
+> for one candidate layout of the new map — the coordinate scheme, world size
+> and "nothing moves" constraints do **not** carry over.
+
 Working notes for the live edit. The plan's open question ("design questions
 about look/layout still open") is answered below with concrete decisions.
 

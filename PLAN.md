@@ -31,13 +31,21 @@ speed now ratios exactly 1.40); holding SPACE with no accelerate input
 engine tone keys off the *unboosted* max speed so the pitch doesn't sag the
 instant boost engages (0→150 px/s: 0.70 s normal vs 0.48 s boosted).
 
-### 0.2 Map expansion `[ ]` (deferred)
-- Dirt access roads from the loop to buildings.
-- Double the map to **6400×4800** (`WORLD` in `js/world.js`, `WORLD_W/H` in
-  `server.py`, AI waypoints/spawns).
-- Several new buildings incl. Burger Dog (which 0.1 will place early so boost
-  is testable before the expansion lands).
-- Design questions about look/layout still open before implementing.
+### 0.2 New map — a second course `[ ]` (direction change 2026-12-10)
+
+- **Direction change**: the expansion ships as a **new map** — a second course
+  with its own world, landmarks and road graph — not an in-place doubling of
+  Dust Valley. The old "6400×4800 in place" coordinate plan in
+  `EXPANSION-NOTES.md` is superseded (kept there only as reference for one
+  candidate layout).
+- Hosted by **§15 Phase 1**: course registry (`assets/courses/` +
+  `courses.json`), per-course rooms on the server, map list at join. The new
+  map is course #2; Dust Valley stays course #1.
+- Content candidates carried over from the old notes: a second fuel farm
+  (fuel is the scarcest resource), a junkyard/depot, dirt access roads; the
+  Burger Dog stays on Dust Valley.
+- Own AI traffic spawns + road graph, validated per course with
+  `tools/check-parity.mjs --course <id>`.
 
 ### 0.3 Engine sound overhaul + boost FX `[x]`
 Built and verified (pixel probes + exception-free boost toggling); final
@@ -1138,11 +1146,12 @@ merge markers in LDtk" idea was dropped for this).
 
 ---
 
-## 11. Touch UX audit — controls off-screen `[ ]`
+## 11. Touch UX audit — controls off-screen `[x]`
 
 Reported: on phones some touch controls sit **off-screen** (unreachable) and
 some are hard to **see**. Audit screen-size behaviour across device classes
-and fix what breaks.
+and fix what breaks. Built and verified; one real-phone look still pending
+for the safe-area benefit (headless Chromium reports zero insets).
 
 ### Measured suspects (`index.html` CSS)
 
@@ -1182,10 +1191,27 @@ and fix what breaks.
 5. Re-check stick + right cluster vs. the home indicator and the
    `max-height: 400px` landscape shrink after the changes.
 
-### Open questions
+### As-built notes (verified)
 
-- Wrap vs. two fixed rows? (Lean two rows — predictable thumb reach.)
-- Car-select cycle button on narrow screens?
+- **Measurement matrix** = `tests/touch-probe.spec.js`: six device cells
+  (iPhone SE / 15 Pro portrait, 15 Pro Max landscape, iPad mini portrait +
+  landscape, 568×320 narrow landscape) × default **and** edit mode; every
+  visible `[data-touch]` bounding box must lie inside the viewport, and a
+  screenshot per cell lands in a temp dir for contrast eyeballing. Baseline
+  was red on both portrait phones (HAND / II / MOVE at x 372–532 on a 375 px
+  screen) and green after the fixes below.
+- **Top row split into two fixed rows** (the leaning): `#tcTop` is a column of
+  `.tcRow` flex rows — cars + RESET on row 1, **MOVE first** then E / HAND / II
+  on row 2, so MOVE is never last and edit mode's DONE is easy to find. Rows
+  wrap if a viewport is ever narrower than the content.
+- **Safe areas**: `env(safe-area-inset-*)` on all three clusters (top row
+  top/left, stick bottom/left, right cluster bottom/right), in the base rules
+  *and* the `max-height: 400px` shrink.
+- **Contrast**: button fill 0.55 → 0.78-alpha near-black, border up to the
+  bright sand tone, text-shadow; stick darkened to match. Reads over both
+  sand and asphalt in the matrix screenshots.
+- Car-select cycle button on narrow screens: **deferred** — the two rows
+  already fit a 320 px-wide landscape.
 
 ---
 
@@ -1428,7 +1454,8 @@ proper, authenticated command set.
 6. ~~**3 touch**~~ — done (verified: forced-touch tab probes + screenshot)
 7. ~~**5 network particles**~~ — done (verified: two-tab relay probes,
    crash-exclusion + bystander-burst formula check)
-8. **0.2 map expansion** (whenever; Burger Dog already exists by then)
+8. **0.2 new map (second course)** — after §15 Phase 1 (course registry +
+   per-course rooms + map list); layout reference in EXPANSION-NOTES.md
 9. ~~**7 Sparkle — purple gust car**~~ — done (traffic phase rides the LDtk
    pipeline + parity check)
 10. ~~**8 Racing numbers on every car**~~ — done (landed alongside §7)

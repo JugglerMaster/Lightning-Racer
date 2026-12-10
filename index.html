@@ -31,18 +31,24 @@
       touch-action: none;
       font-family: inherit;
       color: #f5dfa0;
-      background: rgba(26, 20, 16, 0.55);
-      border: 1px solid rgba(200, 180, 138, 0.7);
+      /* §11 contrast: near-opaque dark fill + bright border + shadow so the
+         buttons read over both bright sand and asphalt */
+      background: rgba(12, 9, 6, 0.78);
+      border: 1px solid rgba(245, 223, 160, 0.85);
       border-radius: 10px;
+      text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
     }
     #touchUI button.on { background: rgba(240, 176, 96, 0.8); color: #1a1410; }
-    /* drive stick: one knob = steer (x) + gas/brake (y), bottom-left */
+    /* drive stick: one knob = steer (x) + gas/brake (y), bottom-left;
+       bottom/left respect the safe area (home indicator / notch side) */
     #tcStick {
-      position: fixed; left: 12px; bottom: 14px;
+      position: fixed;
+      left: calc(12px + env(safe-area-inset-left, 0px));
+      bottom: calc(14px + env(safe-area-inset-bottom, 0px));
       width: 116px; height: 116px; border-radius: 50%;
       pointer-events: auto; touch-action: none;
-      background: rgba(26, 20, 16, 0.45);
-      border: 1px solid rgba(200, 180, 138, 0.55);
+      background: rgba(12, 9, 6, 0.6);
+      border: 1px solid rgba(245, 223, 160, 0.7);
     }
     #tcStick.on {
       background: rgba(240, 176, 96, 0.16);
@@ -56,12 +62,28 @@
       border: 1px solid rgba(245, 223, 160, 0.75);
       pointer-events: none;
     }
-    /* F + boost: right thumb */
-    #tcRight { position: fixed; right: 10px; bottom: 14px; display: flex; gap: 10px; align-items: flex-end; }
+    /* F + boost: right thumb; bottom/right respect the safe area */
+    #tcRight {
+      position: fixed;
+      right: calc(10px + env(safe-area-inset-right, 0px));
+      bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+      display: flex; gap: 10px; align-items: flex-end;
+    }
     #tcRight button { width: 56px; height: 64px; font-size: 13px; letter-spacing: 1px; }
     #tcRight button[data-touch="boost"] { width: 84px; height: 72px; font-size: 10px; }
-    /* top-left: the canvas minimap owns the top-right corner */
-    #tcTop { position: fixed; top: 8px; left: 10px; display: flex; gap: 6px; }
+    /* top-left: the canvas minimap owns the top-right corner. Two stacked
+       rows (cars + RESET / MOVE E HAND II) so nothing runs off a portrait
+       phone's right edge; MOVE leads row 2 so it is never the last button
+       (edit mode relabels it DONE). Safe-area top/left keep it off the
+       notch / Dynamic Island. */
+    #tcTop {
+      position: fixed;
+      top: calc(8px + env(safe-area-inset-top, 0px));
+      left: calc(10px + env(safe-area-inset-left, 0px));
+      display: flex; flex-direction: column; gap: 6px;
+      max-width: calc(100vw - 20px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
+    }
+    #tcTop .tcRow { display: flex; gap: 6px; flex-wrap: wrap; }
     #tcTop button { width: 44px; height: 40px; font-size: 10px; letter-spacing: 1px; }
     #tcTop button[data-touch="interact"],
     #tcTop button[data-touch="handbrake"] { width: 56px; }
@@ -82,14 +104,23 @@
        notch so the clusters leave the HUD gauge and bars room */
     @media (max-height: 400px) {
       #tcTop { gap: 4px; }
+      #tcTop .tcRow { gap: 4px; }
       #tcTop button { width: 38px; height: 34px; font-size: 9px; }
       #tcTop button[data-touch="interact"],
       #tcTop button[data-touch="handbrake"] { width: 48px; }
       #tcTop button[data-touch="move"] { width: 40px; }
       #tcReset { width: 48px; }
-      #tcStick { width: 96px; height: 96px; left: 10px; bottom: 10px; }
+      #tcStick {
+        width: 96px; height: 96px;
+        left: calc(10px + env(safe-area-inset-left, 0px));
+        bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+      }
       #tcStickKnob { width: 46px; height: 46px; margin: -23px 0 0 -23px; }
-      #tcRight { right: 8px; bottom: 10px; gap: 8px; }
+      #tcRight {
+        right: calc(8px + env(safe-area-inset-right, 0px));
+        bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+        gap: 8px;
+      }
       #tcRight button { width: 48px; height: 56px; }
       #tcRight button[data-touch="boost"] { width: 72px; height: 60px; font-size: 9px; }
     }
@@ -477,17 +508,21 @@
 
   <div id="touchUI">
     <div id="tcTop">
-      <button type="button" data-touch="car1">1</button>
-      <button type="button" data-touch="car2">2</button>
-      <button type="button" data-touch="car3">3</button>
-      <button type="button" data-touch="car4">4</button>
-      <button type="button" data-touch="car5">5</button>
-      <button type="button" data-touch="car6">6</button>
-      <button type="button" data-touch="interact">E</button>
-      <button type="button" data-touch="handbrake">HAND</button>
-      <button type="button" data-touch="pause">II</button>
-      <button type="button" data-touch="move" id="tcMove">MOVE</button>
-      <button type="button" data-touch="reset" id="tcReset">RESET</button>
+      <div class="tcRow">
+        <button type="button" data-touch="car1">1</button>
+        <button type="button" data-touch="car2">2</button>
+        <button type="button" data-touch="car3">3</button>
+        <button type="button" data-touch="car4">4</button>
+        <button type="button" data-touch="car5">5</button>
+        <button type="button" data-touch="car6">6</button>
+        <button type="button" data-touch="reset" id="tcReset">RESET</button>
+      </div>
+      <div class="tcRow">
+        <button type="button" data-touch="move" id="tcMove">MOVE</button>
+        <button type="button" data-touch="interact">E</button>
+        <button type="button" data-touch="handbrake">HAND</button>
+        <button type="button" data-touch="pause">II</button>
+      </div>
     </div>
     <div id="tcStick" data-touch="stick"><div id="tcStickKnob"></div></div>
     <div id="tcRight">
