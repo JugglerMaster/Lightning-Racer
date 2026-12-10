@@ -77,26 +77,53 @@ export function tire(color = TIRE, radius = WHEEL_R, width = WHEEL_W, segments =
   return paint(new THREE.CylinderGeometry(radius, radius, width, segments).rotateZ(Math.PI / 2), color);
 }
 
-/** The four wheels as named groups at the given axle z positions; add them to the root. */
-export function wheels(mat, zFront, zRear) {
+/** The four wheels as named groups at the given axle z positions; add them to the root.
+ *  opts.x sets the track (wheel-centre |x|), opts.front / opts.rear set per-axle
+ *  { r, w } so each car family can carry its own rubber: slim fronts + wide rear
+ *  slicks for the racers, tall off-road rubber for the jeep, small tucked wheels
+ *  for the sedan. Defaults are the original shared tyre at the shared track. */
+export function wheels(mat, zFront, zRear, opts = {}) {
+  const x = opts.x ?? WHEEL_X;
   const groups = [];
-  for (const [name, x, z] of [
-    ['wheel-fl', -WHEEL_X, zFront],
-    ['wheel-fr', WHEEL_X, zFront],
-    ['wheel-rl', -WHEEL_X, zRear],
-    ['wheel-rr', WHEEL_X, zRear],
+  for (const [name, x0, z, o] of [
+    ['wheel-fl', -x, zFront, opts.front || {}],
+    ['wheel-fr', x, zFront, opts.front || {}],
+    ['wheel-rl', -x, zRear, opts.rear || {}],
+    ['wheel-rr', x, zRear, opts.rear || {}],
   ]) {
     const group = new THREE.Group();
     group.name = name;
-    const geo = tire();
+    const geo = tire(TIRE, o.r ?? WHEEL_R, o.w ?? WHEEL_W);
     geo.computeBoundingBox();
-    group.position.set(x, -geo.boundingBox.min.y, z); // the tyre's flat bottom rests on y = 0
+    group.position.set(x0, -geo.boundingBox.min.y, z); // the tyre's flat bottom rests on y = 0
     const m = new THREE.Mesh(geo, mat);
     m.name = `${name}-tire`;
     group.add(m);
     groups.push(group);
   }
   return groups;
+}
+
+/** Visible axle shafts: one grey bar per axle, spanning wheel-to-wheel at axle
+ *  height, returned as geometries to merge into the shell (static -- the wheel
+ *  clip spins the tyres, not the shafts). From above they read in the gap
+ *  between the body rim and each tyre's inner edge, which is what visually ties
+ *  the wheels to the car; a car whose wheels tuck fully under its body hides
+ *  them (Blaze's dragster stance). opts mirror wheels(): { x, front, rear }. */
+export function axles(zFront, zRear, opts = {}) {
+  const x = opts.x ?? WHEEL_X;
+  const r = opts.r ?? 0.06;
+  const y = opts.y ?? 0.3;
+  const color = opts.color ?? '#454545';
+  const out = [];
+  for (const [z, o] of [[zFront, opts.front || {}], [zRear, opts.rear || {}]]) {
+    const span = x + (o.w ?? WHEEL_W) / 2; // reach exactly to the tyre outer edges
+    out.push(paint(
+      new THREE.CylinderGeometry(r, r, span * 2, 10).rotateZ(Math.PI / 2).translate(0, y, z),
+      color,
+    ));
+  }
+  return out;
 }
 
 /** A spinning-wheels clip: every wheel group turns about X (forward roll = +Z). */

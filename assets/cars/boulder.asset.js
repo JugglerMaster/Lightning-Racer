@@ -3,7 +3,7 @@
 // Colours follow the car_boulder palette; `body` is a param so the ai_boulder traffic variant (#d4c4a4)
 // can reuse this asset.
 import * as THREE from 'three';
-import { X, Z, OUTLINE, WINDOW, HEADLIGHT, TAIL, slab, merge, paintMaterial, mirrors, wheels, wheelClip, glyph } from './carkit.js';
+import { X, Z, OUTLINE, WINDOW, HEADLIGHT, TAIL, slab, merge, paintMaterial, mirrors, wheels, axles, wheelClip, glyph } from './carkit.js';
 
 export const asset = {
   format: 1,
@@ -58,13 +58,18 @@ export default function build({ body, number = true }) {
   both(0.36, 0.72, -1.62, -1.44, 0.44, 0.47, TAIL);
   parts.push(...mirrors());
 
+  // Pickup stance: tall chunky tyres all round on a wide track, axle shafts
+  // reading through the gap between the bed sides and the rubber.
+  const stance = { x: 0.97, front: { r: 0.32, w: 0.18 }, rear: { r: 0.32, w: 0.18 } };
+  parts.push(...axles(0.99, -0.54, stance));
+
   const root = new THREE.Group();
   root.name = 'boulder';
   const mat = paintMaterial();
   const shell = new THREE.Mesh(merge(parts), mat);
   shell.name = 'shell';
   root.add(shell);
-  for (const g of wheels(mat, 0.99, -0.54)) root.add(g);
+  for (const g of wheels(mat, 0.99, -0.54, stance)) root.add(g);
   return root;
 }
 

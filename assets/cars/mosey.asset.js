@@ -3,7 +3,7 @@
 // Softer volumes than the other cars, to match the rounded sprite; `body` is a param so the ai_mosey
 // traffic variant (#6b8a9a) can reuse this asset.
 import * as THREE from 'three';
-import { X, Z, OUTLINE, WINDOW, HEADLIGHT, TAIL, slab, rbox, merge, paintMaterial, mirrors, wheels, wheelClip, glyph } from './carkit.js';
+import { X, Z, OUTLINE, WINDOW, HEADLIGHT, TAIL, slab, rbox, merge, paintMaterial, mirrors, wheels, axles, wheelClip, glyph } from './carkit.js';
 
 export const asset = {
   format: 1,
@@ -57,13 +57,18 @@ export default function build({ body, number = true }) {
   both(0.3, 0.48, -1.55, -1.48, 0.74, 0.76, TAIL);
   parts.push(...mirrors());
 
+  // Sedan stance: small narrow wheels, mostly tucked -- just enough track for
+  // the axle shafts to peek out behind the rims.
+  const stance = { x: 0.96, front: { r: 0.25, w: 0.13 }, rear: { r: 0.25, w: 0.13 } };
+  parts.push(...axles(0.99, -0.54, stance));
+
   const root = new THREE.Group();
   root.name = 'mosey';
   const mat = paintMaterial();
   const shell = new THREE.Mesh(merge(parts), mat);
   shell.name = 'shell';
   root.add(shell);
-  for (const g of wheels(mat, 0.99, -0.54)) root.add(g);
+  for (const g of wheels(mat, 0.99, -0.54, stance)) root.add(g);
   return root;
 }
 

@@ -64,10 +64,21 @@ function drawSand(ctx, w, h) {
   speckles(ctx, w, h, ['#c99a5e', '#e0bd86', '#c98f58', '#b88a4a'], 60, 2);
 }
 
-// ---- dirt road tile (plain dirt; guide lines are drawn by the scene) ----
+// ---- asphalt road tile (the race loop; edge/centre lines are drawn by the
+// scene). Weathered desert asphalt: dark grey base, grain speckles and a
+// lighter aggregate fleck pass for worn-tarmac texture. ----
 function drawRoad(ctx, w, h) {
-  fill(ctx, 0, 0, w, h, '#a07850');
-  speckles(ctx, w, h, ['#8e6c45', '#b08a6a', '#a07850', '#7f5d3d'], 70, 2);
+  fill(ctx, 0, 0, w, h, '#57575c');
+  speckles(ctx, w, h, ['#4c4c51', '#626267', '#505056', '#6a6a6f'], 70, 2);
+  speckles(ctx, w, h, ['#75757a', '#7e7e83'], 24, 1);
+}
+
+// ---- light pavement tile (driveways, apron, plaza spurs — the non-race
+// surfaces). Pale concrete so the race loop reads as the darker asphalt it
+// is; guide lines are drawn by the scene. ----
+function drawPavement(ctx, w, h) {
+  fill(ctx, 0, 0, w, h, '#a5a29a');
+  speckles(ctx, w, h, ['#98958d', '#b2afa6', '#a09d95', '#8d8a82'], 70, 2);
 }
 
 // ---- canyon wall tile (top/bottom edges) ----
@@ -185,9 +196,10 @@ function drawCarShape(ctx, w, h, p, shape) {
     fill(ctx, 3, 9, 1, 17, outline);
     fill(ctx, 18, 9, 1, 17, outline);
 
-    fill(ctx, 7, 29, 8, 7, outline);
-    fill(ctx, 8, 30, 6, 5, tire);
-    fill(ctx, 10, 31, 2, 2, '#6a6a6a');
+    // Spare tire on the tailgate, mounted vertically like the 3D model: from
+    // above it is a tread strip poking out behind the body, not a flat disc.
+    fill(ctx, 7, 32, 8, 3, outline);
+    fill(ctx, 8, 33, 6, 2, tire);
 
     fill(ctx, 4, 1, 3, 2, hl);
     fill(ctx, 15, 1, 3, 2, hl);
@@ -304,7 +316,10 @@ function drawCarShape(ctx, w, h, p, shape) {
   }
 
   // wheels sit outside the body on both axles, far apart front-to-back;
-  // Blaze's hot rod draws its own wide rear slicks in its branch
+  // Blaze's hot rod draws its own wide rear slicks in its branch. No axle
+  // shafts here: the fallback's 2 px wheels touch the rim with no gap, and
+  // the baked sprites (js/car-sprites.js) are the source of truth for the
+  // shafts -- this pass only runs when the bake module is absent.
   if (shape !== 'hotrod') {
     const axles = shape === 'jeep' ? [6, 23] : [7, 24];
     for (const ay of axles) {
@@ -687,10 +702,16 @@ function generateTextures(game) {
   drawSand(sct, 64, 64);
   game.textures.addCanvas('sand', sand);
 
-  // road tile
+  // race-loop asphalt tile
   const { canvas: road, ctx: rct } = texCanvas(64, 64);
   drawRoad(rct, 64, 64);
   game.textures.addCanvas('road', road);
+
+  // light pavement tile (driveways / apron / plaza spurs — the non-race
+  // surfaces)
+  const { canvas: pavement, ctx: pvt } = texCanvas(64, 64);
+  drawPavement(pvt, 64, 64);
+  game.textures.addCanvas('road_light', pavement);
 
   // canyon wall (horizontal)
   const { canvas: wall, ctx: wtx } = texCanvas(64, 32);
@@ -863,7 +884,7 @@ function generateTextures(game) {
   game.textures.addCanvas('dust', dust);
 
   const skid = makeCanvas(8, 6);
-  fill(ctx2d(skid), 0, 0, 8, 6, '#3d2c22');
+  fill(ctx2d(skid), 0, 0, 8, 6, '#2e2a26');
   game.textures.addCanvas('skid', skid);
 
   // Crisp pixels everywhere; repeat-wrapping for the tiling ground textures.

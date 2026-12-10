@@ -53,11 +53,20 @@ window.DustLdk = (function () {
     }
 
     // ---- road bands (roads layer) ----
+    // Every band carries a `surface` (what it is painted as — the registry is
+    // ROAD_SURFACES in js/world.js). Course files may set it explicitly; a
+    // missing one defaults by band kind: the race loop is asphalt, the
+    // driveways and plaza spurs light pavement. Unknown names are NOT
+    // validated here — world.js applyCourse() checks them against the
+    // registry (this file runs standalone in tools/check-parity.mjs).
+    const RING_BANDS = new Set(['top', 'bottom', 'left', 'right']);
     const bands = [];
     for (const inst of ents('roads')) {
       const c = centre(inst);
+      const name = fieldValue(inst, 'band') || 'driveway';
       bands.push({
-        band: fieldValue(inst, 'band') || 'driveway',
+        band: name,
+        surface: fieldValue(inst, 'surface') || (RING_BANDS.has(name) ? 'asphalt' : 'pavement'),
         pad: boolField(inst, 'pad'),
         x: c.x, y: c.y, w: c.w, h: c.h,
       });

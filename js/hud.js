@@ -362,8 +362,9 @@ function updateHud(hud, local, traffic, dt, remotes, netInfo) {
 
     const sx = mw / WORLD.width;
     const sy = mh / WORLD.height;
-    g.fillStyle(0x5b4630, 1);
+    // band colours come from the surface registry, matching the world
     for (const b of roadBands()) {
+      g.fillStyle(ROAD_SURFACES[b.surface].minimap, 1);
       g.fillRect(mx + b.x * sx, my + b.y * sy,
                  Math.max(1, b.w * sx), Math.max(1, b.h * sy));
     }

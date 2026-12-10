@@ -97,8 +97,16 @@
 						"canBeNull": false
 					},
 					{
-						"identifier": "pad",
+						"identifier": "surface",
 						"uid": "1002",
+						"__type": "String",
+						"doc": "asphalt|pavement — ROAD_SURFACES key; missing = ring asphalt, others pavement",
+						"isArray": false,
+						"canBeNull": false
+					},
+					{
+						"identifier": "pad",
+						"uid": "1003",
 						"__type": "Bool",
 						"doc": "true for aprons/pads that cars park on",
 						"isArray": false,
@@ -122,7 +130,7 @@
 				"fieldDefs": [
 					{
 						"identifier": "kind",
-						"uid": "1003",
+						"uid": "1004",
 						"__type": "String",
 						"doc": "finish|checkpoint|corner",
 						"isArray": false,
@@ -130,7 +138,7 @@
 					},
 					{
 						"identifier": "index",
-						"uid": "1004",
+						"uid": "1005",
 						"__type": "Int",
 						"doc": "race gate order, 0 = finish/start line",
 						"isArray": false,
@@ -154,7 +162,7 @@
 				"fieldDefs": [
 					{
 						"identifier": "key",
-						"uid": "1005",
+						"uid": "1006",
 						"__type": "String",
 						"doc": "texture key",
 						"isArray": false,
@@ -162,7 +170,7 @@
 					},
 					{
 						"identifier": "label",
-						"uid": "1006",
+						"uid": "1007",
 						"__type": "String",
 						"doc": "HUD label",
 						"isArray": false,
@@ -170,7 +178,7 @@
 					},
 					{
 						"identifier": "refuel",
-						"uid": "1007",
+						"uid": "1008",
 						"__type": "Bool",
 						"doc": "refuelling point",
 						"isArray": false,
@@ -178,7 +186,7 @@
 					},
 					{
 						"identifier": "repair",
-						"uid": "1008",
+						"uid": "1009",
 						"__type": "Bool",
 						"doc": "repair point",
 						"isArray": false,
@@ -186,7 +194,7 @@
 					},
 					{
 						"identifier": "food",
-						"uid": "1009",
+						"uid": "1010",
 						"__type": "Bool",
 						"doc": "food point",
 						"isArray": false,
@@ -210,7 +218,7 @@
 				"fieldDefs": [
 					{
 						"identifier": "key",
-						"uid": "1010",
+						"uid": "1011",
 						"__type": "String",
 						"doc": "cactus|rock",
 						"isArray": false,
@@ -234,7 +242,7 @@
 				"fieldDefs": [
 					{
 						"identifier": "key",
-						"uid": "1011",
+						"uid": "1012",
 						"__type": "String",
 						"doc": "car or parked_car texture key",
 						"isArray": false,
@@ -242,7 +250,7 @@
 					},
 					{
 						"identifier": "rotation",
-						"uid": "1012",
+						"uid": "1013",
 						"__type": "Float",
 						"doc": "radians",
 						"isArray": false,
@@ -266,7 +274,7 @@
 				"fieldDefs": [
 					{
 						"identifier": "kind",
-						"uid": "1013",
+						"uid": "1014",
 						"__type": "String",
 						"doc": "gas|mechanic|burger|fountain",
 						"isArray": false,
@@ -274,7 +282,7 @@
 					},
 					{
 						"identifier": "label",
-						"uid": "1014",
+						"uid": "1015",
 						"__type": "String",
 						"doc": "interaction label",
 						"isArray": false,
@@ -282,7 +290,7 @@
 					},
 					{
 						"identifier": "radius",
-						"uid": "1015",
+						"uid": "1016",
 						"__type": "Int",
 						"doc": "interaction radius in px",
 						"isArray": false,
@@ -306,7 +314,7 @@
 				"fieldDefs": [
 					{
 						"identifier": "name",
-						"uid": "1016",
+						"uid": "1017",
 						"__type": "String",
 						"doc": "unique node name; RoadEdges reference it",
 						"isArray": false,
@@ -314,7 +322,7 @@
 					},
 					{
 						"identifier": "kind",
-						"uid": "1017",
+						"uid": "1018",
 						"__type": "String",
 						"doc": "junction (loop / routing) | service (errand stop)",
 						"isArray": false,
@@ -322,7 +330,7 @@
 					},
 					{
 						"identifier": "goal",
-						"uid": "1018",
+						"uid": "1019",
 						"__type": "String",
 						"doc": "refuel|repair — service nodes only",
 						"isArray": false,
@@ -346,7 +354,7 @@
 				"fieldDefs": [
 					{
 						"identifier": "from",
-						"uid": "1019",
+						"uid": "1020",
 						"__type": "String",
 						"doc": "source node name",
 						"isArray": false,
@@ -354,7 +362,7 @@
 					},
 					{
 						"identifier": "to",
-						"uid": "1020",
+						"uid": "1021",
 						"__type": "String",
 						"doc": "target node name",
 						"isArray": false,
@@ -362,7 +370,7 @@
 					},
 					{
 						"identifier": "through",
-						"uid": "1021",
+						"uid": "1022",
 						"__type": "Bool",
 						"doc": "true = patrol loop edge; false = waypoint-only road",
 						"isArray": false,
@@ -386,7 +394,7 @@
 				"fieldDefs": [
 					{
 						"identifier": "key",
-						"uid": "1022",
+						"uid": "1023",
 						"__type": "String",
 						"doc": "ai car texture key",
 						"isArray": false,
@@ -394,7 +402,7 @@
 					},
 					{
 						"identifier": "name",
-						"uid": "1023",
+						"uid": "1024",
 						"__type": "String",
 						"doc": "driver name",
 						"isArray": false,
@@ -402,7 +410,7 @@
 					},
 					{
 						"identifier": "cruise",
-						"uid": "1024",
+						"uid": "1025",
 						"__type": "Int",
 						"doc": "cruise speed px/s",
 						"isArray": false,
@@ -410,7 +418,7 @@
 					},
 					{
 						"identifier": "wp",
-						"uid": "1025",
+						"uid": "1026",
 						"__type": "Int",
 						"doc": "patrol loop index this AI follows (derived from roadgraph)",
 						"isArray": false,
@@ -418,7 +426,7 @@
 					},
 					{
 						"identifier": "heading",
-						"uid": "1026",
+						"uid": "1027",
 						"__type": "Float",
 						"doc": "spawn heading in radians",
 						"isArray": false,
@@ -442,7 +450,7 @@
 				"fieldDefs": [
 					{
 						"identifier": "radius",
-						"uid": "1027",
+						"uid": "1028",
 						"__type": "Int",
 						"doc": "fountain circle radius in px",
 						"isArray": false,
@@ -525,10 +533,16 @@
 									"defUid": 1001
 								},
 								{
+									"__identifier": "surface",
+									"__value": "asphalt",
+									"__type": "String",
+									"defUid": 1002
+								},
+								{
 									"__identifier": "pad",
 									"__value": false,
 									"__type": "Bool",
-									"defUid": 1002
+									"defUid": 1003
 								}
 							],
 							"width": 2700,
@@ -561,10 +575,16 @@
 									"defUid": 1001
 								},
 								{
+									"__identifier": "surface",
+									"__value": "asphalt",
+									"__type": "String",
+									"defUid": 1002
+								},
+								{
 									"__identifier": "pad",
 									"__value": false,
 									"__type": "Bool",
-									"defUid": 1002
+									"defUid": 1003
 								}
 							],
 							"width": 2700,
@@ -597,10 +617,16 @@
 									"defUid": 1001
 								},
 								{
+									"__identifier": "surface",
+									"__value": "asphalt",
+									"__type": "String",
+									"defUid": 1002
+								},
+								{
 									"__identifier": "pad",
 									"__value": false,
 									"__type": "Bool",
-									"defUid": 1002
+									"defUid": 1003
 								}
 							],
 							"width": 100,
@@ -633,10 +659,16 @@
 									"defUid": 1001
 								},
 								{
+									"__identifier": "surface",
+									"__value": "asphalt",
+									"__type": "String",
+									"defUid": 1002
+								},
+								{
 									"__identifier": "pad",
 									"__value": false,
 									"__type": "Bool",
-									"defUid": 1002
+									"defUid": 1003
 								}
 							],
 							"width": 100,
@@ -669,10 +701,16 @@
 									"defUid": 1001
 								},
 								{
+									"__identifier": "surface",
+									"__value": "pavement",
+									"__type": "String",
+									"defUid": 1002
+								},
+								{
 									"__identifier": "pad",
 									"__value": false,
 									"__type": "Bool",
-									"defUid": 1002
+									"defUid": 1003
 								}
 							],
 							"width": 100,
@@ -705,10 +743,16 @@
 									"defUid": 1001
 								},
 								{
+									"__identifier": "surface",
+									"__value": "pavement",
+									"__type": "String",
+									"defUid": 1002
+								},
+								{
 									"__identifier": "pad",
 									"__value": true,
 									"__type": "Bool",
-									"defUid": 1002
+									"defUid": 1003
 								}
 							],
 							"width": 100,
@@ -741,10 +785,16 @@
 									"defUid": 1001
 								},
 								{
+									"__identifier": "surface",
+									"__value": "pavement",
+									"__type": "String",
+									"defUid": 1002
+								},
+								{
 									"__identifier": "pad",
 									"__value": false,
 									"__type": "Bool",
-									"defUid": 1002
+									"defUid": 1003
 								}
 							],
 							"width": 100,
@@ -777,10 +827,16 @@
 									"defUid": 1001
 								},
 								{
+									"__identifier": "surface",
+									"__value": "pavement",
+									"__type": "String",
+									"defUid": 1002
+								},
+								{
 									"__identifier": "pad",
 									"__value": false,
 									"__type": "Bool",
-									"defUid": 1002
+									"defUid": 1003
 								}
 							],
 							"width": 70,
@@ -813,10 +869,16 @@
 									"defUid": 1001
 								},
 								{
+									"__identifier": "surface",
+									"__value": "pavement",
+									"__type": "String",
+									"defUid": 1002
+								},
+								{
 									"__identifier": "pad",
 									"__value": false,
 									"__type": "Bool",
-									"defUid": 1002
+									"defUid": 1003
 								}
 							],
 							"width": 100,
@@ -849,10 +911,16 @@
 									"defUid": 1001
 								},
 								{
+									"__identifier": "surface",
+									"__value": "pavement",
+									"__type": "String",
+									"defUid": 1002
+								},
+								{
 									"__identifier": "pad",
 									"__value": false,
 									"__type": "Bool",
-									"defUid": 1002
+									"defUid": 1003
 								}
 							],
 							"width": 100,
@@ -885,10 +953,16 @@
 									"defUid": 1001
 								},
 								{
+									"__identifier": "surface",
+									"__value": "pavement",
+									"__type": "String",
+									"defUid": 1002
+								},
+								{
 									"__identifier": "pad",
 									"__value": false,
 									"__type": "Bool",
-									"defUid": 1002
+									"defUid": 1003
 								}
 							],
 							"width": 220,
@@ -935,13 +1009,13 @@
 									"__identifier": "kind",
 									"__value": "finish",
 									"__type": "String",
-									"defUid": 1003
+									"defUid": 1004
 								},
 								{
 									"__identifier": "index",
 									"__value": 0,
 									"__type": "Int",
-									"defUid": 1004
+									"defUid": 1005
 								}
 							],
 							"width": 32,
@@ -971,13 +1045,13 @@
 									"__identifier": "kind",
 									"__value": "corner",
 									"__type": "String",
-									"defUid": 1003
+									"defUid": 1004
 								},
 								{
 									"__identifier": "index",
 									"__value": 1,
 									"__type": "Int",
-									"defUid": 1004
+									"defUid": 1005
 								}
 							],
 							"width": 32,
@@ -1007,13 +1081,13 @@
 									"__identifier": "kind",
 									"__value": "corner",
 									"__type": "String",
-									"defUid": 1003
+									"defUid": 1004
 								},
 								{
 									"__identifier": "index",
 									"__value": 2,
 									"__type": "Int",
-									"defUid": 1004
+									"defUid": 1005
 								}
 							],
 							"width": 32,
@@ -1043,13 +1117,13 @@
 									"__identifier": "kind",
 									"__value": "checkpoint",
 									"__type": "String",
-									"defUid": 1003
+									"defUid": 1004
 								},
 								{
 									"__identifier": "index",
 									"__value": 3,
 									"__type": "Int",
-									"defUid": 1004
+									"defUid": 1005
 								}
 							],
 							"width": 32,
@@ -1079,13 +1153,13 @@
 									"__identifier": "kind",
 									"__value": "corner",
 									"__type": "String",
-									"defUid": 1003
+									"defUid": 1004
 								},
 								{
 									"__identifier": "index",
 									"__value": 4,
 									"__type": "Int",
-									"defUid": 1004
+									"defUid": 1005
 								}
 							],
 							"width": 32,
@@ -1115,13 +1189,13 @@
 									"__identifier": "kind",
 									"__value": "corner",
 									"__type": "String",
-									"defUid": 1003
+									"defUid": 1004
 								},
 								{
 									"__identifier": "index",
 									"__value": 5,
 									"__type": "Int",
-									"defUid": 1004
+									"defUid": 1005
 								}
 							],
 							"width": 32,
@@ -1168,31 +1242,31 @@
 									"__identifier": "key",
 									"__value": "gas_station",
 									"__type": "String",
-									"defUid": 1005
+									"defUid": 1006
 								},
 								{
 									"__identifier": "label",
 									"__value": "GAS STATION",
 									"__type": "String",
-									"defUid": 1006
+									"defUid": 1007
 								},
 								{
 									"__identifier": "refuel",
 									"__value": true,
 									"__type": "Bool",
-									"defUid": 1007
+									"defUid": 1008
 								},
 								{
 									"__identifier": "repair",
 									"__value": false,
 									"__type": "Bool",
-									"defUid": 1008
+									"defUid": 1009
 								},
 								{
 									"__identifier": "food",
 									"__value": false,
 									"__type": "Bool",
-									"defUid": 1009
+									"defUid": 1010
 								}
 							],
 							"width": 96,
@@ -1222,31 +1296,31 @@
 									"__identifier": "key",
 									"__value": "mechanic_shop",
 									"__type": "String",
-									"defUid": 1005
+									"defUid": 1006
 								},
 								{
 									"__identifier": "label",
 									"__value": "MECHANIC SHOP",
 									"__type": "String",
-									"defUid": 1006
+									"defUid": 1007
 								},
 								{
 									"__identifier": "refuel",
 									"__value": false,
 									"__type": "Bool",
-									"defUid": 1007
+									"defUid": 1008
 								},
 								{
 									"__identifier": "repair",
 									"__value": true,
 									"__type": "Bool",
-									"defUid": 1008
+									"defUid": 1009
 								},
 								{
 									"__identifier": "food",
 									"__value": false,
 									"__type": "Bool",
-									"defUid": 1009
+									"defUid": 1010
 								}
 							],
 							"width": 96,
@@ -1276,31 +1350,31 @@
 									"__identifier": "key",
 									"__value": "diner",
 									"__type": "String",
-									"defUid": 1005
+									"defUid": 1006
 								},
 								{
 									"__identifier": "label",
 									"__value": "DINER",
 									"__type": "String",
-									"defUid": 1006
+									"defUid": 1007
 								},
 								{
 									"__identifier": "refuel",
 									"__value": false,
 									"__type": "Bool",
-									"defUid": 1007
+									"defUid": 1008
 								},
 								{
 									"__identifier": "repair",
 									"__value": false,
 									"__type": "Bool",
-									"defUid": 1008
+									"defUid": 1009
 								},
 								{
 									"__identifier": "food",
 									"__value": false,
 									"__type": "Bool",
-									"defUid": 1009
+									"defUid": 1010
 								}
 							],
 							"width": 80,
@@ -1330,31 +1404,31 @@
 									"__identifier": "key",
 									"__value": "motel",
 									"__type": "String",
-									"defUid": 1005
+									"defUid": 1006
 								},
 								{
 									"__identifier": "label",
 									"__value": "MOTEL",
 									"__type": "String",
-									"defUid": 1006
+									"defUid": 1007
 								},
 								{
 									"__identifier": "refuel",
 									"__value": false,
 									"__type": "Bool",
-									"defUid": 1007
+									"defUid": 1008
 								},
 								{
 									"__identifier": "repair",
 									"__value": false,
 									"__type": "Bool",
-									"defUid": 1008
+									"defUid": 1009
 								},
 								{
 									"__identifier": "food",
 									"__value": false,
 									"__type": "Bool",
-									"defUid": 1009
+									"defUid": 1010
 								}
 							],
 							"width": 80,
@@ -1384,31 +1458,31 @@
 									"__identifier": "key",
 									"__value": "water_tower",
 									"__type": "String",
-									"defUid": 1005
+									"defUid": 1006
 								},
 								{
 									"__identifier": "label",
 									"__value": "WATER TOWER",
 									"__type": "String",
-									"defUid": 1006
+									"defUid": 1007
 								},
 								{
 									"__identifier": "refuel",
 									"__value": false,
 									"__type": "Bool",
-									"defUid": 1007
+									"defUid": 1008
 								},
 								{
 									"__identifier": "repair",
 									"__value": false,
 									"__type": "Bool",
-									"defUid": 1008
+									"defUid": 1009
 								},
 								{
 									"__identifier": "food",
 									"__value": false,
 									"__type": "Bool",
-									"defUid": 1009
+									"defUid": 1010
 								}
 							],
 							"width": 48,
@@ -1438,31 +1512,31 @@
 									"__identifier": "key",
 									"__value": "shop",
 									"__type": "String",
-									"defUid": 1005
+									"defUid": 1006
 								},
 								{
 									"__identifier": "label",
 									"__value": "SHOPS",
 									"__type": "String",
-									"defUid": 1006
+									"defUid": 1007
 								},
 								{
 									"__identifier": "refuel",
 									"__value": false,
 									"__type": "Bool",
-									"defUid": 1007
+									"defUid": 1008
 								},
 								{
 									"__identifier": "repair",
 									"__value": false,
 									"__type": "Bool",
-									"defUid": 1008
+									"defUid": 1009
 								},
 								{
 									"__identifier": "food",
 									"__value": false,
 									"__type": "Bool",
-									"defUid": 1009
+									"defUid": 1010
 								}
 							],
 							"width": 64,
@@ -1492,31 +1566,31 @@
 									"__identifier": "key",
 									"__value": "shop",
 									"__type": "String",
-									"defUid": 1005
+									"defUid": 1006
 								},
 								{
 									"__identifier": "label",
 									"__value": "SHOPS",
 									"__type": "String",
-									"defUid": 1006
+									"defUid": 1007
 								},
 								{
 									"__identifier": "refuel",
 									"__value": false,
 									"__type": "Bool",
-									"defUid": 1007
+									"defUid": 1008
 								},
 								{
 									"__identifier": "repair",
 									"__value": false,
 									"__type": "Bool",
-									"defUid": 1008
+									"defUid": 1009
 								},
 								{
 									"__identifier": "food",
 									"__value": false,
 									"__type": "Bool",
-									"defUid": 1009
+									"defUid": 1010
 								}
 							],
 							"width": 64,
@@ -1546,31 +1620,31 @@
 									"__identifier": "key",
 									"__value": "burger_dog",
 									"__type": "String",
-									"defUid": 1005
+									"defUid": 1006
 								},
 								{
 									"__identifier": "label",
 									"__value": "BURGER DOG",
 									"__type": "String",
-									"defUid": 1006
+									"defUid": 1007
 								},
 								{
 									"__identifier": "refuel",
 									"__value": false,
 									"__type": "Bool",
-									"defUid": 1007
+									"defUid": 1008
 								},
 								{
 									"__identifier": "repair",
 									"__value": false,
 									"__type": "Bool",
-									"defUid": 1008
+									"defUid": 1009
 								},
 								{
 									"__identifier": "food",
 									"__value": true,
 									"__type": "Bool",
-									"defUid": 1009
+									"defUid": 1010
 								}
 							],
 							"width": 80,
@@ -1617,7 +1691,7 @@
 									"__identifier": "key",
 									"__value": "cactus",
 									"__type": "String",
-									"defUid": 1010
+									"defUid": 1011
 								}
 							],
 							"width": 32,
@@ -1647,7 +1721,7 @@
 									"__identifier": "key",
 									"__value": "rock",
 									"__type": "String",
-									"defUid": 1010
+									"defUid": 1011
 								}
 							],
 							"width": 32,
@@ -1677,7 +1751,7 @@
 									"__identifier": "key",
 									"__value": "cactus",
 									"__type": "String",
-									"defUid": 1010
+									"defUid": 1011
 								}
 							],
 							"width": 32,
@@ -1707,7 +1781,7 @@
 									"__identifier": "key",
 									"__value": "rock",
 									"__type": "String",
-									"defUid": 1010
+									"defUid": 1011
 								}
 							],
 							"width": 32,
@@ -1737,7 +1811,7 @@
 									"__identifier": "key",
 									"__value": "cactus",
 									"__type": "String",
-									"defUid": 1010
+									"defUid": 1011
 								}
 							],
 							"width": 32,
@@ -1767,7 +1841,7 @@
 									"__identifier": "key",
 									"__value": "rock",
 									"__type": "String",
-									"defUid": 1010
+									"defUid": 1011
 								}
 							],
 							"width": 32,
@@ -1797,7 +1871,7 @@
 									"__identifier": "key",
 									"__value": "cactus",
 									"__type": "String",
-									"defUid": 1010
+									"defUid": 1011
 								}
 							],
 							"width": 32,
@@ -1827,7 +1901,7 @@
 									"__identifier": "key",
 									"__value": "rock",
 									"__type": "String",
-									"defUid": 1010
+									"defUid": 1011
 								}
 							],
 							"width": 32,
@@ -1857,7 +1931,7 @@
 									"__identifier": "key",
 									"__value": "cactus",
 									"__type": "String",
-									"defUid": 1010
+									"defUid": 1011
 								}
 							],
 							"width": 32,
@@ -1887,7 +1961,7 @@
 									"__identifier": "key",
 									"__value": "rock",
 									"__type": "String",
-									"defUid": 1010
+									"defUid": 1011
 								}
 							],
 							"width": 32,
@@ -1917,7 +1991,7 @@
 									"__identifier": "key",
 									"__value": "cactus",
 									"__type": "String",
-									"defUid": 1010
+									"defUid": 1011
 								}
 							],
 							"width": 32,
@@ -1947,7 +2021,7 @@
 									"__identifier": "key",
 									"__value": "rock",
 									"__type": "String",
-									"defUid": 1010
+									"defUid": 1011
 								}
 							],
 							"width": 32,
@@ -1977,7 +2051,7 @@
 									"__identifier": "key",
 									"__value": "cactus",
 									"__type": "String",
-									"defUid": 1010
+									"defUid": 1011
 								}
 							],
 							"width": 32,
@@ -2007,7 +2081,7 @@
 									"__identifier": "key",
 									"__value": "rock",
 									"__type": "String",
-									"defUid": 1010
+									"defUid": 1011
 								}
 							],
 							"width": 32,
@@ -2037,7 +2111,7 @@
 									"__identifier": "key",
 									"__value": "cactus",
 									"__type": "String",
-									"defUid": 1010
+									"defUid": 1011
 								}
 							],
 							"width": 32,
@@ -2067,7 +2141,7 @@
 									"__identifier": "key",
 									"__value": "rock",
 									"__type": "String",
-									"defUid": 1010
+									"defUid": 1011
 								}
 							],
 							"width": 32,
@@ -2097,7 +2171,7 @@
 									"__identifier": "key",
 									"__value": "cactus",
 									"__type": "String",
-									"defUid": 1010
+									"defUid": 1011
 								}
 							],
 							"width": 32,
@@ -2127,7 +2201,7 @@
 									"__identifier": "key",
 									"__value": "rock",
 									"__type": "String",
-									"defUid": 1010
+									"defUid": 1011
 								}
 							],
 							"width": 32,
@@ -2157,7 +2231,7 @@
 									"__identifier": "key",
 									"__value": "cactus",
 									"__type": "String",
-									"defUid": 1010
+									"defUid": 1011
 								}
 							],
 							"width": 32,
@@ -2187,7 +2261,7 @@
 									"__identifier": "key",
 									"__value": "rock",
 									"__type": "String",
-									"defUid": 1010
+									"defUid": 1011
 								}
 							],
 							"width": 32,
@@ -2217,7 +2291,7 @@
 									"__identifier": "key",
 									"__value": "cactus",
 									"__type": "String",
-									"defUid": 1010
+									"defUid": 1011
 								}
 							],
 							"width": 32,
@@ -2247,7 +2321,7 @@
 									"__identifier": "key",
 									"__value": "rock",
 									"__type": "String",
-									"defUid": 1010
+									"defUid": 1011
 								}
 							],
 							"width": 32,
@@ -2277,7 +2351,7 @@
 									"__identifier": "key",
 									"__value": "cactus",
 									"__type": "String",
-									"defUid": 1010
+									"defUid": 1011
 								}
 							],
 							"width": 32,
@@ -2307,7 +2381,7 @@
 									"__identifier": "key",
 									"__value": "rock",
 									"__type": "String",
-									"defUid": 1010
+									"defUid": 1011
 								}
 							],
 							"width": 32,
@@ -2354,13 +2428,13 @@
 									"__identifier": "key",
 									"__value": "car_comet",
 									"__type": "String",
-									"defUid": 1011
+									"defUid": 1012
 								},
 								{
 									"__identifier": "rotation",
 									"__value": 0,
 									"__type": "Float",
-									"defUid": 1012
+									"defUid": 1013
 								}
 							],
 							"width": 32,
@@ -2390,13 +2464,13 @@
 									"__identifier": "key",
 									"__value": "car_boulder",
 									"__type": "String",
-									"defUid": 1011
+									"defUid": 1012
 								},
 								{
 									"__identifier": "rotation",
 									"__value": 0,
 									"__type": "Float",
-									"defUid": 1012
+									"defUid": 1013
 								}
 							],
 							"width": 32,
@@ -2426,13 +2500,13 @@
 									"__identifier": "key",
 									"__value": "car_mosey",
 									"__type": "String",
-									"defUid": 1011
+									"defUid": 1012
 								},
 								{
 									"__identifier": "rotation",
 									"__value": 0,
 									"__type": "Float",
-									"defUid": 1012
+									"defUid": 1013
 								}
 							],
 							"width": 32,
@@ -2462,13 +2536,13 @@
 									"__identifier": "key",
 									"__value": "car_ridge",
 									"__type": "String",
-									"defUid": 1011
+									"defUid": 1012
 								},
 								{
 									"__identifier": "rotation",
 									"__value": 0,
 									"__type": "Float",
-									"defUid": 1012
+									"defUid": 1013
 								}
 							],
 							"width": 32,
@@ -2498,13 +2572,13 @@
 									"__identifier": "key",
 									"__value": "parked_car",
 									"__type": "String",
-									"defUid": 1011
+									"defUid": 1012
 								},
 								{
 									"__identifier": "rotation",
 									"__value": 0,
 									"__type": "Float",
-									"defUid": 1012
+									"defUid": 1013
 								}
 							],
 							"width": 32,
@@ -2534,13 +2608,13 @@
 									"__identifier": "key",
 									"__value": "parked_car",
 									"__type": "String",
-									"defUid": 1011
+									"defUid": 1012
 								},
 								{
 									"__identifier": "rotation",
 									"__value": 0,
 									"__type": "Float",
-									"defUid": 1012
+									"defUid": 1013
 								}
 							],
 							"width": 32,
@@ -2570,13 +2644,13 @@
 									"__identifier": "key",
 									"__value": "parked_car",
 									"__type": "String",
-									"defUid": 1011
+									"defUid": 1012
 								},
 								{
 									"__identifier": "rotation",
 									"__value": 1.57,
 									"__type": "Float",
-									"defUid": 1012
+									"defUid": 1013
 								}
 							],
 							"width": 32,
@@ -2606,13 +2680,13 @@
 									"__identifier": "key",
 									"__value": "parked_car",
 									"__type": "String",
-									"defUid": 1011
+									"defUid": 1012
 								},
 								{
 									"__identifier": "rotation",
 									"__value": 1.57,
 									"__type": "Float",
-									"defUid": 1012
+									"defUid": 1013
 								}
 							],
 							"width": 32,
@@ -2659,19 +2733,19 @@
 									"__identifier": "kind",
 									"__value": "gas",
 									"__type": "String",
-									"defUid": 1013
+									"defUid": 1014
 								},
 								{
 									"__identifier": "label",
 									"__value": "GAS STATION",
 									"__type": "String",
-									"defUid": 1014
+									"defUid": 1015
 								},
 								{
 									"__identifier": "radius",
 									"__value": 64,
 									"__type": "Int",
-									"defUid": 1015
+									"defUid": 1016
 								}
 							],
 							"width": 32,
@@ -2701,19 +2775,19 @@
 									"__identifier": "kind",
 									"__value": "mechanic",
 									"__type": "String",
-									"defUid": 1013
+									"defUid": 1014
 								},
 								{
 									"__identifier": "label",
 									"__value": "MECHANIC SHOP",
 									"__type": "String",
-									"defUid": 1014
+									"defUid": 1015
 								},
 								{
 									"__identifier": "radius",
 									"__value": 68,
 									"__type": "Int",
-									"defUid": 1015
+									"defUid": 1016
 								}
 							],
 							"width": 32,
@@ -2743,19 +2817,19 @@
 									"__identifier": "kind",
 									"__value": "burger",
 									"__type": "String",
-									"defUid": 1013
+									"defUid": 1014
 								},
 								{
 									"__identifier": "label",
 									"__value": "BURGER DOG",
 									"__type": "String",
-									"defUid": 1014
+									"defUid": 1015
 								},
 								{
 									"__identifier": "radius",
 									"__value": 64,
 									"__type": "Int",
-									"defUid": 1015
+									"defUid": 1016
 								}
 							],
 							"width": 32,
@@ -2785,19 +2859,19 @@
 									"__identifier": "kind",
 									"__value": "fountain",
 									"__type": "String",
-									"defUid": 1013
+									"defUid": 1014
 								},
 								{
 									"__identifier": "label",
 									"__value": "FOUNTAIN PLAZA",
 									"__type": "String",
-									"defUid": 1014
+									"defUid": 1015
 								},
 								{
 									"__identifier": "radius",
 									"__value": 130,
 									"__type": "Int",
-									"defUid": 1015
+									"defUid": 1016
 								}
 							],
 							"width": 32,
@@ -2844,19 +2918,19 @@
 									"__identifier": "name",
 									"__value": "TL",
 									"__type": "String",
-									"defUid": 1016
+									"defUid": 1017
 								},
 								{
 									"__identifier": "kind",
 									"__value": "junction",
 									"__type": "String",
-									"defUid": 1017
+									"defUid": 1018
 								},
 								{
 									"__identifier": "goal",
 									"__value": "",
 									"__type": "String",
-									"defUid": 1018
+									"defUid": 1019
 								}
 							],
 							"width": 32,
@@ -2886,19 +2960,19 @@
 									"__identifier": "name",
 									"__value": "TC_GAS",
 									"__type": "String",
-									"defUid": 1016
+									"defUid": 1017
 								},
 								{
 									"__identifier": "kind",
 									"__value": "junction",
 									"__type": "String",
-									"defUid": 1017
+									"defUid": 1018
 								},
 								{
 									"__identifier": "goal",
 									"__value": "",
 									"__type": "String",
-									"defUid": 1018
+									"defUid": 1019
 								}
 							],
 							"width": 32,
@@ -2928,19 +3002,19 @@
 									"__identifier": "name",
 									"__value": "TC_BURGER",
 									"__type": "String",
-									"defUid": 1016
+									"defUid": 1017
 								},
 								{
 									"__identifier": "kind",
 									"__value": "junction",
 									"__type": "String",
-									"defUid": 1017
+									"defUid": 1018
 								},
 								{
 									"__identifier": "goal",
 									"__value": "",
 									"__type": "String",
-									"defUid": 1018
+									"defUid": 1019
 								}
 							],
 							"width": 32,
@@ -2970,19 +3044,19 @@
 									"__identifier": "name",
 									"__value": "TR",
 									"__type": "String",
-									"defUid": 1016
+									"defUid": 1017
 								},
 								{
 									"__identifier": "kind",
 									"__value": "junction",
 									"__type": "String",
-									"defUid": 1017
+									"defUid": 1018
 								},
 								{
 									"__identifier": "goal",
 									"__value": "",
 									"__type": "String",
-									"defUid": 1018
+									"defUid": 1019
 								}
 							],
 							"width": 32,
@@ -3012,19 +3086,19 @@
 									"__identifier": "name",
 									"__value": "MR",
 									"__type": "String",
-									"defUid": 1016
+									"defUid": 1017
 								},
 								{
 									"__identifier": "kind",
 									"__value": "junction",
 									"__type": "String",
-									"defUid": 1017
+									"defUid": 1018
 								},
 								{
 									"__identifier": "goal",
 									"__value": "",
 									"__type": "String",
-									"defUid": 1018
+									"defUid": 1019
 								}
 							],
 							"width": 32,
@@ -3054,19 +3128,19 @@
 									"__identifier": "name",
 									"__value": "BR",
 									"__type": "String",
-									"defUid": 1016
+									"defUid": 1017
 								},
 								{
 									"__identifier": "kind",
 									"__value": "junction",
 									"__type": "String",
-									"defUid": 1017
+									"defUid": 1018
 								},
 								{
 									"__identifier": "goal",
 									"__value": "",
 									"__type": "String",
-									"defUid": 1018
+									"defUid": 1019
 								}
 							],
 							"width": 32,
@@ -3096,19 +3170,19 @@
 									"__identifier": "name",
 									"__value": "BC",
 									"__type": "String",
-									"defUid": 1016
+									"defUid": 1017
 								},
 								{
 									"__identifier": "kind",
 									"__value": "junction",
 									"__type": "String",
-									"defUid": 1017
+									"defUid": 1018
 								},
 								{
 									"__identifier": "goal",
 									"__value": "",
 									"__type": "String",
-									"defUid": 1018
+									"defUid": 1019
 								}
 							],
 							"width": 32,
@@ -3138,19 +3212,19 @@
 									"__identifier": "name",
 									"__value": "BL",
 									"__type": "String",
-									"defUid": 1016
+									"defUid": 1017
 								},
 								{
 									"__identifier": "kind",
 									"__value": "junction",
 									"__type": "String",
-									"defUid": 1017
+									"defUid": 1018
 								},
 								{
 									"__identifier": "goal",
 									"__value": "",
 									"__type": "String",
-									"defUid": 1018
+									"defUid": 1019
 								}
 							],
 							"width": 32,
@@ -3180,19 +3254,19 @@
 									"__identifier": "name",
 									"__value": "ML",
 									"__type": "String",
-									"defUid": 1016
+									"defUid": 1017
 								},
 								{
 									"__identifier": "kind",
 									"__value": "junction",
 									"__type": "String",
-									"defUid": 1017
+									"defUid": 1018
 								},
 								{
 									"__identifier": "goal",
 									"__value": "",
 									"__type": "String",
-									"defUid": 1018
+									"defUid": 1019
 								}
 							],
 							"width": 32,
@@ -3222,19 +3296,19 @@
 									"__identifier": "name",
 									"__value": "GAS",
 									"__type": "String",
-									"defUid": 1016
+									"defUid": 1017
 								},
 								{
 									"__identifier": "kind",
 									"__value": "service",
 									"__type": "String",
-									"defUid": 1017
+									"defUid": 1018
 								},
 								{
 									"__identifier": "goal",
 									"__value": "refuel",
 									"__type": "String",
-									"defUid": 1018
+									"defUid": 1019
 								}
 							],
 							"width": 32,
@@ -3264,19 +3338,19 @@
 									"__identifier": "name",
 									"__value": "MECH",
 									"__type": "String",
-									"defUid": 1016
+									"defUid": 1017
 								},
 								{
 									"__identifier": "kind",
 									"__value": "service",
 									"__type": "String",
-									"defUid": 1017
+									"defUid": 1018
 								},
 								{
 									"__identifier": "goal",
 									"__value": "repair",
 									"__type": "String",
-									"defUid": 1018
+									"defUid": 1019
 								}
 							],
 							"width": 32,
@@ -3306,19 +3380,19 @@
 									"__identifier": "from",
 									"__value": "TL",
 									"__type": "String",
-									"defUid": 1019
+									"defUid": 1020
 								},
 								{
 									"__identifier": "to",
 									"__value": "TC_GAS",
 									"__type": "String",
-									"defUid": 1020
+									"defUid": 1021
 								},
 								{
 									"__identifier": "through",
 									"__value": true,
 									"__type": "Bool",
-									"defUid": 1021
+									"defUid": 1022
 								}
 							],
 							"width": 32,
@@ -3348,19 +3422,19 @@
 									"__identifier": "from",
 									"__value": "TC_GAS",
 									"__type": "String",
-									"defUid": 1019
+									"defUid": 1020
 								},
 								{
 									"__identifier": "to",
 									"__value": "TC_BURGER",
 									"__type": "String",
-									"defUid": 1020
+									"defUid": 1021
 								},
 								{
 									"__identifier": "through",
 									"__value": true,
 									"__type": "Bool",
-									"defUid": 1021
+									"defUid": 1022
 								}
 							],
 							"width": 32,
@@ -3390,19 +3464,19 @@
 									"__identifier": "from",
 									"__value": "TC_BURGER",
 									"__type": "String",
-									"defUid": 1019
+									"defUid": 1020
 								},
 								{
 									"__identifier": "to",
 									"__value": "TR",
 									"__type": "String",
-									"defUid": 1020
+									"defUid": 1021
 								},
 								{
 									"__identifier": "through",
 									"__value": true,
 									"__type": "Bool",
-									"defUid": 1021
+									"defUid": 1022
 								}
 							],
 							"width": 32,
@@ -3432,19 +3506,19 @@
 									"__identifier": "from",
 									"__value": "TR",
 									"__type": "String",
-									"defUid": 1019
+									"defUid": 1020
 								},
 								{
 									"__identifier": "to",
 									"__value": "MR",
 									"__type": "String",
-									"defUid": 1020
+									"defUid": 1021
 								},
 								{
 									"__identifier": "through",
 									"__value": true,
 									"__type": "Bool",
-									"defUid": 1021
+									"defUid": 1022
 								}
 							],
 							"width": 32,
@@ -3474,19 +3548,19 @@
 									"__identifier": "from",
 									"__value": "MR",
 									"__type": "String",
-									"defUid": 1019
+									"defUid": 1020
 								},
 								{
 									"__identifier": "to",
 									"__value": "BR",
 									"__type": "String",
-									"defUid": 1020
+									"defUid": 1021
 								},
 								{
 									"__identifier": "through",
 									"__value": true,
 									"__type": "Bool",
-									"defUid": 1021
+									"defUid": 1022
 								}
 							],
 							"width": 32,
@@ -3516,19 +3590,19 @@
 									"__identifier": "from",
 									"__value": "BR",
 									"__type": "String",
-									"defUid": 1019
+									"defUid": 1020
 								},
 								{
 									"__identifier": "to",
 									"__value": "BC",
 									"__type": "String",
-									"defUid": 1020
+									"defUid": 1021
 								},
 								{
 									"__identifier": "through",
 									"__value": true,
 									"__type": "Bool",
-									"defUid": 1021
+									"defUid": 1022
 								}
 							],
 							"width": 32,
@@ -3558,19 +3632,19 @@
 									"__identifier": "from",
 									"__value": "BC",
 									"__type": "String",
-									"defUid": 1019
+									"defUid": 1020
 								},
 								{
 									"__identifier": "to",
 									"__value": "BL",
 									"__type": "String",
-									"defUid": 1020
+									"defUid": 1021
 								},
 								{
 									"__identifier": "through",
 									"__value": true,
 									"__type": "Bool",
-									"defUid": 1021
+									"defUid": 1022
 								}
 							],
 							"width": 32,
@@ -3600,19 +3674,19 @@
 									"__identifier": "from",
 									"__value": "BL",
 									"__type": "String",
-									"defUid": 1019
+									"defUid": 1020
 								},
 								{
 									"__identifier": "to",
 									"__value": "ML",
 									"__type": "String",
-									"defUid": 1020
+									"defUid": 1021
 								},
 								{
 									"__identifier": "through",
 									"__value": true,
 									"__type": "Bool",
-									"defUid": 1021
+									"defUid": 1022
 								}
 							],
 							"width": 32,
@@ -3642,19 +3716,19 @@
 									"__identifier": "from",
 									"__value": "ML",
 									"__type": "String",
-									"defUid": 1019
+									"defUid": 1020
 								},
 								{
 									"__identifier": "to",
 									"__value": "TL",
 									"__type": "String",
-									"defUid": 1020
+									"defUid": 1021
 								},
 								{
 									"__identifier": "through",
 									"__value": true,
 									"__type": "Bool",
-									"defUid": 1021
+									"defUid": 1022
 								}
 							],
 							"width": 32,
@@ -3684,19 +3758,19 @@
 									"__identifier": "from",
 									"__value": "TC_GAS",
 									"__type": "String",
-									"defUid": 1019
+									"defUid": 1020
 								},
 								{
 									"__identifier": "to",
 									"__value": "GAS",
 									"__type": "String",
-									"defUid": 1020
+									"defUid": 1021
 								},
 								{
 									"__identifier": "through",
 									"__value": false,
 									"__type": "Bool",
-									"defUid": 1021
+									"defUid": 1022
 								}
 							],
 							"width": 32,
@@ -3726,19 +3800,19 @@
 									"__identifier": "from",
 									"__value": "BC",
 									"__type": "String",
-									"defUid": 1019
+									"defUid": 1020
 								},
 								{
 									"__identifier": "to",
 									"__value": "MECH",
 									"__type": "String",
-									"defUid": 1020
+									"defUid": 1021
 								},
 								{
 									"__identifier": "through",
 									"__value": false,
 									"__type": "Bool",
-									"defUid": 1021
+									"defUid": 1022
 								}
 							],
 							"width": 32,
@@ -3785,31 +3859,31 @@
 									"__identifier": "key",
 									"__value": "ai_comet",
 									"__type": "String",
-									"defUid": 1022
+									"defUid": 1023
 								},
 								{
 									"__identifier": "name",
 									"__value": "Comet",
 									"__type": "String",
-									"defUid": 1023
+									"defUid": 1024
 								},
 								{
 									"__identifier": "cruise",
 									"__value": 175,
 									"__type": "Int",
-									"defUid": 1024
+									"defUid": 1025
 								},
 								{
 									"__identifier": "wp",
 									"__value": 4,
 									"__type": "Int",
-									"defUid": 1025
+									"defUid": 1026
 								},
 								{
 									"__identifier": "heading",
 									"__value": 1.5707963267948966,
 									"__type": "Float",
-									"defUid": 1026
+									"defUid": 1027
 								}
 							],
 							"width": 32,
@@ -3839,31 +3913,31 @@
 									"__identifier": "key",
 									"__value": "ai_boulder",
 									"__type": "String",
-									"defUid": 1022
+									"defUid": 1023
 								},
 								{
 									"__identifier": "name",
 									"__value": "Boulder",
 									"__type": "String",
-									"defUid": 1023
+									"defUid": 1024
 								},
 								{
 									"__identifier": "cruise",
 									"__value": 115,
 									"__type": "Int",
-									"defUid": 1024
+									"defUid": 1025
 								},
 								{
 									"__identifier": "wp",
 									"__value": 6,
 									"__type": "Int",
-									"defUid": 1025
+									"defUid": 1026
 								},
 								{
 									"__identifier": "heading",
 									"__value": 3.141592653589793,
 									"__type": "Float",
-									"defUid": 1026
+									"defUid": 1027
 								}
 							],
 							"width": 32,
@@ -3893,31 +3967,31 @@
 									"__identifier": "key",
 									"__value": "ai_mosey",
 									"__type": "String",
-									"defUid": 1022
+									"defUid": 1023
 								},
 								{
 									"__identifier": "name",
 									"__value": "Mosey",
 									"__type": "String",
-									"defUid": 1023
+									"defUid": 1024
 								},
 								{
 									"__identifier": "cruise",
 									"__value": 140,
 									"__type": "Int",
-									"defUid": 1024
+									"defUid": 1025
 								},
 								{
 									"__identifier": "wp",
 									"__value": 8,
 									"__type": "Int",
-									"defUid": 1025
+									"defUid": 1026
 								},
 								{
 									"__identifier": "heading",
 									"__value": -1.5707963267948966,
 									"__type": "Float",
-									"defUid": 1026
+									"defUid": 1027
 								}
 							],
 							"width": 32,
@@ -3947,31 +4021,31 @@
 									"__identifier": "key",
 									"__value": "ai_ridge",
 									"__type": "String",
-									"defUid": 1022
+									"defUid": 1023
 								},
 								{
 									"__identifier": "name",
 									"__value": "Ridge",
 									"__type": "String",
-									"defUid": 1023
+									"defUid": 1024
 								},
 								{
 									"__identifier": "cruise",
 									"__value": 150,
 									"__type": "Int",
-									"defUid": 1024
+									"defUid": 1025
 								},
 								{
 									"__identifier": "wp",
 									"__value": 2,
 									"__type": "Int",
-									"defUid": 1025
+									"defUid": 1026
 								},
 								{
 									"__identifier": "heading",
 									"__value": 0,
 									"__type": "Float",
-									"defUid": 1026
+									"defUid": 1027
 								}
 							],
 							"width": 32,
@@ -4018,7 +4092,7 @@
 									"__identifier": "radius",
 									"__value": 45,
 									"__type": "Int",
-									"defUid": 1027
+									"defUid": 1028
 								}
 							],
 							"width": 32,

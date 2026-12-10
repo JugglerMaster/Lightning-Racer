@@ -15,6 +15,21 @@ function joinOverlayOpen() {
   return !!el && !el.classList.contains('hidden');
 }
 
+// Boost-flame tints derived from a car's body colour: a hot whitened core,
+// the body colour itself, and a darkened edge, so each roster car's trail
+// reads as "that car on fire" instead of the stock orange/red.
+function flameTints(hex) {
+  const n = parseInt(String(hex).replace('#', ''), 16);
+  const r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+  const toward = (c, to, t) => Math.round(c + (to - c) * t);
+  const pack = (cr, cg, cb) => (cr << 16) | (cg << 8) | cb;
+  return [
+    pack(toward(r, 255, 0.6), toward(g, 255, 0.5), toward(b, 255, 0.35)),
+    pack(r, g, b),
+    pack(toward(r, 0, 0.35), toward(g, 0, 0.35), toward(b, 0, 0.35)),
+  ];
+}
+
 function buildWorld(scene) {
   // ground. The sand/road textures carry TEX_SCALE x texels (RESOLUTION-PLAN),
   // so the tile footprint stays 64 world units via tileScale while the
@@ -23,22 +38,30 @@ function buildWorld(scene) {
     .setOrigin(0, 0).setDepth(-30)
     .setTileScale(1 / TEX_SCALE, 1 / TEX_SCALE);
 
-  // dirt roads + driveways (tile position keyed to world coords so the
-  // overlapping corner bands line up without a visible seam). The fountain
-  // plaza band is skipped here — it gets drawn as a circle below.
-  for (const band of roadBands()) {
-    if (band === FOUNTAIN_ROAD[2]) continue;
-    scene.add.tileSprite(band.x, band.y, band.w, band.h, 'road')
-      .setOrigin(0, 0).setDepth(-29).setTileScale(1 / TEX_SCALE, 1 / TEX_SCALE)
-      .setTilePosition(band.x, band.y);
+  // road surfaces (tile position keyed to world coords so the overlapping
+  // bands line up without a visible seam). Each band is painted by its
+  // `surface` name (ROAD_SURFACES in js/world.js), so a course file alone
+  // decides what any road looks like. Light pavement goes down first and
+  // asphalt on top: the loop surface wins the small overlap where a driveway
+  // mouth meets it. The fountain plaza band is skipped here — it gets drawn
+  // as a circle below.
+  for (const want of ['pavement', 'asphalt']) {
+    for (const band of roadBands()) {
+      if (band === FOUNTAIN_ROAD[2]) continue;
+      if (band.surface !== want) continue;
+      scene.add.tileSprite(band.x, band.y, band.w, band.h, ROAD_SURFACES[want].tex)
+        .setOrigin(0, 0).setDepth(-29).setTileScale(1 / TEX_SCALE, 1 / TEX_SCALE)
+        .setTilePosition(band.x, band.y);
+    }
   }
 
-  // whitish guide lines along the sides of the roads, with rounded loop
-  // corners: the outer line curves inside the dirt rim, the inner line
-  // follows the dirt rim with filleted corners, and the rim breaks at the
-  // driveway mouths so nothing crosses a driveway. Dirt spandrels fill the
-  // inner fillets and sand patches cut back the outer corners so the lines
-  // always sit on the dirt/sand boundary.
+  // paint lines along the sides of the roads, with rounded loop corners: the
+  // outer line curves inside the road rim, the inner line follows the rim
+  // with filleted corners, and the rim breaks at the driveway mouths so
+  // nothing crosses a driveway. Spandrels fill the inner fillets and sand
+  // patches cut back the outer corners so the lines always sit on the
+  // road/sand boundary. Colours come from ROAD_SURFACES, so a course file
+  // repaints the lines together with its bands.
   const eg = scene.add.graphics().setDepth(-28.9);
   const ix0 = ROAD.left.x + ROAD.left.w;   // inner rim left   (400)
   const iy0 = ROAD.top.y + ROAD.top.h;     // inner rim top    (450)
@@ -47,9 +70,13 @@ function buildWorld(scene) {
   const FIL = 50;                          // corner fillet radius
   const HALF = Math.PI / 2;
 
-  // Dirt spandrels at the four inner corners: fill between the sharp hole
+  // the loop's surface decides the spandrel fill, the paint lines and the
+  // centre dashes (ROAD_SURFACES in js/world.js)
+  const loopSurf = ROAD_SURFACES[ROAD.top.surface] || ROAD_SURFACES.asphalt;
+
+  // Spandrels at the four inner corners: fill between the sharp hole
   // corner and the guide-line arc (same arc call as the line below) so the
-  // line sits exactly on the dirt/sand boundary and no dirt bulges into it.
+  // line sits exactly on the road/sand boundary and no road bulges into it.
   const spandrels = [
     // corner, tangent point, fillet centre, arc angles
     [ix0, iy0, ix0, iy0 + FIL, ix0 + FIL, iy0 + FIL, Math.PI, Math.PI * 1.5],
@@ -58,7 +85,7 @@ function buildWorld(scene) {
     [ix0, iy1, ix0 + FIL, iy1, ix0 + FIL, iy1 - FIL, HALF, Math.PI],
   ];
   for (const [cx, cy, ax, ay, fx, fy, a0, a1] of spandrels) {
-    eg.fillStyle(0xa07850, 1);
+    eg.fillStyle(loopSurf.base, 1);
     eg.beginPath();
     eg.moveTo(cx, cy);
     eg.lineTo(ax, ay);
@@ -66,7 +93,7 @@ function buildWorld(scene) {
     eg.closePath();
     eg.fillPath();
     // speckles to blend with the road tile
-    eg.fillStyle(0x8e6c45, 1);
+    eg.fillStyle(loopSurf.grain, 1);
     const sx = Math.sign(fx - cx), sy = Math.sign(fy - cy);
     for (let i = 0; i < 10; i++) {
       const px = cx + sx * FIL * (((i * 37) % 17) / 17);
@@ -78,7 +105,7 @@ function buildWorld(scene) {
     }
   }
 
-  // Outer corners: the dirt bands make a sharp 90° corner that pokes out
+  // Outer corners: the road bands make a sharp 90° corner that pokes out
   // past the rounded guide line — cut it back with sand so the road surface
   // follows the curve (arc = line path radius 90 + half line width 1.5).
   const R = 91.5;
@@ -111,8 +138,8 @@ function buildWorld(scene) {
     }
   }
 
-  eg.lineStyle(3, 0xe6dab8, 1);
-  // outer edge: rounded rectangle just inside the dirt rim
+  eg.lineStyle(3, loopSurf.line, 1);
+  // outer edge: rounded rectangle just inside the road rim
   eg.strokeRoundedRect(ROAD.top.x + 1.5, ROAD.top.y + 1.5, ROAD.top.w - 3,
     ROAD.bottom.y + ROAD.bottom.h - ROAD.top.y - 3, 90);
   // inner edge: rim of the loop hole, corners filleted. The rim is broken
@@ -148,6 +175,50 @@ function buildWorld(scene) {
   eg.lineTo(ix0, iy0 + FIL);
   eg.arc(ix0 + FIL, iy0 + FIL, FIL, Math.PI, Math.PI * 1.5, false);
   eg.strokePath();
+
+  // Centre dashes along the race loop, only for surfaces that call for them
+  // (asphalt does; pavement doesn't). The dash path is the loop centreline:
+  // a rounded rect inset half a band width from the outer rim, corner arcs
+  // concentric with the outer edge line's (radius R - inset).
+  if (loopSurf.dash) {
+    const inset = ROAD.left.w / 2;
+    const cr = R - inset;
+    const rx0 = ROAD.top.x + inset, ry0 = ROAD.top.y + inset;
+    const rx1 = ROAD.top.x + ROAD.top.w - inset, ry1 = ROAD.bottom.y + ROAD.bottom.h - inset;
+    const segs = [];
+    const addLine = (ax, ay, bx, by) =>
+      segs.push({ kind: 'l', ax, ay, bx, by, len: Math.hypot(bx - ax, by - ay) });
+    const addArc = (cx, cy, a0, a1) =>
+      segs.push({ kind: 'a', cx, cy, a0, a1, len: Math.abs(a1 - a0) * cr });
+    addLine(rx0 + cr, ry0, rx1 - cr, ry0);
+    addArc(rx1 - cr, ry0 + cr, -HALF, 0);
+    addLine(rx1, ry0 + cr, rx1, ry1 - cr);
+    addArc(rx1 - cr, ry1 - cr, 0, HALF);
+    addLine(rx1 - cr, ry1, rx0 + cr, ry1);
+    addArc(rx0 + cr, ry1 - cr, HALF, Math.PI);
+    addLine(rx0, ry1 - cr, rx0, ry0 + cr);
+    addArc(rx0 + cr, ry0 + cr, Math.PI, Math.PI * 1.5);
+    const at = (t) => {
+      for (const s of segs) {
+        if (t > s.len) { t -= s.len; continue; }
+        if (s.kind === 'l') {
+          const u = s.len ? t / s.len : 0;
+          return { x: s.ax + (s.bx - s.ax) * u, y: s.ay + (s.by - s.ay) * u };
+        }
+        const a = s.a0 + (s.a1 - s.a0) * (t / s.len);
+        return { x: s.cx + Math.cos(a) * cr, y: s.cy + Math.sin(a) * cr };
+      }
+      return null;
+    };
+    const total = segs.reduce((a, s) => a + s.len, 0);
+    const DASH_LEN = 26, DASH_GAP = 26;
+    eg.lineStyle(3, loopSurf.dash, 0.9);
+    for (let t = 0; t + DASH_LEN <= total; t += DASH_LEN + DASH_GAP) {
+      const p = at(t), q = at(t + DASH_LEN);
+      eg.lineBetween(p.x, p.y, q.x, q.y);
+    }
+  }
+
   // driveway sides (the pump apron pad gets none). Ends are clamped to the
   // road rim and to any pad the drive runs into, so lines never overshoot.
   for (const d of DRIVEWAYS) {
@@ -161,6 +232,7 @@ function buildWorld(scene) {
         y1 = Math.min(y1, p.y);
       }
     }
+    eg.lineStyle(3, (ROAD_SURFACES[d.surface] || ROAD_SURFACES.pavement).line, 1);
     eg.lineBetween(d.x + 1.5, y0, d.x + 1.5, y1);
     eg.lineBetween(d.x + d.w - 1.5, y0, d.x + d.w - 1.5, y1);
   }
@@ -168,6 +240,7 @@ function buildWorld(scene) {
   // Fountain spur side lines: from the road rim to the circular plaza edge
   const plazaR = 150;
   for (const spur of [FOUNTAIN_ROAD[0], FOUNTAIN_ROAD[1]]) {
+    eg.lineStyle(3, (ROAD_SURFACES[spur.surface] || ROAD_SURFACES.pavement).line, 1);
     for (const lx of [spur.x + 1.5, spur.x + spur.w - 1.5]) {
       const dx = lx - FOUNTAIN.x;
       const dy = Math.sqrt(plazaR * plazaR - dx * dx);
@@ -179,12 +252,14 @@ function buildWorld(scene) {
     }
   }
 
-  // fountain plaza (§6.1): circular dirt plaza with a stone rim, the fountain
-  // basin at its centre, and shimmering water sparkles
+  // fountain plaza (§6.1): circular plaza painted with the plaza band's
+  // surface, a stone rim, the fountain basin at its centre and shimmering
+  // water sparkles
   const plaza = scene.add.graphics().setDepth(-28.5);
-  plaza.fillStyle(0xa07850, 1);
+  const plazaSurf = ROAD_SURFACES[FOUNTAIN_ROAD[2].surface] || ROAD_SURFACES.pavement;
+  plaza.fillStyle(plazaSurf.base, 1);
   plaza.fillCircle(FOUNTAIN.x, FOUNTAIN.y, plazaR);
-  plaza.fillStyle(0x8e6c45, 1);
+  plaza.fillStyle(plazaSurf.grain, 1);
   for (let i = 0; i < 70; i++) {
     const a = ((i * 137) % 360) * Math.PI / 180;
     const r = plazaR * 0.2 + plazaR * 0.75 * (((i * 61) % 100) / 100);
@@ -726,18 +801,32 @@ class DustValleyScene extends Phaser.Scene {
       frequency: -1,
     }).setDepth(11);
 
-    // boost thrusters: orange/red flame burst trailing behind the car
-    this.flames = this.add.particles(0, 0, 'dust', {
+    // boost thrusters: flame burst trailing behind the car, tinted per car so
+    // every roster colour leaves a trail of its own. scene.flames stays the
+    // stock orange/red burst (shell projectiles trail from it); flameFor(color)
+    // lazily caches one tinted emitter per car colour.
+    const flameConfig = (tints) => ({
       lifespan: 260,
       speed: { min: 25, max: 75 },
       angle: { min: 0, max: 360 },
       scale: { start: 1.1, end: 0 },
       alpha: { start: 0.95, end: 0 },
-      tint: [0xffa03a, 0xff6a2a, 0xd43f2f],
+      tint: tints,
       blendMode: 'ADD',
       quantity: 1,
       frequency: -1,
-    }).setDepth(9);
+    });
+    this.flames = this.add.particles(0, 0, 'dust', flameConfig([0xffa03a, 0xff6a2a, 0xd43f2f])).setDepth(9);
+    this.flameCache = new Map();
+    this.flameFor = (color) => {
+      if (!color) return this.flames;
+      let emitter = this.flameCache.get(color);
+      if (!emitter) {
+        emitter = this.add.particles(0, 0, 'dust', flameConfig(flameTints(color))).setDepth(9);
+        this.flameCache.set(color, emitter);
+      }
+      return emitter;
+    };
 
     // heavy damage: five times the smoke, blown out in all directions.
     // Depth 11, over the cars (10) — the smoke is emitted 15 px behind the

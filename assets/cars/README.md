@@ -1,18 +1,21 @@
 # Lightning Racer — car 3D assets
 
-The game's four cars (Comet, Boulder, Mosey, Ridge), rebuilt as skap three.js assets from
-the code-drawn top-down sprites in `js/textures.js` (`drawCarShape` / `drawCarSprite`).
-No existing game files are referenced by or modified for these assets; they are standalone.
+The game's six cars (Comet, Boulder, Mosey, Ridge, plus the player-only Sparkle and Blaze),
+rebuilt as skap three.js assets from the code-drawn top-down sprites in `js/textures.js`
+(`drawCarShape` / `drawCarSprite`). No existing game files are referenced by or modified for
+these assets; they are standalone.
 
 ## Files
 
 | File | What it is |
 |---|---|
-| `carkit.js` | Shared helpers (sprite→world mapping, boxes, wheels, glyphs). **Ship it with the assets** — every `*.asset.js` imports it. |
+| `carkit.js` | Shared helpers (sprite→world mapping, boxes, per-axle wheels, axle shafts, glyphs). **Ship it with the assets** — every `*.asset.js` imports it. |
 | `comet.asset.js` | Racer: tapered nose, rear wing, "27" roof glyphs. Default body `#d43f2f`. |
 | `boulder.asset.js` | Pickup: cab, open bed with slats, tailgate. Default body `#c8a878`. |
 | `mosey.asset.js` | Sedan: rounded volumes (RoundedBoxGeometry), bonnet/boot stripe caps. Default body `#3d5d6b`. |
-| `ridge.asset.js` | Jeep: boxy body, roof rack, tailgate spare tire. Default body `#3d7a3d`. |
+| `ridge.asset.js` | Jeep: boxy body, roof rack, **vertical** tailgate spare. Default body `#3d7a3d`. |
+| `sparkle.asset.js` | Player-only gust racer (PLAN §7): slim fronts + wide rear slicks, roof number. Default body `#a05ce8`. No `-ai` traffic variant. |
+| `blaze.asset.js` | Player-only flying hot rod (PLAN §9): **half-width** dragster stance (11 px grid), blower, side exhausts, no axle shafts (body is half width — no track gap). Default body `#e8641f`. No `-ai` traffic variant. |
 | `glb/*.glb` | Pre-built binary exports (see below). |
 
 ## Pre-built GLBs (`glb/`)
@@ -26,6 +29,14 @@ The `-ai` files are the AI traffic variants (body recoloured only):
 | `boulder.glb` | `boulder-ai.glb` | `#d4c4a4` |
 | `mosey.glb` | `mosey-ai.glb` | `#6b8a9a` |
 | `ridge.glb` | `ridge-ai.glb` | `#4a6b3d` |
+
+Sparkle and Blaze are **player-selectable only** (`js/cars.js` ROSTER slots 5–6); AI traffic
+drives the four recolor variants above, so they have no `-ai` exports:
+
+| Player | Player colour | Traffic colour (recolor of another car) |
+|---|---|---|
+| `sparkle.glb` | `#a05ce8` | — |
+| `blaze.glb` | `#e8641f` | — |
 
 If your pipeline can set params at build time instead of using pre-baked files, re-export with:
 
@@ -45,6 +56,25 @@ skap export assets/cars/comet.asset.js --set body=#2b4a6b --format glb --out <pa
 - **Material**: one `MeshStandardMaterial` with `vertexColors: true` per car; colours are the
   game's palettes from `js/textures.js` (outline `#1a1a1a`, window `#3d3d3d`, tire `#2b2b2b`,
   headlight `#e8e2d4`, taillight `#c8402e`).
+- **Stance**: `carkit.wheels(mat, zFront, zRear, opts)` takes `opts.x` (track half-width) and
+  per-axle `opts.front` / `opts.rear` `{ r, w }` (radius / width) so each car family carries its
+  own rubber — e.g. comet/sparkle slim fronts (r 0.25, w 0.12) with wide rear slicks
+  (r 0.29, w 0.18); boulder r 0.32 all round; mosey r 0.25 tucked; ridge r 0.37 off-road on the
+  widest track.
+- **Axle shafts**: `carkit.axles(zFront, zRear, opts)` merges visible axle cylinders into the
+  `shell` mesh at each axle so the wheels read as connected. Blaze deliberately has **no axle
+  shafts** — its body is half width with no track gap for one to show (see its header comment).
+- **Spares**: Ridge's tailgate spare is **vertical** (standing against the tailgate), not lying
+  flat. Both the 3D model and the `js/textures.js` fallback sprite draw it that way.
+
+## Baked game sprites
+
+The runtime game does **not** load the GLBs — it uses top-down sprites baked from these same
+models: `node tools/bake-car-sprites.mjs` rasterises every `*.asset.js` (through skap) into
+`js/car-sprites.js`, which `js/textures.js` prefers over its hand-drawn fallbacks (kept in
+sync by hand). The asset files are therefore the source of truth for wheel/axle/spare
+geometry; after editing one, re-run the bake (and `skap check` the asset) rather than
+hand-editing `js/car-sprites.js`.
 
 ## Editing / rebuilding
 

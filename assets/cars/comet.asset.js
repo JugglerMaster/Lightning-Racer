@@ -3,7 +3,7 @@
 // Colours follow the car_comet palette; `body` is a param so the ai_comet traffic variant (#2b4a6b)
 // can reuse this asset.
 import * as THREE from 'three';
-import { X, Z, OUTLINE, WINDOW, HEADLIGHT, TAIL, slab, merge, paintMaterial, mirrors, wheels, wheelClip, glyph } from './carkit.js';
+import { X, Z, OUTLINE, WINDOW, HEADLIGHT, TAIL, slab, merge, paintMaterial, mirrors, wheels, axles, wheelClip, glyph } from './carkit.js';
 
 export const asset = {
   format: 1,
@@ -64,13 +64,18 @@ export default function build({ body, number = true }) {
   both(0.36, 0.63, -1.62, -1.44, 0.44, 0.47, TAIL);
   parts.push(...mirrors());
 
+  // Racer stance: slim low fronts, wide rear slicks, track pushed out so the
+  // grey axle shafts read in the gap between the body rim and the tyres.
+  const stance = { x: 0.96, front: { r: 0.25, w: 0.12 }, rear: { r: 0.29, w: 0.18 } };
+  parts.push(...axles(0.99, -0.54, stance));
+
   const root = new THREE.Group();
   root.name = 'comet';
   const mat = paintMaterial();
   const shell = new THREE.Mesh(merge(parts), mat);
   shell.name = 'shell';
   root.add(shell);
-  for (const g of wheels(mat, 0.99, -0.54)) root.add(g);
+  for (const g of wheels(mat, 0.99, -0.54, stance)) root.add(g);
   return root;
 }
 

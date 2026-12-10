@@ -87,7 +87,10 @@ export default function build({ body, number = true }) {
   // hand rather than via carkit's wheels() so the rears can run bigger; the
   // group names match what wheelClip spins. Tyre widths are unchanged (the
   // body halved, the rubber didn't): centres sit at x +-0.405 / +-0.36 so
-  // each tyre's outer edge lands exactly on the 11 px sprite edge.
+  // each tyre's outer edge lands exactly on the 11 px sprite edge. No axle
+  // shafts on this one: at half width there is no track gap between rim and
+  // rubber (the tyres' tops already rise above the body edge from above), and
+  // pushing the track out would shrink the 11 px body inside its grid.
   for (const [name, x, z, r, w] of [
     ['wheel-fl', -0.405, 0.99, WHEEL_R, WHEEL_W],
     ['wheel-fr', 0.405, 0.99, WHEEL_R, WHEEL_W],

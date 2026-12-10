@@ -638,11 +638,12 @@ function carEffects(scene, player, car, terrain, handbrake, dt) {
     scene.dust.emitParticleAt(player.container.x + bx * 15, player.container.y + by * 15, 1);
   }
 
-  // boost thruster flames: orange/red burst trailing behind the car
+  // boost thruster flames: burst trailing behind the car, tinted to the car's
+  // own body colour (scene.flameFor caches one emitter per colour)
   if (player.boostActive && scene.flames) {
     const fb = -Math.sin(player.heading);
     const fby = Math.cos(player.heading);
-    scene.flames.emitParticleAt(
+    scene.flameFor(car.color).emitParticleAt(
       player.container.x + fb * 17,
       player.container.y + fby * 17,
       speed > 180 ? 2 : 1

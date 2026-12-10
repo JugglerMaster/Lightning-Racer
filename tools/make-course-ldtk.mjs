@@ -59,6 +59,7 @@ ENT.RoadBand = entityDef('RoadBand', {
   pivot: [0, 0], resizable: true, color: '#8a6a3a',
   fields: [
     field('band', 'String', 'top|bottom|left|right|driveway|fountain'),
+    field('surface', 'String', 'asphalt|pavement — ROAD_SURFACES key; missing = ring asphalt, others pavement'),
     field('pad', 'Bool', 'true for aprons/pads that cars park on'),
   ],
 });
@@ -145,13 +146,16 @@ const layerEntities = Object.fromEntries(LAYERS.map((l) => [l.identifier, []]));
 
 for (const key of ['top', 'bottom', 'left', 'right']) {
   const b = W.ROAD[key];
-  layerEntities.roads.push(rect(ENT.RoadBand, b.x, b.y, b.w, b.h, [['band', key], ['pad', false]]));
+  layerEntities.roads.push(rect(ENT.RoadBand, b.x, b.y, b.w, b.h,
+    [['band', key], ['surface', b.surface || 'asphalt'], ['pad', false]]));
 }
 for (const b of W.DRIVEWAYS) {
-  layerEntities.roads.push(rect(ENT.RoadBand, b.x, b.y, b.w, b.h, [['band', 'driveway'], ['pad', !!b.pad]]));
+  layerEntities.roads.push(rect(ENT.RoadBand, b.x, b.y, b.w, b.h,
+    [['band', 'driveway'], ['surface', b.surface || 'pavement'], ['pad', !!b.pad]]));
 }
 for (const b of W.FOUNTAIN_ROAD) {
-  layerEntities.roads.push(rect(ENT.RoadBand, b.x, b.y, b.w, b.h, [['band', 'fountain'], ['pad', false]]));
+  layerEntities.roads.push(rect(ENT.RoadBand, b.x, b.y, b.w, b.h,
+    [['band', 'fountain'], ['surface', b.surface || 'pavement'], ['pad', false]]));
 }
 
 const GATE_KINDS = ['finish', 'corner', 'corner', 'checkpoint', 'corner', 'corner'];

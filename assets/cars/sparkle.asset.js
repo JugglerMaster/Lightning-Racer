@@ -4,7 +4,7 @@
 // 1 px = 0.09 m, nose at +Z. Colours follow the car_sparkle palette; `body` is a
 // param so traffic variants could reuse this asset.
 import * as THREE from 'three';
-import { X, Z, OUTLINE, WINDOW, HEADLIGHT, TAIL, slab, merge, paintMaterial, mirrors, wheels, wheelClip, glyph } from './carkit.js';
+import { X, Z, OUTLINE, WINDOW, HEADLIGHT, TAIL, slab, merge, paintMaterial, mirrors, wheels, axles, wheelClip, glyph } from './carkit.js';
 
 export const asset = {
   format: 1,
@@ -65,13 +65,18 @@ export default function build({ body, number = true }) {
   both(0.36, 0.63, -1.62, -1.44, 0.44, 0.47, TAIL);
   parts.push(...mirrors());
 
+  // Same racer stance as Comet (the roster reads by colour, not silhouette):
+  // slim fronts, wide rear slicks, axles reading through the track gap.
+  const stance = { x: 0.96, front: { r: 0.25, w: 0.12 }, rear: { r: 0.29, w: 0.18 } };
+  parts.push(...axles(0.99, -0.54, stance));
+
   const root = new THREE.Group();
   root.name = 'sparkle';
   const mat = paintMaterial();
   const shell = new THREE.Mesh(merge(parts), mat);
   shell.name = 'shell';
   root.add(shell);
-  for (const g of wheels(mat, 0.99, -0.54)) root.add(g);
+  for (const g of wheels(mat, 0.99, -0.54, stance)) root.add(g);
   return root;
 }
 

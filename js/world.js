@@ -1,6 +1,6 @@
 // js/world.js
-// World geometry: ~3200x2400, canyon walls, dirt road loop, desert town.
-// Terrain affects handling: dirt road = grip and speed; open sand = slow/slidey.
+// World geometry: ~3200x2400, canyon walls, asphalt road loop, desert town.
+// Terrain affects handling: paved road = grip and speed; open sand = slow/slidey.
 
 const WORLD = {
   width: 3200,
@@ -8,34 +8,52 @@ const WORLD = {
   wall: 150,
 };
 
-// Dirt road ring (rectangular loop around town).
+// Asphalt road ring (rectangular loop around town — the race line).
 // Top/bottom extend across the full width of the side bands so the four
 // corners overlap and the loop is continuous to drive and to render.
+// Every band carries a `surface` name — what it is painted as; the renderer
+// and the minimap look it up in ROAD_SURFACES, so a course file can paint
+// any band any surface without touching code.
 const ROAD = {
-  top:    { x: 300, y: 350,  w: 2700, h: 100 },
-  bottom: { x: 300, y: 1750, w: 2700, h: 100 },
-  left:   { x: 300, y: 350,  w: 100,  h: 1400 },
-  right:  { x: 2900, y: 350, w: 100,  h: 1400 },
+  top:    { x: 300, y: 350,  w: 2700, h: 100, surface: 'asphalt' },
+  bottom: { x: 300, y: 1750, w: 2700, h: 100, surface: 'asphalt' },
+  left:   { x: 300, y: 350,  w: 100,  h: 1400, surface: 'asphalt' },
+  right:  { x: 2900, y: 350, w: 100,  h: 1400, surface: 'asphalt' },
 };
 
-// Dirt drives that link the loop to the gas pump, mechanic bay and Burger Dog
+// Surface registry: what each road-surface name renders as — texture key,
+// the graphics fills matching its base/grain (spandrels, plaza, pads), the
+// paint-line colours the guide lines use (line = edge lines, dash = optional
+// centre dashes) and the minimap colour. A future map gets a new surface by
+// adding a row here plus its texture in js/textures.js; course files then
+// paint any band with any of these names. Unknown names are normalised to
+// pavement by the ldtk parser, so consumers can index this table directly.
+const ROAD_SURFACES = {
+  asphalt:  { tex: 'road',       base: 0x57575c, grain: 0x4c4c51, minimap: 0x55555a,
+              line: 0xe9e7de, dash: 0xe9e7de },
+  pavement: { tex: 'road_light', base: 0xa5a29a, grain: 0x98958d, minimap: 0x9a978f,
+              line: 0xdcd9cf },
+};
+
+// Light-pavement drives that link the loop to the gas pump, mechanic bay and
+// Burger Dog
 let DRIVEWAYS = [
-  { x: 1250, y: 450,  w: 100, h: 350 }, // top road -> gas pump (100 wide,
+  { x: 1250, y: 450,  w: 100, h: 350, surface: 'pavement' }, // top road -> gas pump (100 wide,
                                         // matching the apron below — a narrow
                                         // driveway left a sand notch at its
                                         // east edge that U-turning cars caught)
-  { x: 1250, y: 780,  w: 100, h: 90, pad: true }, // gas pump apron
-  { x: 1250, y: 1560, w: 100, h: 200 }, // mechanic bay -> bottom road
-  { x: 2165, y: 450,  w: 70,  h: 430 }, // top road -> Burger Dog counter
+  { x: 1250, y: 780,  w: 100, h: 90, pad: true, surface: 'pavement' }, // gas pump apron
+  { x: 1250, y: 1560, w: 100, h: 200, surface: 'pavement' }, // mechanic bay -> bottom road
+  { x: 2165, y: 450,  w: 70,  h: 430, surface: 'pavement' }, // top road -> Burger Dog counter
 ];
 
 // Fountain plaza (§6.1): spurs from the top and bottom roads plus a square
 // band around the fountain. Joined into roadBands() so terrain, minimap and
 // pathing pick them up for free. main.js draws the plaza band as a circle.
 let FOUNTAIN_ROAD = [
-  { x: 1550, y: 450,  w: 100, h: 640 }, // top road -> plaza
-  { x: 1550, y: 1310, w: 100, h: 440 }, // bottom road -> plaza
-  { x: 1490, y: 1090, w: 220, h: 220 }, // plaza band around the fountain
+  { x: 1550, y: 450,  w: 100, h: 640, surface: 'pavement' }, // top road -> plaza
+  { x: 1550, y: 1310, w: 100, h: 440, surface: 'pavement' }, // bottom road -> plaza
+  { x: 1490, y: 1090, w: 220, h: 220, surface: 'pavement' }, // plaza band around the fountain
 ];
 
 const FOUNTAIN = { x: 1600, y: 1200, r: 45 };
@@ -227,6 +245,8 @@ function finishBandFor(g) {
 function toBand(b) {
   const out = { x: b.x, y: b.y, w: b.w, h: b.h };
   if (b.pad) out.pad = true;
+  // unknown surface names fall back to pavement rather than an invisible road
+  out.surface = ROAD_SURFACES[b.surface] ? b.surface : 'pavement';
   return out;
 }
 
@@ -259,10 +279,14 @@ function applyCourse(c) {
   WORLD.height = c.world.height;
   WORLD.wall = c.world.wall;
 
-  ROAD.top = band('top');
-  ROAD.bottom = band('bottom');
-  ROAD.left = band('left');
-  ROAD.right = band('right');
+  // the ring bands keep their parsed surface; an unknown name (the registry
+  // lives in this file, so only applyCourse can validate it) falls back to
+  // pavement rather than an invisible road
+  const ring = (name) => toBand(band(name));
+  ROAD.top = ring('top');
+  ROAD.bottom = ring('bottom');
+  ROAD.left = ring('left');
+  ROAD.right = ring('right');
   DRIVEWAYS = c.bands.filter((b) => b.band === 'driveway').map(toBand);
   FOUNTAIN_ROAD = c.bands.filter((b) => b.band === 'fountain').map(toBand);
 

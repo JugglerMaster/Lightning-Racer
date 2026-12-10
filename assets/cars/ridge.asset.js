@@ -2,7 +2,7 @@
 // drawCarShape). Rebuilt as a 3D block model on the sprite grid (see carkit.js): 22 x 36 px,
 // 1 px = 0.09 m, nose at +Z. `body` is a param so the ai_ridge traffic variant (#4a6b3d) can reuse it.
 import * as THREE from 'three';
-import { X, Z, OUTLINE, WINDOW, TIRE, HEADLIGHT, TAIL, slab, merge, paint, paintMaterial, mirrors, wheels, wheelClip, glyph } from './carkit.js';
+import { X, Z, OUTLINE, WINDOW, TIRE, HEADLIGHT, TAIL, slab, merge, paint, paintMaterial, mirrors, wheels, axles, wheelClip, glyph } from './carkit.js';
 
 export const asset = {
   format: 1,
@@ -43,12 +43,12 @@ export default function build({ body, number = true }) {
   // through the glyph gaps. Cream, not the brown stripe: too dark on green.
   if (number) parts.push(...glyph('1', X(7), Z(16), 0.9, HEADLIGHT), ...glyph('3', X(12), Z(16), 0.9, HEADLIGHT));
 
-  // Spare tire on the tailgate (sprite y 29..36): a dark plate, the tire lying flat, its hub.
-  push(-0.36, 0.36, -1.62, -0.9, 0.86, 0.92, OUTLINE);
+  // Spare tire on the tailgate (sprite y 29..36): mounted VERTICALLY against
+  // the tailgate like a real off-roader's, so from above it reads as a tread
+  // strip poking out behind the body -- not a flat disc lying on the deck.
   push(-0.3, 0.3, -1.62, -1.44, 0.44, 0.88, OUTLINE);
   parts.push(
-    paint(new THREE.CylinderGeometry(0.27, 0.27, 0.14, 16).translate(0, 0.99, -1.26), TIRE),
-    paint(new THREE.CylinderGeometry(0.09, 0.09, 0.04, 12).translate(0, 1.08, -1.26), '#6a6a6a'),
+    paint(new THREE.CylinderGeometry(0.27, 0.27, 0.16, 16).rotateX(Math.PI / 2).translate(0, 0.55, -1.7), TIRE),
   );
 
   // Headlights, taillights, mirrors.
@@ -56,13 +56,18 @@ export default function build({ body, number = true }) {
   both(0.45, 0.72, -1.62, -1.44, 0.44, 0.47, TAIL);
   parts.push(...mirrors());
 
+  // Off-road stance: tall wide tyres on the widest track of the roster, axle
+  // shafts reading through the gap between the boxy rims and the rubber.
+  const stance = { x: 0.99, front: { r: 0.37, w: 0.2 }, rear: { r: 0.37, w: 0.2 } };
+  parts.push(...axles(1.08, -0.45, stance));
+
   const root = new THREE.Group();
   root.name = 'ridge';
   const mat = paintMaterial();
   const shell = new THREE.Mesh(merge(parts), mat);
   shell.name = 'shell';
   root.add(shell);
-  for (const g of wheels(mat, 1.08, -0.45)) root.add(g);
+  for (const g of wheels(mat, 1.08, -0.45, stance)) root.add(g);
   return root;
 }
 
