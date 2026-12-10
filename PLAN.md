@@ -1322,6 +1322,98 @@ player, high turning speed, and everyone drives on dirt at max speed.
 
 ---
 
+## 15. Map creator — any map, from a link `[ ]`
+
+"Click a link to create a new map and that map goes into the map list." Today
+there is exactly one course: `assets/course.ldtk`, parsed at boot on both
+sides (server `_course_ldtk()` → module globals; client `js/ldtk.js` →
+`applyCourse`), and the join form has no map choice. Three phases, each
+shippable on its own.
+
+### Phase 1 — multi-course foundation ("works on any map")
+
+- **Course registry**: `assets/courses/` directory + `courses.json` manifest —
+  `{ id, name, author, file, preview }` per map. Dust Valley moves to
+  `courses/dust-valley.ldtk`; the manifest keeps boot order stable.
+- **Server**: refactor the `Game` singleton into per-course **rooms** — a room
+  is created lazily per course id and owns its own parsed geometry (the
+  module-global refactor `_course_ldtk()` feeds today). `join` carries a
+  `course` id; unknown id → refuse. Per-room `MAX_PLAYERS`.
+- **Client**: the join form grows a **map list** (names + preview swatches
+  from the manifest); the chosen id rides in `join`, and the server hands the
+  course file (or id) back in `welcome` so every client parses the same map.
+- Parity: `tools/check-parity.mjs` learns a `--course <id>` argument so any
+  map can be validated client-vs-server, not just the built-in one.
+
+### Phase 2 — the creator
+
+- **"Create a new map"** link next to the map list opens a **grid editor**
+  (in-page canvas, no external tooling):
+  - world size / wall, road bands painted band-by-band with the data-driven
+    `surface` field (`asphalt` / `pavement` / dirt… — the `ROAD_SURFACES`
+    registry in `js/world.js`), centre-line dashes;
+  - gates, interact points (gas / mech / food), traffic spawns, fountain;
+  - road-graph nodes + edges (the AI routing backbone) with loop validation
+    as you draw.
+- **Save**: export the `.ldtk` JSON locally, and **"publish"** — POST to the
+  server, which validates it (Phase 3 rules), writes it into `assets/courses/`
+  and appends to `courses.json`. The new map appears in the map list
+  immediately; the creator can also **load any existing map** to edit or fork
+  it ("works on any map").
+
+### Phase 3 — validation & safety
+
+- Server refuses invalid publishes: missing ring bands, disconnected road
+  graph, spawns off-road, world size outside limits — the same checks
+  `check-parity.mjs` runs, ported server-side.
+- Rate-limit / size-cap uploads; published maps are immutable per id (edits
+  publish a new version) so in-progress rooms never see geometry change
+  underneath them.
+
+### Open questions
+
+- Publish rights: open to everyone, or admin-gated (§16)?
+- Can a room's map be changed while players are inside (probably not — start
+  a new room instead)?
+- Where do uploads live: server filesystem (simple) or a database (durable)?
+
+## 16. Server admin tools — password-gated `[ ]`
+
+A small admin surface over the live server, gated by a password. Generalises
+the existing `--dev`-only `aidev` hook (`handle_aidev` in `server.py`) into a
+proper, authenticated command set.
+
+### Design
+
+- **Auth**: `ADMIN_PASSWORD` env var (never in the repo / client bundle).
+  `{t:'admin_login', password}` → `{t:'admin_ack'}`; the connection is marked
+  admin. Failed attempts rate-limited; every admin action logged to the server
+  console (who, what, when).
+- **Commands** (`{t:'admin', cmd, …}` on an admin-marked connection):
+  - `set` — tweak a player's state: fuel, boost meter, damage/health.
+  - `teleport` — move a player to coordinates or snap to a landmark
+    (gas / mech / fountain / plaza).
+  - `repair` — restore the target's health.
+  - `refuel` — fill the target's tank.
+  - `autopilot` — flip a player between manual and autopilot driving.
+  - `kick` — remove a player from the room.
+- **Client**: an admin panel that stays hidden until admin login (e.g.
+  `?admin=1` or a key combo opens the password prompt): player list with
+  per-player buttons (refuel / repair / teleport / autopilot / kick) plus a
+  coordinate input for free teleports.
+- **Testing**: a probe like `tests/fuel-probe.spec.js` part B — raw WS
+  `admin_login` with the test password, `refuel` a drained player, assert the
+  state message shows a full tank. Password supplied via env in CI.
+
+### Open questions
+
+- Should the targeted player see anything ("the marshals repaired you") or is
+  it invisible?
+- One global admin, or per-room admin passwords?
+- Does admin need to survive reconnects (session token vs per-connection)?
+
+---
+
 ## Build order
 
 1. ~~**0.1 boost**~~ — done (verified: browser probes + user driving test)
@@ -1351,6 +1443,10 @@ player, high turning speed, and everyone drives on dirt at max speed.
 15. **13 sounds audit** — fill ability-sound gaps + remote-sound probe
 16. **14 dance mode** — fountain party mode (music / strobe / lights /
     handling); resolve the open questions before starting
+17. **15 map creator** — Phase 1 first (course registry + per-course rooms +
+    map list at join), then the grid editor, then publish validation
+18. **16 server admin tools** — password-gated player commands + hidden admin
+    panel; probe-tested like the fuel probe
 
 ## Verification checklist (per feature)
 
