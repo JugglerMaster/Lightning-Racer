@@ -239,6 +239,16 @@ function switchCar(scene, local, index) {
   player.scoop.setVisible(false);
   player.outOfFuelShown = false;
   player.towTimer = 0;
+  // Ability state is per-car: wipe the old car's window so nothing leaks
+  // across the swap — no inherited i-frames, no free CHARGE, no stale
+  // cooldown locking out the new car's ability or feeding the HUD arc a
+  // stale cd/cdMax pair. flying clears directly; the grounded reset
+  // re-hides the wings next frame.
+  player.abilityActive = 0;
+  player.abilityCd = 0;
+  player.abilityCdMax = 0;
+  player.flying = false;
+  player.chargeGrace = 0;
   if (window.DustAudio) DustAudio.setCar(car.key, local.seat);
   return true;
 }

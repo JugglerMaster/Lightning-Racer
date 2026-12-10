@@ -8,7 +8,8 @@
 //      is immediately joinable (welcome echoes the course back) — the
 //      registry is updated in memory, not just on disk.
 //   3. publish refuses what the client would refuse: duplicate id, a map
-//      missing a ring band, an invalid roadgraph, a malformed id.
+//      missing a ring band, an invalid roadgraph, a malformed id, a
+//      one-gate map, a max above the spawn ring.
 //   4. a registered course loads in the editor, validates, and round-trips
 //      through the serializer without losing validity.
 //
@@ -156,6 +157,38 @@ test('publish refuses malformed ids', async ({ page }) => {
     const res = await publishFrom(page, payload);
     expect(res.status, `id '${bad}'`).toBe(400);
   }
+});
+
+test('publish refuses a one-gate map', async ({ page }) => {
+  await page.goto('/editor.html');
+  await page.waitForFunction(() => !!window.__editor);
+  const payload = await buildPayload(page, { id: 'probe-onegate' });
+  const res = await page.evaluate(async (body) => {
+    const ed = window.__editor;
+    // keep only the finish gate: a race needs gate 0 plus at least one
+    // checkpoint, and the race logic presets p.gate = 1 at GO
+    ed.state.doc.gates = ed.state.doc.gates.slice(0, 1);
+    body.ldtk = ed.buildProjectJson();
+    const r = await fetch('/api/publish', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    return { status: r.status, json: await r.json().catch(() => null) };
+  }, payload);
+  expect(res.status).toBe(400);
+  expect(res.json.error).toMatch(/two gates/i);
+});
+
+test('publish refuses a max above the spawn ring', async ({ page }) => {
+  await page.goto('/editor.html');
+  await page.waitForFunction(() => !!window.__editor);
+  // player spawns are a fixed 10-point ring: max 15 would drop the 11th+
+  // joiner on a missing spawn point
+  const payload = await buildPayload(page, { id: 'probe-toomany', max: 15 });
+  const res = await publishFrom(page, payload);
+  expect(res.status).toBe(400);
+  expect(res.json.error).toMatch(/max/i);
 });
 
 test('publish refuses a map missing a ring band', async ({ page }) => {

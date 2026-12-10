@@ -825,7 +825,11 @@ class Course:
         self.author = str(entry.get("author") or "")
         self.file = str(entry["file"])
         try:
-            self.max_players = max(1, int(entry.get("max") or MAX_PLAYERS))
+            # capped by the built-in 10-point player-spawn ring (every course
+            # seats from _SPAWNS_DEFAULT), so a bigger `max` would only drop
+            # the 11th+ joiner on a missing spawn point
+            self.max_players = max(1, min(
+                int(entry.get("max") or MAX_PLAYERS), len(_SPAWNS_DEFAULT)))
         except (TypeError, ValueError):
             self.max_players = MAX_PLAYERS
 
@@ -1205,7 +1209,11 @@ class Game:
             else:
                 data["stageSlots"] = self.stage_slot_payload()
                 if self.mode_phase == "countdown":
-                    data["countdown"] = max(1, math.ceil(self.countdown_end - now))
+                    # welcome() has no `now` in scope — the tick loop's clock
+                    # is time.monotonic(), so read it here (a NameError on this
+                    # line silently dropped every mid-countdown joiner)
+                    data["countdown"] = max(
+                        1, math.ceil(self.countdown_end - time.monotonic()))
         return data
 
     def ai_public(self):
@@ -1564,7 +1572,11 @@ class Game:
                 break   # first finisher ended it — no more gate checks
             if p.fin or now - p.last_gate_at < GATE_MIN_GAP:
                 continue
-            gx, gy = self.course.gates[p.gate]
+            # modulo: the gate presets below are 1, which is out of range on a
+            # legacy one-gate file and would raise IndexError every tick (a
+            # bricked room). Publish now refuses <2 gates; this keeps old
+            # files from doing the same damage.
+            gx, gy = self.course.gates[p.gate % len(self.course.gates)]
             if math.hypot(p.x - gx, p.y - gy) > GATE_R:
                 continue
             p.last_gate_at = now
@@ -2472,8 +2484,9 @@ def _publish_validate(course_id, name, author, max_players, preview, ldtk):
                     and vals.get("kind") == "fountain":
                 fountain_r = vals.get("radius")
 
-    if not gates:
-        return "the map needs at least one gate (gate 0 is the start/finish line)"
+    if len(gates) < 2:
+        return ("a race course needs at least two gates — gate 0 is the "
+                "start/finish line, plus at least one checkpoint")
     if not all(any(b[4] == n for b in bands)
                for n in ("top", "bottom", "left", "right")):
         return "the map needs all four ring bands (top, bottom, left, right)"
@@ -2498,8 +2511,10 @@ def _publish_validate(course_id, name, author, max_players, preview, ldtk):
     if fountain_r is not None and not isinstance(fountain_r, (int, float)):
         return "fountain radius must be a number"
     if max_players is not None:
-        if not isinstance(max_players, int) or not (1 <= max_players <= 32):
-            return "max must be an integer 1-32"
+        if not isinstance(max_players, int) or not (
+                1 <= max_players <= len(_SPAWNS_DEFAULT)):
+            return (f"max must be an integer 1-{len(_SPAWNS_DEFAULT)} "
+                    "(player spawns are a fixed ring)")
     if not isinstance(name, str) or not name.strip() or len(name) > 64:
         return "name must be 1-64 chars"
     if not isinstance(author, str) or len(author) > 64:

@@ -44,7 +44,7 @@
 
   // ------------------------------------------------------------- template
   // A minimal but immediately playable ring map: four ring bands, a four-node
-  // patrol loop, one finish gate, a plaza fountain and one AI spawn.
+  // patrol loop, a finish gate + checkpoint, a plaza fountain and one AI spawn.
   function newTemplate() {
     const W = 2400, H = 1600, wall = 120;
     const doc = {
@@ -55,7 +55,10 @@
         { band: 'top',    surface: 'asphalt', pad: false, x: 200,  y: 200,  w: 2000, h: 100 },
         { band: 'bottom', surface: 'asphalt', pad: false, x: 200,  y: 1300, w: 2000, h: 100 },
       ],
-      gates: [{ index: 0, kind: 'finish', x: 1200, y: 250 }],
+      gates: [
+        { index: 0, kind: 'finish', x: 1200, y: 250 },
+        { index: 1, kind: 'checkpoint', x: 2150, y: 800 },
+      ],
       buildings: [], props: [], cars: [],
       services: {
         fountain: { x: 1200, y: 800, r: 130, label: 'FOUNTAIN PLAZA' },
@@ -90,8 +93,11 @@
     return { x: sx / state.view.scale + state.view.x, y: sy / state.view.scale + state.view.y };
   }
   function fitView() {
-    const dpr = window.devicePixelRatio || 1;
-    const cw = cv.clientWidth / dpr, ch = cv.clientHeight / dpr;
+    // CSS px, not device px: draw() maps world→device px through scale*dpr
+    // on a clientWidth*dpr backing store, so the visible world width is
+    // clientWidth / scale — the dpr cancels. Dividing here would half-fit
+    // the map on every HiDPI display.
+    const cw = cv.clientWidth, ch = cv.clientHeight;
     const w = state.doc.world;
     const scale = Math.min(cw / (w.width + 200), ch / (w.height + 200));
     state.view.scale = scale;
@@ -584,6 +590,17 @@
           d.sel.kind === 'fountain' || d.sel.kind === 'prop' || d.sel.kind === 'car') {
         r.x = snap(wpt.x + d.ox);
         r.y = snap(wpt.y + d.oy);
+        // the fountain is two entities at one point: the services-layer
+        // plaza (gameplay radius, read by the server) and the visual basin
+        // (read by the client). Dragging either one moves both, so a
+        // published map can't ship with the plaza and basin apart.
+        if (d.sel.kind === 'service' && d.sel.key === 'fountain' && state.doc.fountain) {
+          state.doc.fountain.x = r.x;
+          state.doc.fountain.y = r.y;
+        } else if (d.sel.kind === 'fountain' && state.doc.services.fountain) {
+          state.doc.services.fountain.x = r.x;
+          state.doc.services.fountain.y = r.y;
+        }
         markDirty();
         renderProps();
         draw();
@@ -842,7 +859,9 @@
     for (const name of ['top', 'bottom', 'left', 'right']) {
       if (!doc.bands.some((b) => b.band === name)) err(`missing ring band '${name}' — the game requires all four`);
     }
-    if (!doc.gates.length) err('no gates — a race needs at least one');
+    if (doc.gates.length < 2) {
+      err('a race course needs at least two gates — gate 0 is the start/finish line, plus at least one checkpoint');
+    }
     else if (!doc.gates.some((g) => g.kind === 'finish')) {
       warn('no finish gate — set one gate\'s kind to "finish" (gate 0 anchors the grid)');
     }
@@ -937,6 +956,14 @@
     }
     for (const n of doc.graph.nodes) {
       if (n.kind !== 'service') n.goal = '';
+    }
+    // the fountain is two entities at one point (services plaza + visual
+    // basin); if a path other than the paired drag ever moved one alone —
+    // the props panel, say — re-sync the basin to the plaza so a saved or
+    // published map can't ship them apart
+    if (doc.fountain && doc.services.fountain) {
+      doc.fountain.x = doc.services.fountain.x;
+      doc.fountain.y = doc.services.fountain.y;
     }
   }
 
