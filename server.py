@@ -26,6 +26,10 @@ from aiohttp import WSMsgType, web
 
 BASE = Path(__file__).resolve().parent
 
+# Built-in defaults: every course overrides these from its file (geometry) or
+# its manifest entry (max players) — see the Course class below. They are the
+# fallback a missing/corrupt course file boots on, exactly like the pre-registry
+# single-course server did.
 WORLD_W = 3200
 WORLD_H = 2400
 WALL = 150
@@ -45,10 +49,10 @@ AI_RR = 42
 CRASH_RADIUS = 650
 
 # ---- fountain plaza modes (§6 of PLAN.md) ----
-# Fallback plaza gate; overridden from assets/course.ldtk below when present.
+# Fallback plaza gate; a course file's services layer overrides it when present.
 FOUNTAIN_X, FOUNTAIN_Y, FOUNTAIN_R = 1600, 1200, 130
 # the dirt loop, clockwise — gate 0 is the finish / start line
-RACE_GATES = [(1400, 400), (2950, 400), (2950, 1800), (1600, 1800), (350, 1800), (350, 400)]
+_RACE_GATES_DEFAULT = [(1400, 400), (2950, 400), (2950, 1800), (1600, 1800), (350, 1800), (350, 400)]
 GATE_R = 90
 LAPS = 3
 GATE_MIN_GAP = 1.2      # seconds — anti-teleport sanity between gate passes
@@ -101,8 +105,8 @@ def _gust_scale(sx, sy, heading, x, y):
 
 # ---------------------------------------------------------------- road graph
 # The AI routing backbone (Phase B of the AI-brain work): the course's road
-# network as a directed graph, authored in assets/course.ldtk's roadgraph
-# layer (RoadNode / RoadEdge entities — see js/ldtk.js). This is an exact
+# network as a directed graph, authored in the course file's roadgraph layer
+# (RoadNode / RoadEdge entities — see js/ldtk.js). This is an exact
 # Python port of js/roadgraph.js (the BUGS.md parity rule): the patrol loop
 # is DERIVED by walking the through subgraph, errand routing is a directed
 # BFS over every edge (so a car never routes against traffic), and corner
@@ -459,12 +463,12 @@ def _graph_compile(g):
     }
 
 
-def _course_ldtk():
-    """Read course geometry from assets/course.ldtk — the same file the client
+def _course_ldtk(path):
+    """Read course geometry from one course file — the same file the client
     boots from (see js/ldtk.js and tools/make-course-ldtk.mjs). Entity centres
     are px + size/2 (point entities pivot at 0.5). Returns
     (gates, graph, w, h, wall, bands, spawns, fountain) or None on any
-    problem, in which case the built-in constants above stay in force. graph
+    problem, in which case the built-in constants stay in force for the course. graph
     is the roadgraph layer's {nodes, edges} or None when the layer is missing
     or empty (the caller then keeps the built-in default graph); an INVALID
     graph rejects the whole file, mirroring the client's applyCourse throw —
@@ -475,7 +479,6 @@ def _course_ldtk():
     layer has none); the caller then keeps _AI_DEFS_DEFAULT. fountain is the
     services layer's kind='fountain' InteractPoint as (x, y, radius) or None
     when missing or malformed; the caller then keeps FOUNTAIN_X/Y/R."""
-    path = BASE / "assets" / "course.ldtk"
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         level = data["levels"][0]
@@ -551,14 +554,15 @@ def _course_ldtk():
         if graph["nodes"]:
             ok, err = _graph_validate(graph)
             if not ok:
-                print(f"[course] assets/course.ldtk roadgraph invalid, "
+                print(f"[course] {path.name} roadgraph invalid, "
                       f"using built-in constants: {err}")
                 return None
         else:
             graph = None
-        # All four ring bands must be present: update_ai steers by
-        # ROAD_BANDS[:4] and the client refuses a course missing any ring
-        # band (js/world.js applyCourse), so fall back to the defaults.
+        # All four ring bands must be present: update_ai steers by the
+        # course's first four bands and the client refuses a course missing
+        # any ring band (js/world.js applyCourse), so fall back to the
+        # defaults.
         if not all(any(b[4] == n for b in bands)
                    for n in ("top", "bottom", "left", "right")):
             bands = []
@@ -577,42 +581,8 @@ def _course_ldtk():
             fountain,
         )
     except Exception as exc:  # missing/corrupt file: keep the defaults
-        print(f"[course] assets/course.ldtk unavailable, using built-in constants: {exc}")
+        print(f"[course] {path.name} unavailable, using built-in constants: {exc}")
         return None
-
-
-_course = _course_ldtk()
-_ldtk_bands = None
-_ldtk_spawns = None
-_ldtk_fountain = None
-_ldtk_graph = None
-if _course:
-    (RACE_GATES, _ldtk_graph, WORLD_W, WORLD_H, WALL,
-     _ldtk_bands, _ldtk_spawns, _ldtk_fountain) = _course
-    # Fountain plaza: take the parsed gate only when it is complete and its
-    # radius coerces cleanly (the field may serialize as int or float); any
-    # problem leaves the built-in FOUNTAIN_X/Y/R above in force.
-    if _ldtk_fountain:
-        try:
-            fx, fy, fr = _ldtk_fountain
-            fx, fy, fr = int(fx), int(fy), int(float(fr))
-            FOUNTAIN_X, FOUNTAIN_Y, FOUNTAIN_R = fx, fy, fr
-        except (TypeError, ValueError):
-            pass
-    print(f"[course] loaded assets/course.ldtk: {len(RACE_GATES)} gates, "
-          f"world {WORLD_W}x{WORLD_H}")
-
-# The compiled road graph: the file's roadgraph layer when it carries one,
-# the built-in default otherwise (an old file without the layer still boots).
-# .nodes is the ordered patrol loop the AI traffic drives; route()/exitRoute()
-# do the errand routing. Mirrors js/world.js AI_GRAPH (parity rule).
-AI_GRAPH_SOURCE = "file" if _ldtk_graph else "default"
-AI_GRAPH = _graph_compile(_ldtk_graph) if _ldtk_graph \
-    else _graph_compile(_ROAD_GRAPH_DEFAULT)
-# The patrol loop's coordinates — what update_ai aims at node by node.
-AI_WAYPOINTS = [(n["x"], n["y"]) for n in AI_GRAPH["nodes"]]
-print(f"[course] road graph: {AI_GRAPH_SOURCE}, "
-      f"{len(AI_GRAPH['nodes'])} loop nodes")
 
 # Service errands (§6 parity with the offline traffic brain): a car that runs
 # low on fuel or takes cannon damage breaks off patrol, drives to the gas pump
@@ -638,16 +608,16 @@ AI_FUEL_DRAIN = {
 AI_FUEL_DRAIN_DEFAULT = 0.006
 
 
-def _service_geometry(goal: str):
+def _service_geometry(course, goal: str):
     """Stop point / mouth / queue / exit route for one service errand goal,
-    all derived from the road graph. None when the map has no node for the
-    goal, or when its errand edge does not leave the patrol loop (validation
+    all derived from the course's road graph. None when the map has no node for
+    the goal, or when its errand edge does not leave the patrol loop (validation
     allows it): the car then keeps its fuel / damage rather than stranding
     itself in a dead-end driveway — the visible lesser evil."""
-    stop = AI_GRAPH["serviceNode"](goal)
+    stop = course.graph["serviceNode"](goal)
     if stop is None:
         return None
-    exit_ = AI_GRAPH["exitRoute"](stop["name"])
+    exit_ = course.graph["exitRoute"](stop["name"])
     if exit_ is None:
         return None
     mouth = exit_["mouth"]
@@ -659,29 +629,23 @@ def _service_geometry(goal: str):
         # mouth, i.e. behind the mouth on the approach (traffic flows into the
         # mouth along that segment) and clear of an exit's path — a queued car
         # sitting IN the mouth gets shoved by every exiting car.
-        "queue": _queue_standoff(mouth),
+        "queue": _queue_standoff(course, mouth),
         "exitRoute": [(p["x"], p["y"]) for p in exit_["route"]],
         # Patrol resumes one loop node past the exit route's rejoin point, in
         # the traffic direction (the old hardcoded ring assumed the four-corner
         # map).
-        "rejoinWp": (exit_["rejoinIdx"] + 1) % len(AI_GRAPH["nodes"]),
+        "rejoinWp": (exit_["rejoinIdx"] + 1) % len(course.graph["nodes"]),
     }
 
 
-def _queue_standoff(mouth):
-    prev = AI_GRAPH["nodes"][(AI_GRAPH["loopIdx"][mouth["name"]] - 1)
-                             % len(AI_GRAPH["nodes"])]
+def _queue_standoff(course, mouth):
+    nodes = course.graph["nodes"]
+    prev = nodes[(course.graph["loopIdx"][mouth["name"]] - 1) % len(nodes)]
     qdx = mouth["x"] - prev["x"]
     qdy = mouth["y"] - prev["y"]
     qlen = math.hypot(qdx, qdy) or 1.0
     return (mouth["x"] - qdx / qlen * 130.0,
             mouth["y"] - qdy / qlen * 130.0)
-
-
-AI_SERVICE = {
-    "repair": _service_geometry("repair"),
-    "refuel": _service_geometry("refuel"),
-}
 
 # Lane-indexed following (Phase A of the AI-brain work): cars hold a lateral
 # lane inside the 100 px ring band instead of stacking on the centerline.
@@ -717,18 +681,18 @@ AI_MERGE_MAX = 4.0        # s: bounded yield — the merge always eventually hap
 AI_MERGE_CRAWL = 0.12     # speed cap while yielding
 
 
-def _service_route(x: float, y: float, goal: str = "repair"):
-    """Loop route to a service stop's mouth: a directed BFS over the road
-    graph (never against traffic) starting from the loop node AHEAD of (x, y)
-    in the traffic direction — never one behind it, whose first leg would be a
-    U-turn fighting the road adhesion — up to but NOT including the stop
-    itself (the to_bay phase creeps the last leg in). Mirrors the client's
+def _service_route(x: float, y: float, course, goal: str = "repair"):
+    """Loop route to a service stop's mouth: a directed BFS over the course's
+    road graph (never against traffic) starting from the loop node AHEAD of
+    (x, y) in the traffic direction — never one behind it, whose first leg
+    would be a U-turn fighting the road adhesion — up to but NOT including the
+    stop itself (the to_bay phase creeps the last leg in). Mirrors the client's
     aiBuildRoute -> AI_GRAPH.route(); a car anywhere on the loop routes to the
     mouth without the old four-corner modular math."""
-    stop = AI_SERVICE.get(goal)
+    stop = course.service.get(goal)
     if not stop:
         return []
-    r = AI_GRAPH["route"](x, y, stop["name"])
+    r = course.graph["route"](x, y, stop["name"])
     pts = [(p["x"], p["y"]) for p in r["route"][:-1]]
     return pts or [stop["mouth"]]
 
@@ -753,15 +717,11 @@ def _ldtk_ai_defs(spawns):
     return [{"id": f"a{i}", **s} for i, s in enumerate(spawns)]
 
 
-AI_DEFS = _ldtk_ai_defs(_ldtk_spawns) if _ldtk_spawns else _AI_DEFS_DEFAULT
-if _ldtk_spawns:
-    print(f"[course] {len(AI_DEFS)} AI spawns from the traffic layer")
-
 # Dirt road bands, mirroring js/world.js roadBands() (ring + driveways +
 # fountain spurs). Used by the road-adhesion term in update_ai. Built-in
 # fallback; the .ldtk roads layer overrides it when it parses (see
 # _course_ldtk). The first four entries MUST be the ring bands: update_ai
-# reads ROAD_BANDS[:4] for adhesion and lane logic.
+# reads the course's first four bands for adhesion and lane logic.
 _ROAD_BANDS_DEFAULT = [
     (300, 350, 2700, 100),    # top ring road
     (300, 1750, 2700, 100),   # bottom ring road
@@ -786,25 +746,21 @@ def _ldtk_road_bands(parsed):
     return [b[:4] for b in ring + rest]
 
 
-ROAD_BANDS = _ldtk_road_bands(_ldtk_bands) if _ldtk_bands else _ROAD_BANDS_DEFAULT
-if _ldtk_bands:
-    print(f"[course] {len(ROAD_BANDS)} road bands from the roads layer")
-
-
-def road_at(x, y):
-    """True when (x, y) sits on a dirt band (ring, driveways, plaza)."""
+def road_at(course, x, y):
+    """True when (x, y) sits on one of the course's dirt bands (ring,
+    driveways, plaza)."""
     return any(bx <= x <= bx + bw and by <= y <= by + bh
-               for bx, by, bw, bh in ROAD_BANDS)
+               for bx, by, bw, bh in course.bands)
 
 
-def _ring_frame(x, y):
-    """Nearest ring band (ROAD_BANDS[:4]) and its traffic frame: the nearest
+def _ring_frame(course, x, y):
+    """Nearest ring band (course.bands[:4]) and its traffic frame: the nearest
     centerline point, the canonical clockwise travel direction, and the
     distance to it. right = (-dir_y, dir_x) points at the ring's inside
     (clockwise loop + right-hand traffic), which is how the lane offsets are
     measured. Returns None when no ring band is near."""
     best, best_d, cx, cy = None, float("inf"), x, y
-    for bx, by, bw, bh in ROAD_BANDS[:4]:
+    for bx, by, bw, bh in course.bands[:4]:
         horiz = bw >= bh
         pcx = min(max(x, bx), bx + bw) if horiz else bx + bw / 2
         pcy = by + bh / 2 if horiz else min(max(y, by), by + bh)
@@ -815,22 +771,28 @@ def _ring_frame(x, y):
         return None
     bx, by, _bw, _bh = best
     horiz = _bw >= _bh
-    dir_x = (1 if by < WORLD_H / 2 else -1) if horiz else 0
-    dir_y = 0 if horiz else (-1 if bx < WORLD_W / 2 else 1)
+    dir_x = (1 if by < course.h / 2 else -1) if horiz else 0
+    dir_y = 0 if horiz else (-1 if bx < course.w / 2 else 1)
     return best, cx, cy, dir_x, dir_y, best_d
 
-# Staging grid (§6.3): a 2x5 formation on the top road facing east (the race
-# direction). Rows sit inside the road band (y 350..450), columns are 35 px
-# apart so staged cars never overlap each other's collision radius. The whole
-# formation sits BEHIND the start/finish band (x 1384..1416, centred on the
-# G0 line at x 1400): the front column's nose stops ~20 px short of it, so
-# staged cars line up before the line like a real grid instead of straddling
-# it (the old columns at x 1435/1470 started the race past the line).
-GRID = [(1210 + 35 * col, row_y, math.pi / 2)
-        for row_y in (375, 425) for col in range(5)]
+# Built-in staging grid (§6.3): a 2x5 formation on the top road facing east
+# (the race direction). Rows sit inside the road band (y 350..450), columns
+# are 35 px apart so staged cars never overlap each other's collision radius.
+# The whole formation sits BEHIND the start/finish band (x 1384..1416,
+# centred on the G0 line at x 1400): the front column's nose stops ~20 px
+# short of it, so staged cars line up before the line like a real grid instead
+# of straddling it (the old columns at x 1435/1470 started the race past the
+# line). A course normally DERIVES its grid from its own gate 0 + ring band
+# (Course._derive_grid, PLAN.md §15); this is the fallback formation for a
+# course whose gate 0 does not sit on a ring band.
+_GRID_DEFAULT = [(1210 + 35 * col, row_y, math.pi / 2)
+                 for row_y in (375, 425) for col in range(5)]
 
-# Ten spawn points spread around the loop, kept clear of the AI spawn spots.
-SPAWNS = [
+# Ten player spawn points spread around the loop, kept clear of the AI spawn
+# spots. Hand-picked per course: no course file carries player spawns yet, so
+# every course uses this built-in ring until the creator (PLAN.md §15 Phase 2)
+# grows its own spawn placement.
+_SPAWNS_DEFAULT = [
     (550, 400, math.pi / 2),
     (1300, 400, math.pi / 2),
     (2100, 400, math.pi / 2),
@@ -842,6 +804,153 @@ SPAWNS = [
     (350, 1700, 0),
     (350, 600, 0),
 ]
+
+
+class Course:
+    """One registered course: its manifest entry + parsed geometry + everything
+    derived from it (road graph, service errands, staging grid).
+
+    Built once per course id and cached (ROOMS / get_room), so a room's second
+    joiner reuses the same parse instead of re-reading the file. Every field
+    mirrors a client world() constant — tools/check-parity.mjs diffs them
+    against js/world.js. When the course file is missing, corrupt or partial,
+    the built-in defaults stay in force field by field, exactly like the
+    pre-registry single-course server did (and for the same reasons: a half-
+    applied course whose routing disagrees between sides is worse than
+    falling back)."""
+
+    def __init__(self, entry: dict):
+        self.id = str(entry["id"])
+        self.name = str(entry.get("name") or self.id)
+        self.author = str(entry.get("author") or "")
+        self.file = str(entry["file"])
+        try:
+            self.max_players = max(1, int(entry.get("max") or MAX_PLAYERS))
+        except (TypeError, ValueError):
+            self.max_players = MAX_PLAYERS
+
+        # ---- geometry: the course file when it parses, built-in defaults
+        # otherwise (source flags say which side won, for the parity dump)
+        self.gates = _RACE_GATES_DEFAULT
+        self.w, self.h, self.wall = WORLD_W, WORLD_H, WALL
+        self.bands = _ROAD_BANDS_DEFAULT
+        self.ai_defs = _AI_DEFS_DEFAULT
+        self.fountain = (FOUNTAIN_X, FOUNTAIN_Y, FOUNTAIN_R)
+        self.source = {"course": False, "bands": False,
+                       "spawns": False, "fountain": False}
+        parsed = _course_ldtk(COURSES_DIR / self.file)
+        if parsed:
+            gates, graph, w, h, wall, bands, spawns, fountain = parsed
+            self.gates = list(gates)
+            self.w, self.h, self.wall = w, h, wall
+            self.source["course"] = True
+            if bands:
+                self.bands = _ldtk_road_bands(bands)
+                self.source["bands"] = True
+            if spawns:
+                self.ai_defs = _ldtk_ai_defs(spawns)
+                self.source["spawns"] = True
+            if fountain:
+                # take the parsed gate only when it is complete and its radius
+                # coerces cleanly (the field may serialize as int or float);
+                # any problem leaves the built-in plaza in force
+                try:
+                    fx, fy, fr = (int(fountain[0]), int(fountain[1]),
+                                  int(float(fountain[2])))
+                    self.fountain = (fx, fy, fr)
+                    self.source["fountain"] = True
+                except (TypeError, ValueError):
+                    pass
+            print(f"[course] {self.file}: {len(self.gates)} gates, "
+                  f"world {self.w}x{self.h}")
+
+        # ---- derived: road graph (file's roadgraph layer when valid, the
+        # built-in default otherwise), service errands, staging grid
+        self.graph = _graph_compile(parsed[1]) if parsed and parsed[1] \
+            else _DEFAULT_GRAPH
+        self.graph_source = "file" if parsed and parsed[1] else "default"
+        self.waypoints = [(n["x"], n["y"]) for n in self.graph["nodes"]]
+        self.service = {
+            "repair": _service_geometry(self, "repair"),
+            "refuel": _service_geometry(self, "refuel"),
+        }
+        self.grid = self._derive_grid()
+        # Player spawn points: no course file carries them yet (§15 Phase 2
+        # grows its own placement), so every course uses the built-in ring.
+        self.spawns = _SPAWNS_DEFAULT
+        print(f"[course] {self.id}: road graph {self.graph_source}, "
+              f"{len(self.graph['nodes'])} loop nodes, "
+              f"{len(self.ai_defs)} AI spawns")
+
+    def _derive_grid(self):
+        """Staging grid (§6.3), derived from the course's own gate 0 + ring
+        band (PLAN.md §15): two rows 25 px either side of the band's centreline
+        (inside the 100 px band), five columns 35 px apart along the traffic
+        direction BEHIND the start/finish line, the front column's nose ~20 px
+        short of it so staged cars line up before the line instead of
+        straddling it. Heading is the band's canonical clockwise travel
+        direction in the §15 convention (forward = (sin h, -cos h)). Falls
+        back to the built-in Dust Valley formation when gate 0 does not sit on
+        a ring band."""
+        gate = self.gates[0]
+        frame = _ring_frame(self, gate[0], gate[1])
+        if frame is None:
+            return list(_GRID_DEFAULT)
+        band, _cx, _cy, dir_x, dir_y, _dist = frame
+        bx, by, bw, bh = band
+        if bw >= bh:  # horizontal ring road: travel along x, rows across y
+            if not (bx <= gate[0] <= bx + bw and by <= gate[1] <= by + bh):
+                return list(_GRID_DEFAULT)
+            along, centre = gate[0], by + bh / 2
+        else:
+            if not (by <= gate[1] <= by + bh and bx <= gate[0] <= bx + bw):
+                return list(_GRID_DEFAULT)
+            along, centre = gate[1], bx + bw / 2
+        # front column 50 px short of the line, then one column back per slot
+        cols = [along - 50 - 35 * j for j in (4, 3, 2, 1, 0)]
+        heading = math.atan2(dir_x, -dir_y)
+        return [(x, y, heading) for y in (centre - 25, centre + 25)
+                for x in cols]
+
+
+# ---------------------------------------------------------------- course registry
+# assets/courses/: one .ldtk per course + a courses.json manifest
+# ({courses: [{id, name, author, file, preview, max?}]}). The manifest is the
+# join form's map list (client fetches it too) and the room table's key set;
+# an unknown course id is refused at join.
+COURSES_DIR = BASE / "assets" / "courses"
+
+
+def _load_manifest():
+    """Registry entries from courses.json. A missing/unreadable manifest
+    degrades to the single built-in dust-valley entry (the old one-course
+    server) rather than refusing every join."""
+    try:
+        raw = json.loads((COURSES_DIR / "courses.json").read_text("utf-8"))
+        entries = [e for e in raw.get("courses", [])
+                   if isinstance(e, dict) and e.get("id") and e.get("file")]
+        if entries:
+            return entries
+        print("[courses] manifest lists no courses, using built-in "
+              "dust-valley", flush=True)
+    except (OSError, ValueError) as exc:
+        print(f"[courses] manifest unusable, using built-in dust-valley: "
+              f"{exc}", flush=True)
+    return [{"id": "dust-valley", "name": "Dust Valley",
+             "author": "Lightning Racer", "file": "dust-valley.ldtk",
+             "preview": "#d4a56a", "max": MAX_PLAYERS}]
+
+
+COURSES = _load_manifest()
+COURSE_BY_ID = {c["id"]: Course(c) for c in COURSES}
+# Lazy room cache: course id -> Game, built on first join (get_room). Rooms
+# outlive empty lobbies so AI traffic keeps patrolling between sessions.
+ROOMS: dict[str, "Game"] = {}
+
+# Set by start_background from create_app(dev=...): copied onto every room as
+# it is built, enabling the {t:'aidev'} probe hook (see handle_aidev).
+DEV_MODE = False
+
 
 VALID_CARS = {"car_comet", "car_boulder", "car_mosey", "car_ridge", "car_sparkle", "car_blaze"}
 
@@ -905,13 +1014,14 @@ class Player:
         "pos", "gate", "lap", "fin", "ft", "arrived", "last_gate_at",
     )
 
-    def __init__(self, player_id: str, name: str, car: str, slot: int, ws):
+    def __init__(self, player_id: str, name: str, car: str, slot: int, ws,
+                 course: Course):
         self.id = player_id
         self.name = name
         self.car = car
         self.slot = slot
         self.ws = ws
-        self.x, self.y, self.heading = SPAWNS[slot]
+        self.x, self.y, self.heading = course.spawns[slot]
         self.vx = 0.0
         self.vy = 0.0
         self.joined = False
@@ -955,13 +1065,19 @@ class Player:
 
 
 class Game:
-    def __init__(self):
+    """One course's room: its own player roster, AI traffic and fountain-mode
+    state, all bound to one Course's geometry. Rooms are built lazily by
+    get_room on first join and ticked together by rooms_tick_loop."""
+
+    def __init__(self, course: Course):
+        self.course = course
+        self.max_players = course.max_players
         self.players: dict[str, Player] = {}
         self.ai = []
-        # set by start_background from create_app(dev=...): enables the
-        # {t:'aidev'} probe hook (see handle_aidev)
+        # copied from DEV_MODE by get_room when the room is built: enables
+        # the {t:'aidev'} probe hook (see handle_aidev)
         self.dev = False
-        for definition in AI_DEFS:
+        for definition in course.ai_defs:
             ai = dict(definition)
             ai.update({
                 "x": float(ai["x"]),
@@ -1006,7 +1122,7 @@ class Game:
         self.mode: str | None = None
         self.mode_phase: str | None = None
         self.mode_at = 0.0          # monotonic time the mode started
-        self.stage_slots: dict[str, int] = {}   # player id -> GRID index
+        self.stage_slots: dict[str, int] = {}   # player id -> grid index
         self.stage_deadline = 0.0   # 20 s to fill the grid, then countdown
         self.countdown_end = 0.0    # monotonic time of GO
         self.countdown_shown = 0    # last integer broadcast (anti-dup)
@@ -1022,21 +1138,21 @@ class Game:
     # ------------------------------------------------------------- roster
 
     def add_player(self, ws, raw_name, car: str):
-        if len(self.players) >= MAX_PLAYERS:
+        if len(self.players) >= self.max_players:
             return None
         used = {p.name.lower() for p in self.players.values()}
         name = unique_name(sanitize_name(raw_name), used)
-        slot = next(i for i in range(MAX_PLAYERS) if i not in self.used_slots)
+        slot = next(i for i in range(self.max_players) if i not in self.used_slots)
         player_id = f"p{self.next_id}"
         self.next_id += 1
-        player = Player(player_id, name, car, slot, ws)
+        player = Player(player_id, name, car, slot, ws, self.course)
         self.players[player_id] = player
         self.used_slots.add(slot)
         # mid-race joiner (§6.3): auto-marked arrived and handed a free grid
         # slot when one exists, so they simply flow into the running race
         if self.mode == "race" and self.stage_slots:
             used = set(self.stage_slots.values())
-            free = [i for i in range(len(GRID)) if i not in used]
+            free = [i for i in range(len(self.course.grid)) if i not in used]
             if free:
                 self.stage_slots[player_id] = free[0]
                 player.arrived = True
@@ -1068,8 +1184,9 @@ class Game:
             "name": player.name,
             "car": player.car,
             "slot": player.slot,
+            "course": self.course.id,
             "online": online,
-            "max": MAX_PLAYERS,
+            "max": self.max_players,
             "spawn": {
                 "x": round(player.x, 1),
                 "y": round(player.y, 1),
@@ -1178,7 +1295,7 @@ class Game:
         for pid, index in self.stage_slots.items():
             by_index.setdefault(index, pid)
         for index in sorted(by_index):
-            gx, gy, gh = GRID[index]
+            gx, gy, gh = self.course.grid[index]
             pid = by_index[index]
             rows.append({"id": pid, "x": gx, "y": gy, "heading": gh})
         return rows
@@ -1194,8 +1311,9 @@ class Game:
 
     def progress(self, p: Player) -> int:
         """Race standing key: laps done, then gates passed this lap. Gate 0 is
-        the finish line, so reaching it counts as all six gates for the lap."""
-        return (p.lap - 1) * 6 + (6 if p.gate == 0 else p.gate)
+        the finish line, so reaching it counts as every gate of the lap."""
+        gates = len(self.course.gates)
+        return (p.lap - 1) * gates + (gates if p.gate == 0 else p.gate)
 
     def _reset_race_fields(self, p: Player, now: float):
         # the grid sits behind the start/finish band, but its front columns
@@ -1213,7 +1331,7 @@ class Game:
         racers = self.joined_players()
         if len(racers) < 2:
             return
-        indices = random.sample(range(len(GRID)), len(racers))
+        indices = random.sample(range(len(self.course.grid)), len(racers))
         self.stage_slots = {p.id: indices[i] for i, p in enumerate(racers)}
         self.mode = "race"
         self.mode_phase = "stage"
@@ -1274,7 +1392,8 @@ class Game:
         action = data.get("action")
         now = time.monotonic()
         # only someone actually at the fountain may drive the modes
-        if math.hypot(player.x - FOUNTAIN_X, player.y - FOUNTAIN_Y) > FOUNTAIN_R:
+        fx, fy, fr = self.course.fountain
+        if math.hypot(player.x - fx, player.y - fy) > fr:
             return
         if action == "start":
             if self.mode is not None:
@@ -1316,7 +1435,7 @@ class Game:
             return
         for ai in self.ai:
             ai["fuel"] = float(fuel)
-        refuel = AI_SERVICE["refuel"]
+        refuel = self.course.service["refuel"]
         await self.send(player.ws, {
             "t": "aidev_ack",
             "fuel": float(fuel),
@@ -1327,8 +1446,8 @@ class Game:
         """Relay a cannon blast, sanity-clamped near the shooter, skipping them."""
         if not player.joined or not isinstance(data, dict):
             return
-        x = clamp(number(data.get("x"), player.x), 0.0, float(WORLD_W))
-        y = clamp(number(data.get("y"), player.y), 0.0, float(WORLD_H))
+        x = clamp(number(data.get("x"), player.x), 0.0, float(self.course.w))
+        y = clamp(number(data.get("y"), player.y), 0.0, float(self.course.h))
         dx, dy = x - player.x, y - player.y
         distance = math.hypot(dx, dy)
         if distance > BLAST_SANITY:
@@ -1362,8 +1481,8 @@ class Game:
         shooter, same spirit as handle_blast."""
         if not player.joined or not isinstance(data, dict):
             return
-        x = clamp(number(data.get("x"), player.x), 0.0, float(WORLD_W))
-        y = clamp(number(data.get("y"), player.y), 0.0, float(WORLD_H))
+        x = clamp(number(data.get("x"), player.x), 0.0, float(self.course.w))
+        y = clamp(number(data.get("y"), player.y), 0.0, float(self.course.h))
         vx = clamp(number(data.get("vx"), 0.0), -900.0, 900.0)
         vy = clamp(number(data.get("vy"), 0.0), -900.0, 900.0)
         dx, dy = x - player.x, y - player.y
@@ -1380,7 +1499,8 @@ class Game:
     # ------------------------------------------------------------- mode ticks
 
     async def update_mode(self, now: float):
-        """Per-tick mode arbitration, called from tick_loop after contacts."""
+        """Per-tick mode arbitration, called from the room tick after
+        contacts."""
         if self.mode is None:
             return
         if len(self.joined_players()) < 2:
@@ -1406,7 +1526,7 @@ class Game:
         for p in racers:
             if p.arrived:
                 continue
-            gx, gy, _ = GRID[self.stage_slots[p.id]]
+            gx, gy, _ = self.course.grid[self.stage_slots[p.id]]
             if math.hypot(p.x - gx, p.y - gy) <= STAGE_ARRIVE_R:
                 p.arrived = True
             else:
@@ -1444,7 +1564,7 @@ class Game:
                 break   # first finisher ended it — no more gate checks
             if p.fin or now - p.last_gate_at < GATE_MIN_GAP:
                 continue
-            gx, gy = RACE_GATES[p.gate]
+            gx, gy = self.course.gates[p.gate]
             if math.hypot(p.x - gx, p.y - gy) > GATE_R:
                 continue
             p.last_gate_at = now
@@ -1459,7 +1579,7 @@ class Game:
                 else:
                     p.gate = 1
             else:
-                p.gate = (p.gate + 1) % len(RACE_GATES)
+                p.gate = (p.gate + 1) % len(self.course.gates)
 
         # live standings: finishers by time, then everyone by progress
         def standing(p):
@@ -1526,8 +1646,9 @@ class Game:
     def handle_state(self, player: Player, data):
         if not player.joined or not isinstance(data, dict):
             return
-        player.x = clamp(number(data.get("x"), player.x), WALL + PLAYER_RADIUS, WORLD_W - WALL - PLAYER_RADIUS)
-        player.y = clamp(number(data.get("y"), player.y), WALL + PLAYER_RADIUS, WORLD_H - WALL - PLAYER_RADIUS)
+        course = self.course
+        player.x = clamp(number(data.get("x"), player.x), course.wall + PLAYER_RADIUS, course.w - course.wall - PLAYER_RADIUS)
+        player.y = clamp(number(data.get("y"), player.y), course.wall + PLAYER_RADIUS, course.h - course.wall - PLAYER_RADIUS)
         player.heading = wrap_angle(number(data.get("heading"), player.heading))
         player.vx = clamp(number(data.get("vx"), player.vx), -1000, 1000)
         player.vy = clamp(number(data.get("vy"), player.vy), -1000, 1000)
@@ -1581,18 +1702,18 @@ class Game:
             # without the matching service node never triggers that errand.
             if svc is None:
                 kind = None
-                if ai["fuel"] < AI_FUEL_TRIGGER and AI_SERVICE["refuel"]:
+                if ai["fuel"] < AI_FUEL_TRIGGER and self.course.service["refuel"]:
                     kind = "refuel"
-                elif ai["damage"] >= AI_SERVICE_DAMAGE and AI_SERVICE["repair"]:
+                elif ai["damage"] >= AI_SERVICE_DAMAGE and self.course.service["repair"]:
                     kind = "repair"
                 if kind is not None:
                     ai["service"] = svc = {
                         "kind": kind,
                         "phase": "to_mech",
-                        "route": _service_route(ai["x"], ai["y"], kind),
+                        "route": _service_route(ai["x"], ai["y"], self.course, kind),
                         "i": 0,
                     }
-            geom = AI_SERVICE[svc["kind"]] if svc is not None else None
+            geom = self.course.service[svc["kind"]] if svc is not None else None
             cap = 1.0        # service speed gate, folded into the target
             hold = False     # brake to a stop near the target (bay / queue)
             in_bay = False   # bay manoeuvring: no ring adhesion, tight caps
@@ -1731,12 +1852,13 @@ class Game:
             if svc is None:
                 # Patrol the derived loop node by node (mod guards a bad
                 # hand-edited wp field instead of crashing the tick)
-                wp = AI_WAYPOINTS[ai["wp"] % len(AI_WAYPOINTS)]
+                waypoints = self.course.waypoints
+                wp = waypoints[ai["wp"] % len(waypoints)]
                 dx = wp[0] - ai["x"]
                 dy = wp[1] - ai["y"]
                 if math.hypot(dx, dy) < 60:
-                    ai["wp"] = (ai["wp"] + 1) % len(AI_WAYPOINTS)
-                    wp = AI_WAYPOINTS[ai["wp"]]
+                    ai["wp"] = (ai["wp"] + 1) % len(waypoints)
+                    wp = waypoints[ai["wp"]]
                     dx = wp[0] - ai["x"]
                     dy = wp[1] - ai["y"]
 
@@ -1750,17 +1872,18 @@ class Game:
             # band's centerline AND pointing along it.
             if ai.get("adhere") is None:
                 ai["adhere"] = False
-            if not in_bay and not road_at(ai["x"], ai["y"]) and ai["speed"] > 20:
+            if not in_bay and not road_at(self.course, ai["x"], ai["y"]) and ai["speed"] > 20:
                 ai["adhere"] = True
             adhering = False
             if ai["adhere"] and not in_bay:
-                # Ring bands only (ROAD_BANDS[0:4]): driveways and the plaza
+                # Ring bands only (the course's first four bands): driveways
+                # and the plaza
                 # spurs are road terrain anyway, so a car standing on them
                 # never latches, and only the ring has a traffic direction.
                 # Aim at the nearest centerline point (not the edge —
                 # steering to the edge leaves the car riding the boundary).
                 best, best_d, horiz, band = None, float("inf"), True, None
-                for bx, by, bw, bh in ROAD_BANDS[:4]:
+                for bx, by, bw, bh in self.course.bands[:4]:
                     if bw >= bh:
                         cx = min(max(ai["x"], bx), bx + bw)
                         cy = by + bh / 2
@@ -1776,7 +1899,7 @@ class Game:
                 if best is not None:
                     # Canonical clockwise heading for this band: top road
                     # east, right road south, bottom road west, left road
-                    # north (AI_WAYPOINTS run clockwise). Merging along it —
+                    # north (the patrol loop runs clockwise). Merging along it —
                     # never perpendicular to the road, and never along the
                     # waypoint aim or the car's own facing — kills both
                     # failure modes found on the client: the serpentine limit
@@ -1784,12 +1907,12 @@ class Game:
                     # along-road aim then swung the car back across the band)
                     # and the backwards merge (a knocked-over car facing
                     # against traffic crawled the centerline in reverse).
-                    dir_x = (1 if band[1] < WORLD_H / 2 else -1) if horiz else 0
-                    dir_y = 0 if horiz else (-1 if band[0] < WORLD_W / 2 else 1)
+                    dir_x = (1 if band[1] < self.course.h / 2 else -1) if horiz else 0
+                    dir_y = 0 if horiz else (-1 if band[0] < self.course.w / 2 else 1)
                     canon = math.atan2(dir_x, -dir_y)
                     lat = abs(ai["y"] - best[1]) if horiz else abs(ai["x"] - best[0])
                     align_err = abs(wrap_angle(canon - ai["heading"]))
-                    if lat < 18 and align_err < 0.55 and road_at(ai["x"], ai["y"]):
+                    if lat < 18 and align_err < 0.55 and road_at(self.course, ai["x"], ai["y"]):
                         ai["adhere"] = False  # settled back in the lane
                     else:
                         adhering = True
@@ -1824,7 +1947,7 @@ class Game:
             frame = None
             lat = 0.0
             if svc is None and not adhering:
-                fr = _ring_frame(ai["x"], ai["y"])
+                fr = _ring_frame(self.course, ai["x"], ai["y"])
                 if fr is not None and fr[5] <= AI_LANE_RANGE:
                     frame = fr
                     _, fcx, fcy, fdir_x, fdir_y, _ = fr
@@ -1893,7 +2016,7 @@ class Game:
             # easing hold the distance instead.
             if avoid != 0.0:
                 near_band, near_d, near_horiz = None, float("inf"), True
-                for bx, by, bw, bh in ROAD_BANDS[:4]:
+                for bx, by, bw, bh in self.course.bands[:4]:
                     if bw >= bh:
                         cx = min(max(ai["x"], bx), bx + bw)
                         cy = by + bh / 2
@@ -1929,8 +2052,8 @@ class Game:
                 # holds its committed lane. The lane-keeper below still
                 # steers toward it, so a car mid-change finishes the change
                 # instead of freezing between the lanes.
-                no_pass = (AI_GRAPH["mergeDist"](ai["x"], ai["y"]) < AI_NO_PASS_MERGE
-                           or AI_GRAPH["sharpDist"](ai["x"], ai["y"]) < AI_NO_PASS_CORNER)
+                no_pass = (self.course.graph["mergeDist"](ai["x"], ai["y"]) < AI_NO_PASS_MERGE
+                           or self.course.graph["sharpDist"](ai["x"], ai["y"]) < AI_NO_PASS_CORNER)
                 if not no_pass:
                     here = blocked_home if ai["laneTarget"] > 0 else blocked_away
                     there = blocked_away if ai["laneTarget"] > 0 else blocked_home
@@ -2208,33 +2331,45 @@ class Game:
 
     # ------------------------------------------------------------- loop
 
-    async def tick_loop(self):
-        # A single bad tick must never kill the loop: if the task died the
-        # server would keep accepting connections but stop sending snapshots,
-        # and every client would hang waiting for state that never arrives
-        # (seen as concurrent MP probe timeouts). Log throttled tracebacks
-        # and carry on.
-        last_err = None
-        err_count = 0
-        while True:
-            started = time.monotonic()
-            now = started
+    async def tick_once(self, now: float):
+        """One room's tick: AI + crash broadcasts + contacts + mode
+        arbitration + snapshot broadcast. Driven by rooms_tick_loop, which
+        runs every live room each tick."""
+        self.update_ai(TICK_DT, now)
+        for crash in self.crash_queue:
+            await self.broadcast_crash(*crash)
+        self.crash_queue.clear()
+        await self.resolve_contacts(now)
+        await self.update_mode(now)
+        await self.broadcast()
+
+
+async def rooms_tick_loop():
+    """The single driver: every tick, run every live room's pass. Rooms are
+    built lazily on first join (get_room), so this only sees courses someone
+    actually drove onto. A bad room must never kill the driver: if the task
+    died the server would keep accepting connections but stop sending
+    snapshots, and every client would hang waiting for state that never
+    arrives (seen as concurrent MP probe timeouts). Log throttled tracebacks
+    per room and carry on."""
+    last_err: dict[str, str] = {}
+    err_count: dict[str, int] = {}
+    while True:
+        started = time.monotonic()
+        now = started
+        for course_id, game in list(ROOMS.items()):
             try:
-                self.update_ai(TICK_DT, now)
-                for crash in self.crash_queue:
-                    await self.broadcast_crash(*crash)
-                self.crash_queue.clear()
-                await self.resolve_contacts(now)
-                await self.update_mode(now)
-                await self.broadcast()
+                await game.tick_once(now)
             except Exception:
-                err_count += 1
+                err_count[course_id] = err_count.get(course_id, 0) + 1
                 exc = traceback.format_exc()
-                if exc != last_err or err_count % 600 == 1:
-                    last_err = exc
-                    print(f"[tick] error (x{err_count}):\n{exc}", flush=True)
-            elapsed = time.monotonic() - started
-            await asyncio.sleep(max(0.001, TICK_DT - elapsed))
+                if (exc != last_err.get(course_id)
+                        or err_count[course_id] % 600 == 1):
+                    last_err[course_id] = exc
+                    print(f"[tick:{course_id}] error "
+                          f"(x{err_count[course_id]}):\n{exc}", flush=True)
+        elapsed = time.monotonic() - started
+        await asyncio.sleep(max(0.001, TICK_DT - elapsed))
 
 
 # ---------------------------------------------------------------- web handlers
@@ -2286,30 +2421,60 @@ async def webgl_report(request):
     return web.json_response({"ok": True, "logged": stamp})
 
 
+async def send_ws(ws, payload):
+    """Send one message to a raw socket — for the pre-join errors that happen
+    before a room (and its Game.send) exists."""
+    with suppress(Exception):
+        await ws.send_str(compact(payload))
+
+
+def get_room(course_id: str) -> "Game":
+    """The room for a course, built (with its AI roster) on first join. The
+    Course itself was parsed once at import from the manifest; rooms persist
+    after their lobby empties so AI traffic keeps patrolling."""
+    room = ROOMS.get(course_id)
+    if room is None:
+        room = Game(COURSE_BY_ID[course_id])
+        room.dev = DEV_MODE
+        ROOMS[course_id] = room
+        print(f"[room]  {course_id}: opened with {len(room.ai)} AI, "
+              f"max {room.max_players}", flush=True)
+    return room
+
+
 async def websocket_handler(request):
-    game: Game = request.app["game"]
     ws = web.WebSocketResponse(heartbeat=30, max_msg_size=2048)
     await ws.prepare(request)
 
     player = None
+    game: Game | None = None
     try:
         first = await asyncio.wait_for(ws.receive(), timeout=10)
         if first.type != WSMsgType.TEXT:
-            await game.send(ws, {"t": "error", "message": "join required"})
+            await send_ws(ws, {"t": "error", "message": "join required"})
             return ws
 
         try:
             join = json.loads(first.data)
         except (TypeError, ValueError):
-            await game.send(ws, {"t": "error", "message": "bad join"})
+            await send_ws(ws, {"t": "error", "message": "bad join"})
             return ws
 
         if not isinstance(join, dict) or join.get("t") != "join":
-            await game.send(ws, {"t": "error", "message": "join required"})
+            await send_ws(ws, {"t": "error", "message": "join required"})
             return ws
 
-        if len(game.players) >= MAX_PLAYERS:
-            await game.send(ws, {"t": "full", "max": MAX_PLAYERS})
+        # §15 Phase 1: the join picks the course; an unknown id is refused
+        # before a room is even built.
+        course_id = join.get("course")
+        if not isinstance(course_id, str) or course_id not in COURSE_BY_ID:
+            await send_ws(ws, {"t": "error", "message": "unknown course"})
+            await ws.close(code=4000, message=b"unknown course")
+            return ws
+        game = get_room(course_id)
+
+        if len(game.players) >= game.max_players:
+            await game.send(ws, {"t": "full", "max": game.max_players})
             await ws.close(code=4000, message=b"full")
             return ws
 
@@ -2318,12 +2483,13 @@ async def websocket_handler(request):
             car = "car_comet"
         player = game.add_player(ws, join.get("name"), car)
         if player is None:
-            await game.send(ws, {"t": "full", "max": MAX_PLAYERS})
+            await game.send(ws, {"t": "full", "max": game.max_players})
             return ws
 
         await game.send(ws, game.welcome(player))
         player.joined = True
-        print(f"[join]  {player.name} ({player.id}) — {len(game.players)}/{MAX_PLAYERS}", flush=True)
+        print(f"[join]  {player.name} ({player.id}) course {course_id} — "
+              f"{len(game.players)}/{game.max_players}", flush=True)
 
         async for message in ws:
             if message.type == WSMsgType.TEXT:
@@ -2346,23 +2512,24 @@ async def websocket_handler(request):
             elif message.type == WSMsgType.ERROR:
                 break
     except asyncio.TimeoutError:
-        await game.send(ws, {"t": "error", "message": "join timeout"})
+        await send_ws(ws, {"t": "error", "message": "join timeout"})
     except Exception as error:  # keep one bad client from killing the server
         print(f"[error] {error!r}", flush=True)
     finally:
-        if player is not None:
+        if player is not None and game is not None:
             game.remove_player(player)
-            print(f"[leave] {player.name} ({player.id}) — {len(game.players)}/{MAX_PLAYERS}", flush=True)
+            print(f"[leave] {player.name} ({player.id}) course "
+                  f"{game.course.id} — {len(game.players)}/{game.max_players}",
+                  flush=True)
         with suppress(Exception):
             await ws.close()
     return ws
 
 
 async def start_background(app):
-    game = Game()
-    game.dev = bool(app.get("dev"))
-    app["game"] = game
-    app["tick_task"] = asyncio.create_task(game.tick_loop())
+    global DEV_MODE
+    DEV_MODE = bool(app.get("dev"))
+    app["tick_task"] = asyncio.create_task(rooms_tick_loop())
 
 
 async def stop_background(app):
@@ -2411,7 +2578,10 @@ def main():
     print(f"  LAN:   http://{lan_ip()}:{args.port}", flush=True)
     print(f"  webgl test: http://localhost:{args.port}/webgl-test.html", flush=True)
     print(f"  webgl reports: {WEBGL_REPORT_LOG.name} (+ console)", flush=True)
-    print(f"  max players: {MAX_PLAYERS}", flush=True)
+    for course in COURSES:
+        c = COURSE_BY_ID[course["id"]]
+        print(f"  course {c.id}: {c.name} — up to {c.max_players} drivers",
+              flush=True)
     if args.dev:
         print("  DEV MODE: aidev probe hook enabled", flush=True)
 

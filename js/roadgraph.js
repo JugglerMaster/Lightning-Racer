@@ -1,6 +1,6 @@
 // js/roadgraph.js
 // The AI routing backbone (Phase B of the AI-brain work): the course's road
-// network as a directed graph, authored in assets/course.ldtk's roadgraph
+// network as a directed graph, authored in the course file's roadgraph
 // layer. server.py mirrors every derivation here exactly (the BUGS.md parity
 // rule) and tools/check-parity.mjs diffs the derived loop + route tables on
 // both sides, so the two brains can never disagree about where roads go.

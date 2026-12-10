@@ -9,7 +9,7 @@
 //
 // Behavior (both modes): the car patrols the dirt road loop; when fuel or
 // damage runs low it routes itself to the gas pump or the mechanic shop over
-// the course's road graph (assets/course.ldtk roadgraph layer — directed BFS
+// the course's road graph (the course file's roadgraph layer — directed BFS
 // along the traffic flow, so it never drives against oncoming traffic) and
 // services the car automatically — stopping, holding interact, and leaving
 // once the job is done. Out of fuel anywhere except at the pump it calls the
@@ -23,7 +23,7 @@
 // Steering gain is divided by the seat's steering-sensitivity setting so the
 // tuning slider changes human feel without making the AI a bad driver.
 
-// The road graph is authored in assets/course.ldtk's roadgraph layer and
+// The road graph is authored in the course file's roadgraph layer and
 // compiled by js/roadgraph.js into the global AI_GRAPH (default: the built-in
 // graph in js/world.js). The patrol loop, routing, ahead-index and the
 // post-service exit all come from it — no node names or edge lists are

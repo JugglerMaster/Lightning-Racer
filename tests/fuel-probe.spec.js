@@ -104,7 +104,7 @@ test('player car burns gas with the engine running, and the AI refuels at the pu
       ack: null, error: null, done: null, closest: {},
     };
     const ws = new WebSocket(location.origin.replace(/^http/, 'ws') + '/ws');
-    ws.onopen = () => ws.send(JSON.stringify({ t: 'join', name: 'aidev-probe', car: 'car_comet' }));
+    ws.onopen = () => ws.send(JSON.stringify({ t: 'join', name: 'aidev-probe', car: 'car_comet', course: 'dust-valley' }));
     ws.onerror = () => { st.error = st.error || 'debug socket errored'; };
     ws.onclose = () => { st.error = st.error || 'debug socket closed early'; };
     ws.onmessage = (ev) => {

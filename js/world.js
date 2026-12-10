@@ -155,7 +155,7 @@ let DESERT_PROPS = [
 // of RoadNodes on road centrelines and RoadEdges (through = the patrol loop
 // through traffic drives; non-through = waypoint-only roads like driveways
 // that the loop never shortcuts through). No ring or corner-count assumed:
-// any topology works, and assets/course.ldtk's roadgraph layer overrides
+// any topology works, and the course file's roadgraph layer overrides
 // this default. js/roadgraph.js holds the shared derivation; server.py
 // mirrors it exactly (parity rule).
 const ROAD_GRAPH_DEFAULT = {
@@ -208,9 +208,10 @@ let AI_SPAWN = [
 ];
 
 // ---------------------------------------------------------------- LDtk course
-// assets/course.ldtk is the source of truth for the geometry above; js/ldtk.js
-// parses it and main.js calls applyCourse() at boot, before the first scene
-// runs. tools/make-course-ldtk.mjs regenerates the file from these constants.
+// The course file (assets/courses/*.ldtk, §15 registry) is the source of
+// truth for the geometry above; js/ldtk.js parses it and main.js calls
+// applyCourse() at boot, before the first scene runs.
+// tools/make-course-ldtk.mjs regenerates dust-valley from these constants.
 // If the fetch or parse fails, the constants above stand on their own.
 
 // Straight marking across the road at a gate (see the GATE_LINES notes):

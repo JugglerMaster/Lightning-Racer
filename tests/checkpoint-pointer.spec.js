@@ -157,6 +157,22 @@ test('checkpoint pointer: arrow tracks the next gate, hides near it, returns aft
   );
 
   // ---- phase 1: arrow visible, points at gate 1, distance readout ----
+  // Settle first: the staging magnet-glide docks the car positionally but
+  // approach velocity can carry it a few px after GO (it creeps until the
+  // handbrake/friction eat the residual), and the arrow is redrawn from the
+  // car position every frame — a creeping car desyncs the ±1 px float check
+  // from the read. Wait until the car has held still for ~250 ms.
+  await page.waitForFunction(() => {
+    const c = window.dustValley.scene.scenes[0].locals[0].player.container;
+    const s = (window.__carSettle || (window.__carSettle = { samples: [] }));
+    s.samples.push({ x: c.x, y: c.y, t: performance.now() });
+    if (s.samples.length > 6) s.samples.shift();
+    if (s.samples.length < 3) return false;
+    const a = s.samples[0];
+    const b = s.samples[s.samples.length - 1];
+    return Math.hypot(b.x - a.x, b.y - a.y) < 0.05 && b.t - a.t >= 200;
+  }, null, { polling: 50, timeout: 10000 });
+
   let st = await pointerState(page);
   expect(st.gate, 'grid presets gate 1').toBe(1);
   expect(st.visible, 'arrow visible at race start').toBe(true);
@@ -174,8 +190,12 @@ test('checkpoint pointer: arrow tracks the next gate, hides near it, returns aft
 
   // ---- phase 2: hidden within the ~120 px near-gate radius ----
   // 105 px off the gate point: inside the pointer's 120 px hide radius,
-  // outside the server's 90 px GATE_R so the gate does not pass.
-  await placeCar(page, 3055, 400);
+  // outside the server's 90 px GATE_R so the gate does not pass. Due NORTH
+  // of the corner gate — due east would sit between the gate and the wall,
+  // and the server's world clamp (x <= 3036) drags any +x placement to 86 px
+  // from the gate, inside GATE_R. (2950, 295) is 55 px clear of the ring
+  // band's north edge, so no AI traffic shoves it either.
+  await placeCar(page, 2950, 295);
   await page.waitForTimeout(400);
   st = await pointerState(page);
   expect(st.gate, 'no false gate pass at 105 px').toBe(1);

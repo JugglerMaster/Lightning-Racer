@@ -1,5 +1,5 @@
 // js/ldtk.js
-// Minimal LDtk importer for the course file (assets/course.ldtk).
+// Minimal LDtk importer for the course file (assets/courses/*.ldtk, §15).
 //
 // LDtk stores everything in one project JSON: defs (definitions) + levels
 // (instance data). Course geometry lives in entity layers; each entity

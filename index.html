@@ -196,6 +196,49 @@
       font-size: 11px;
       border-bottom-width: 2px;
     }
+    #join .course-row { margin-bottom: 14px; text-align: left; }
+    #join .course-row .lbl {
+      font-size: 9px;
+      letter-spacing: 2px;
+      color: #c8b48a;
+    }
+    #join .course-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      margin-top: 6px;
+    }
+    #join .course-item {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      width: 100%;
+      padding: 7px 10px;
+      font-size: 11px;
+      letter-spacing: 1px;
+      color: #e8e2d4;
+      text-align: left;
+      background: #0f0c09;
+      border: 1px solid #6d4b37;
+      border-bottom-width: 1px;
+    }
+    #join .course-item:hover { color: #f5dfa0; border-color: #c8b48a; }
+    #join .course-item.selected {
+      color: #f5dfa0;
+      border-color: #f0b060;
+      box-shadow: 0 0 0 1px #f0b060 inset;
+    }
+    #join .course-item .swatch {
+      width: 14px; height: 14px; flex: none;
+      background: #d4a56a;
+      border: 1px solid #6d4b37;
+    }
+    #join .course-item .cname { flex: 1; }
+    #join .course-item .cauthor {
+      font-size: 8px;
+      letter-spacing: 1px;
+      color: #8a7a62;
+    }
     #join button {
       width: 100%;
       padding: 11px 12px;
@@ -452,6 +495,10 @@
       <div class="players-row">
         <span class="lbl">SEATS ON THIS PC</span>
         <button id="playersBtn" type="button">PLAYERS: 1</button>
+      </div>
+      <div class="course-row">
+        <span class="lbl">COURSE</span>
+        <div id="courseList" class="course-list"></div>
       </div>
       <label for="nameInput">PLAYER 1 NAME</label>
       <input id="nameInput" name="name" maxlength="16" spellcheck="false" placeholder="Driver" autocomplete="off">

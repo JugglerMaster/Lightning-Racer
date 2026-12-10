@@ -1,13 +1,14 @@
 // tools/make-course-ldtk.mjs
-// Regenerates assets/course.ldtk from the built-in constants in js/world.js
-// (including its default road graph — the roadgraph layer the AI brains
-// derive the patrol loop and errand routes from).
+// Regenerates assets/courses/dust-valley.ldtk from the built-in constants in
+// js/world.js (including its default road graph — the roadgraph layer the AI
+// brains derive the patrol loop and errand routes from).
 //
 // The .ldtk file is the single source of truth for course geometry: the game
-// (js/ldtk.js + js/world.js) and the server (server.py load_course) both read
-// it. This script is the one-time migration tool AND the "reset to defaults"
-// tool: run it whenever js/world.js constants change and you want the .ldtk
-// to match. After that, edit the course in the LDtk editor instead.
+// (js/ldtk.js + js/world.js) and the server (server.py Course) both read it,
+// via the registry in assets/courses/courses.json (PLAN.md §15). This script
+// is the one-time migration tool AND the "reset to defaults" tool: run it
+// whenever js/world.js constants change and you want the .ldtk to match.
+// After that, edit the course in the LDtk editor instead.
 //
 // Usage:  node tools/make-course-ldtk.mjs
 
@@ -245,7 +246,7 @@ const project = {
   levels: [level],
 };
 
-const out = path.join(ROOT, 'assets', 'course.ldtk');
+const out = path.join(ROOT, 'assets', 'courses', 'dust-valley.ldtk');
 mkdirSync(path.dirname(out), { recursive: true });
 writeFileSync(out, JSON.stringify(project, null, '\t') + '\n');
 const n = Object.values(layerEntities).reduce((a, l) => a + l.length, 0);

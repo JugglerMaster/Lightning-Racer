@@ -1,23 +1,26 @@
 // tools/check-parity.mjs
-// Course-parity check: client vs server over assets/course.ldtk.
+// Course-parity check: client vs server over one course file from
+// assets/courses/ (the registry in courses.json — PLAN.md §15 Phase 1).
 //
 // The two LDtk parsers — js/ldtk.js (client, applied by world.js
-// applyCourse) and server.py _course_ldtk() — are deliberately tolerant and
-// independent, so a hand edit in the LDtk editor can satisfy one parser's
-// expectations and break the other's. When that happens the client and the
-// server silently disagree about the same course: gates the server races on
-// but the client draws elsewhere, AI spawns that exist on one side only, a
-// fountain gate radius that differs, a world size that clips one side's walls.
+// applyCourse) and server.py _course_ldtk() (via the Course class) — are
+// deliberately tolerant and independent, so a hand edit in the LDtk editor
+// can satisfy one parser's expectations and break the other's. When that
+// happens the client and the server silently disagree about the same course:
+// gates the server races on but the client draws elsewhere, AI spawns that
+// exist on one side only, a fountain gate radius that differs, a world size
+// that clips one side's walls.
 //
 // This script parses the file on both sides and diffs the EFFECTIVE geometry:
 //   client   DustLdk.parse() -> applyCourse() -> world() constants
-//   server   import server   -> module globals (tools/dump-course-state.py)
+//   server   import server   -> Course (tools/dump-course-state.py)
 //
 // Exit code 1 when any check disagrees — including when either side silently
 // fell back to its built-in constants, which is the same drift shape.
 //
-// Usage:  node tools/check-parity.mjs   (or npm run check:course;
-//         npm test runs it first)
+// Usage:  node tools/check-parity.mjs [--course <id>]
+//         (or npm run check:course; npm test runs it first. Without
+//         --course the first manifest entry is checked.)
 
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -26,7 +29,12 @@ import path from 'node:path';
 import vm from 'node:vm';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const COURSE = 'assets/course.ldtk';
+// §15 Phase 1: courses are registered in assets/courses/courses.json;
+// --course <id> picks one, the default is the first manifest entry.
+function argValue(flag) {
+  const i = process.argv.indexOf(flag);
+  return i >= 0 && i + 1 < process.argv.length ? process.argv[i + 1] : null;
+}
 // Both parsers do the same arithmetic on the same JSON doubles, so values
 // should match exactly; this is only a safety net for representation noise.
 const EPS = 1e-6;
@@ -38,6 +46,18 @@ const fmtPt = (p) => `(${p[0]}, ${p[1]})`;
 const fmtRect = (r) => `(${r[0]}, ${r[1]}, ${r[2]}x${r[3]})`;
 const byRect = (rs) => [...rs].sort((a, b) =>
   a[0] - b[0] || a[1] - b[1] || a[2] - b[2] || a[3] - b[3]);
+
+const manifest = JSON.parse(read('assets/courses/courses.json'));
+const wantedId = argValue('--course');
+const entry = wantedId
+  ? manifest.courses.find((c) => c.id === wantedId)
+  : manifest.courses[0];
+if (!entry) {
+  console.error(`course parity: unknown course ${JSON.stringify(wantedId)} —` +
+    ` registered: ${manifest.courses.map((c) => c.id).join(', ')}`);
+  process.exit(1);
+}
+const COURSE = `assets/courses/${entry.file}`;
 
 // ------------------------------------------------------------------- client
 // js/ldtk.js and js/world.js are classic browser scripts with no exports —
@@ -73,10 +93,11 @@ function loadClient(json) {
 }
 
 // ------------------------------------------------------------------- server
-// tools/dump-course-state.py imports the real server.py (real _course_ldtk
-// parse) and prints the globals it ended up using as one JSON object.
-function loadServer() {
-  const out = execFileSync('python', [path.join(ROOT, 'tools', 'dump-course-state.py')], {
+// tools/dump-course-state.py imports the real server.py (real Course parse)
+// and prints the course geometry it ended up using as one JSON object.
+function loadServer(courseId) {
+  const out = execFileSync('python', [path.join(ROOT, 'tools', 'dump-course-state.py'),
+    '--course', courseId], {
     cwd: ROOT, encoding: 'utf8', timeout: 60000,
   });
   return JSON.parse(out);
@@ -267,9 +288,9 @@ function compare({ parsed, geometry, applied, error }, server) {
   const sourceProblems = [];
   if (!applied) sourceProblems.push(`client fell back to built-in constants (applyCourse threw: ${error})`);
   if (!server.source.course) sourceProblems.push('server fell back to built-in constants (_course_ldtk rejected the file)');
-  if (!server.source.bands) sourceProblems.push('server ignored the roads layer (missing/incomplete ring) — built-in ROAD_BANDS in force');
-  if (!server.source.spawns) sourceProblems.push('server ignored the traffic layer (no AiSpawn entities) — built-in AI_DEFS in force');
-  if (!server.source.fountain) sourceProblems.push('server ignored the services fountain (missing/malformed) — built-in FOUNTAIN_X/Y/R in force');
+  if (!server.source.bands) sourceProblems.push('server ignored the roads layer (missing/incomplete ring) — built-in default bands in force');
+  if (!server.source.spawns) sourceProblems.push('server ignored the traffic layer (no AiSpawn entities) — built-in default AI spawns in force');
+  if (!server.source.fountain) sourceProblems.push('server ignored the services fountain (missing/malformed) — built-in default plaza in force');
   add('sources', sourceProblems,
     sourceProblems.length ? 'fallbacks in force' : 'both sides read the file');
 
@@ -295,7 +316,7 @@ function main() {
   }
   let server;
   try {
-    server = loadServer();
+    server = loadServer(entry.id);
   } catch (err) {
     const detail = [err.stdout, err.stderr].filter(Boolean).join('\n').trim() || err.message;
     console.error('course parity: server side failed (importing server.py):');
@@ -306,9 +327,9 @@ function main() {
 
   const results = compare(client, server);
   const failed = results.filter((r) => r.problems.length);
-  console.log(`course parity — ${COURSE}`);
+  console.log(`course parity — ${entry.id} (${COURSE})`);
   console.log('  client   js/ldtk.js DustLdk.parse -> js/world.js applyCourse -> world()');
-  console.log('  server   server.py module globals (tools/dump-course-state.py)');
+  console.log('  server   server.py Course (tools/dump-course-state.py)');
   console.log('');
   for (const r of results) {
     console.log(`  ${r.problems.length ? 'FAIL' : 'ok  '}  ${r.name.padEnd(9)} ${r.summary}`);

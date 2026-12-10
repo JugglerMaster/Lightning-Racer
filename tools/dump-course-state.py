@@ -1,13 +1,14 @@
 # tools/dump-course-state.py
 # The server half of tools/check-parity.mjs: import the real server.py (with
-# its real _course_ldtk() parse of assets/course.ldtk) and print the course
-# geometry it ended up using as one JSON object — RACE_GATES, the derived
-# road-graph loop + route tables, world size/wall, ROAD_BANDS, AI_DEFS,
-# FOUNTAIN_X/Y/R — plus which of those came from the file and which are the
-# built-in fallbacks (source: false). Import-time "[course]" chatter is
-# swallowed so stdout stays pure JSON.
+# its real Course parse of the course file) and print the course geometry it
+# ended up using as one JSON object — gates, the derived road-graph loop +
+# route tables, world size/wall, road bands, AI defs, fountain — plus which
+# of those came from the file and which are the built-in fallbacks
+# (source: false). Import-time "[course]" chatter is swallowed so stdout
+# stays pure JSON.
 #
-# Usage:  python tools/dump-course-state.py
+# Usage:  python tools/dump-course-state.py [--course <id>]
+import argparse
 import contextlib
 import io
 import json
@@ -19,12 +20,25 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 with contextlib.redirect_stdout(io.StringIO()):
     import server  # noqa: E402
 
+parser = argparse.ArgumentParser(
+    description="Dump one course's effective server-side geometry as JSON "
+                "(the server half of tools/check-parity.mjs).")
+parser.add_argument("--course", default="dust-valley",
+                    help="course id from assets/courses/courses.json")
+args = parser.parse_args()
+
+if args.course not in server.COURSE_BY_ID:
+    known = ", ".join(sorted(server.COURSE_BY_ID))
+    sys.exit(f"unknown course {args.course!r} (registered: {known})")
+
+course = server.COURSE_BY_ID[args.course]
+
 # Road-graph derivations (Phase B parity surface): the ordered patrol loop,
 # the directed BFS route table (every loop node -> every service node) and
 # the post-service exit routes. Phase C adds the merge points and sharp-corner
 # flags the no-pass windows derive from. Both sides must derive these
 # identically.
-_graph = server.AI_GRAPH
+_graph = course.graph
 _services = [n for n in _graph["g"]["nodes"] if n.get("kind") == "service"]
 routes = {
     n["name"]: {
@@ -43,9 +57,10 @@ for s in _services:
     }
 
 print(json.dumps({
-    "gates": server.RACE_GATES,
-    "waypoints": server.AI_WAYPOINTS,
-    "graph_source": server.AI_GRAPH_SOURCE,
+    "course": course.id,
+    "gates": course.gates,
+    "waypoints": course.waypoints,
+    "graph_source": course.graph_source,
     "loop": [[n["name"], n["x"], n["y"]] for n in _graph["nodes"]],
     "services": [[s["name"], s.get("goal"), s["x"], s["y"]] for s in _services],
     "routes": routes,
@@ -58,17 +73,12 @@ print(json.dumps({
     # yields at a merge the other never made).
     "merges": _graph["merges"],
     "sharp": _graph["sharp"],
-    "world_w": server.WORLD_W,
-    "world_h": server.WORLD_H,
-    "wall": server.WALL,
-    "bands": server.ROAD_BANDS,
-    "ai_defs": server.AI_DEFS,
-    "fountain": [server.FOUNTAIN_X, server.FOUNTAIN_Y, server.FOUNTAIN_R],
+    "world_w": course.w,
+    "world_h": course.h,
+    "wall": course.wall,
+    "bands": course.bands,
+    "ai_defs": course.ai_defs,
+    "fountain": list(course.fountain),
     # false = that piece is the built-in fallback, not the parsed file
-    "source": {
-        "course": server._course is not None,
-        "bands": server._ldtk_bands is not None,
-        "spawns": server._ldtk_spawns is not None,
-        "fountain": server._ldtk_fountain is not None,
-    },
+    "source": course.source,
 }))

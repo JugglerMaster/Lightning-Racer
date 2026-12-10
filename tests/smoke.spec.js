@@ -2,20 +2,20 @@
 //
 // These run headless Chromium against a real server.py instance (see
 // playwright.config.js) and assert on the live game state through
-// window.dustValley: join flow, course geometry loaded from
-// assets/course.ldtk, and the damage-visuals rule (particles, never
-// scratch lines — see BUGS.md).
+// window.dustValley: join flow, course geometry loaded from the course
+// registry (assets/courses/, PLAN.md §15), and the damage-visuals rule
+// (particles, never scratch lines — see BUGS.md).
 const { test, expect } = require('@playwright/test');
 
-// The built-in course geometry (js/world.js constants == course.ldtk contents).
+// The built-in course geometry (js/world.js constants == dust-valley.ldtk contents).
 const GATES = [[1400, 400], [2950, 400], [2950, 1800], [1600, 1800], [350, 1800], [350, 400]];
 
 async function join(page, name) {
   await page.goto('/');
   await page.fill('#nameInput', name);
   await page.click('#joinBtn');
-  // The boot gate fetches assets/course.ldtk before the first Phaser.Game,
-  // so wait for the game object, then for the join handshake to land.
+  // The boot gate fetches the course manifest + course file before the first
+  // Phaser.Game, so wait for the game object, then for the join handshake.
   await page.waitForFunction(
     () => window.dustValley && window.dustValley.scene && window.dustValley.scene.scenes.length > 0,
     null, { timeout: 20000 },
@@ -66,7 +66,7 @@ test('boots, joins and exposes the course geometry', async ({ page }) => {
   expect(world.props).toBe(24);
   expect(world.cars).toBe(8);
   expect(world.buildings).toBe(8);
-  // The patrol loop is DERIVED from the course.ldtk roadgraph layer (the
+  // The patrol loop is DERIVED from the course file's roadgraph layer (the
   // lexicographically-smallest through node first, clockwise): BC, BL, ML,
   // TL, TC_GAS, TC_BURGER, TR, MR, BR.
   expect(world.waypoints).toEqual([
@@ -80,12 +80,15 @@ test('boots, joins and exposes the course geometry', async ({ page }) => {
   expect(errors).toEqual([]);
 });
 
-test('assets/course.ldtk is served and parses', async ({ page }) => {
+test('course registry is served and the course file parses', async ({ page }) => {
   await page.goto('/');
   const res = await page.evaluate(async () => {
-    const r = await fetch('assets/course.ldtk');
+    const m = await (await fetch('assets/courses/courses.json')).json();
+    const entry = m.courses[0];
+    const r = await fetch(`assets/courses/${entry.file}`);
     const parsed = window.DustLdk ? DustLdk.parse(await r.json()) : null;
     return {
+      ids: m.courses.map((c) => c.id),
       status: r.status,
       gates: parsed ? parsed.gates.length : -1,
       bands: parsed ? parsed.bands.length : -1,
@@ -94,6 +97,7 @@ test('assets/course.ldtk is served and parses', async ({ page }) => {
       spawns: parsed ? parsed.spawns.length : -1,
     };
   });
+  expect(res.ids).toContain('dust-valley');
   expect(res.status).toBe(200);
   expect(res.gates).toBe(6);
   expect(res.bands).toBe(11);

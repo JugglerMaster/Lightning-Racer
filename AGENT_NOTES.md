@@ -34,6 +34,7 @@ are easy to spot.
 
 | File(s) | Agent | Started (UTC) | What | Status |
 |---------|-------|---------------|------|--------|
+| server.py, js/net.js, js/main.js, js/world.js, js/ldtk.js, index.html, tools/check-parity.mjs, tools/dump-course-state.py, tests/*, assets/courses/**, PLAN.md, AGENT_NOTES.md | opencode (Qwen4-35B-A3B) | 2026-12-10 15:53 | PLAN §15 Phase 1 — multi-course rooms: courses.json manifest, per-course server rooms, join carries course id, client map list | shipped (22/22 suite green) |
 
 ## Collision post-mortem — 2026-12-10 (`tests/gust-probe.spec.js`)
 

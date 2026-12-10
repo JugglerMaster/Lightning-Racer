@@ -45,7 +45,8 @@ every agent uses different dev ports and never touches another's server.
 
 ### Driving the game (the pattern to copy for new tests)
 
-- Boot gate: `main.js` fetches `assets/course.ldtk` and applies it *before*
+- Boot gate: `main.js` fetches the course manifest, loads the chosen course
+  file (`assets/courses/…`) and applies it *before*
   `new Phaser.Game(config)`, so wait for the game object first, then for the
   join handshake:
 
@@ -205,13 +206,19 @@ in parity: same car-following curve, same separation.
 
 Both tools above sit on top of the course pipeline, so know it:
 
-- `assets/course.ldtk` is the **single source of truth** for geometry: roads,
-  gates, buildings, props, parked cars, services, AI waypoints/spawns, fountain.
-- Client: `js/ldtk.js` parses it; `js/world.js` `applyCourse()` overwrites the
-  built-in constants at boot (before the first scene); constants are the
-  fallback if the file is missing/broken.
-- Server: `server.py` `_course_ldtk()` reads the same file for gates,
-  waypoints and world size (same fallback rule).
+- Course files live under `assets/courses/` and are listed by the
+  `courses.json` manifest (`{ id, name, author, file, preview }`).
+  `assets/courses/dust-valley.ldtk` is the **single source of truth** for
+  its geometry: roads, gates, buildings, props, parked cars, services,
+  AI waypoints/spawns, fountain.
+- Client: `js/ldtk.js` parses a course; `js/world.js` `applyCourse()`
+  overwrites the built-in constants at boot (before the first scene);
+  constants are the fallback if the file is missing/broken. The manifest
+  drives which file `bootGame()` loads (saved choice in `dv_course`
+  localStorage, else the first entry).
+- Server: `server.py` parses the same file per course id (`Course`
+  built lazily by `get_room`) for gates, waypoints and world size (same
+  fallback rule).
 - Regenerate from the constants after editing `js/world.js`:
   `node tools/make-course-ldtk.mjs`. After that, edit the course in the LDtk
   editor (or the file) directly — the generator is a migration/reset tool,
@@ -221,11 +228,12 @@ Both tools above sit on top of the course pipeline, so know it:
 
 ### Parity check
 
-The client (`js/ldtk.js`) and the server (`server.py` `_course_ldtk()`) parse
+The client (`js/ldtk.js`) and the server (`server.py` `Course`) parse
 the file with deliberately tolerant, independent parsers — so a hand edit can
 satisfy one parser and break the other, and the two sides then silently
 disagree about the same course. `npm run check:course` (also runs first in
-`npm test`) parses `assets/course.ldtk` on both sides and diffs the EFFECTIVE
+`npm test`; `--course <id>` to pick another entry) parses a course file on
+both sides and diffs the EFFECTIVE
 geometry: world size/wall, gates and waypoints by index, road bands as a set
 of rects (plus the client's four-ring-band requirement), AI spawns (ids
 `a0..aN`, key/name/coords/heading/cruise/wp, 1e-6 tolerance) and the fountain
@@ -235,8 +243,9 @@ and also when either side silently fell back to its built-in constants (the
 same drift shape — e.g. the server's fallback still carries the pre-fix
 narrow gas-pump driveway).
 
-Run it after any hand edit to `assets/course.ldtk` (LDtk editor or direct)
-and after any change to either parser. The server half is
-`tools/dump-course-state.py`: it imports `server.py` and prints the globals
-it ended up using as JSON; the client half runs `js/ldtk.js` + `js/world.js`
-in a bare vm context (the `tools/make-course-ldtk.mjs` technique).
+Run it after any hand edit to a course file under `assets/courses/` (LDtk
+editor or direct) and after any change to either parser. The server half is
+`tools/dump-course-state.py`: it imports `server.py`, builds the `Course`
+and prints the effective geometry as JSON; the client half runs `js/ldtk.js`
++ `js/world.js` in a bare vm context (the `tools/make-course-ldtk.mjs`
+technique).

@@ -1820,18 +1820,34 @@ const config = {
   scene: [DustValleyScene],
 };
 
-// Boot gate: course geometry lives in assets/course.ldtk (the single source
-// of truth shared with server.py). Fetch and parse it before the first scene
-// runs; on any failure the built-in constants in js/world.js stand in.
+// Boot gate: course geometry lives in assets/courses/ — one .ldtk per
+// registered course, indexed by the courses.json manifest (PLAN.md §15).
+// Fetch the manifest, pick the remembered course (localStorage dv_course,
+// chosen via the join form's map list) or the first entry, and fetch + parse
+// its .ldtk before the first scene runs; on any failure the built-in
+// constants in js/world.js stand in.
 async function bootGame() {
+  let file = 'dust-valley.ldtk';
   try {
-    const res = await fetch('assets/course.ldtk');
+    const res = await fetch('assets/courses/courses.json');
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const manifest = await res.json();
+    const courses = Array.isArray(manifest.courses) ? manifest.courses : [];
+    let saved = null;
+    try { saved = localStorage.getItem('dv_course'); } catch { /* private mode */ }
+    const entry = courses.find((c) => c && c.id === saved) || courses[0];
+    if (entry && entry.file) file = String(entry.file);
+  } catch (err) {
+    console.warn('[course] manifest unavailable, defaulting to dust-valley:', err);
+  }
+  try {
+    const res = await fetch(`assets/courses/${file}`);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const parsed = window.DustLdk ? DustLdk.parse(await res.json()) : null;
     if (!parsed) throw new Error('parse returned null');
     applyCourse(parsed);
   } catch (err) {
-    console.warn('[course] assets/course.ldtk unavailable, using built-in constants:', err);
+    console.warn(`[course] assets/courses/${file} unavailable, using built-in constants:`, err);
   }
   window.dustValley = new Phaser.Game(config);
 }

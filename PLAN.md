@@ -1411,13 +1411,12 @@ player, high turning speed, and everyone drives on dirt at max speed.
 
 ## 15. Map creator — any map, from a link `[ ]`
 
-"Click a link to create a new map and that map goes into the map list." Today
-there is exactly one course: `assets/course.ldtk`, parsed at boot on both
-sides (server `_course_ldtk()` → module globals; client `js/ldtk.js` →
-`applyCourse`), and the join form has no map choice. Three phases, each
-shippable on its own.
+"Click a link to create a new map and that map goes into the map list."
+Phase 1 shipped: courses are listed in `assets/courses/courses.json`, the
+server runs one room per course, and the join form carries a map list.
+Two phases remain: the in-page grid editor, then publish validation.
 
-### Phase 1 — multi-course foundation ("works on any map")
+### Phase 1 — multi-course foundation ("works on any map") `[x]`
 
 - **Course registry**: `assets/courses/` directory + `courses.json` manifest —
   `{ id, name, author, file, preview }` per map. Dust Valley moves to
@@ -1431,6 +1430,57 @@ shippable on its own.
   course file (or id) back in `welcome` so every client parses the same map.
 - Parity: `tools/check-parity.mjs` learns a `--course <id>` argument so any
   map can be validated client-vs-server, not just the built-in one.
+
+### As-built notes (Phase 1, verified, shipped)
+
+- **Course registry**: `assets/courses/courses.json` —
+  `{ courses: [{ id, name, author, file, preview, max? }] }`; `max` optional
+  (defaults to `MAX_PLAYERS`); `preview` is a hex string (swatch background
+  colour) or a `data:` URI (background-image). Dust Valley moved to
+  `courses/dust-valley.ldtk` (git rename, contents unchanged —
+  `tools/make-course-ldtk.mjs` regenerates byte-identical).
+- **Server rooms**: a `Course` owns everything per-course — manifest fields,
+  per-field geometry parse (missing/corrupt fields fall back to the built-in
+  constants; an invalid roadgraph rejects the whole file), the derived
+  graph / waypoints / service geometry, and the grid derived from gate 0 +
+  the nearest ring band (reproduces Dust Valley's hardcoded grid exactly;
+  falls back to `_GRID_DEFAULT` when gate 0 isn't on a band). Player spawns
+  stay the built-in `_SPAWNS_DEFAULT` for every course (course files carry no
+  player-spawn data yet). `Game(course)` is one room with its own roster and
+  `max_players`; `ROOMS` is a lazy dict keyed by course id (`get_room`); one
+  `rooms_tick_loop` ticks every room, with per-room throttled error logging
+  so a bad room can never kill the driver.
+- **Join protocol**: `join` carries `course`; missing / non-string / unknown
+  → `{"t":"error","message":"unknown course"}` + close 4000. `welcome` echoes
+  `course` + the room's own `max`; `full` is generalised (course name + max).
+  Capacity is per-room (`len(players) >= room.max_players`).
+- **Client**: `bootGame()` fetches the manifest, picks the saved (`dv_course`
+  localStorage) or first entry, fetches and applies the course file — any
+  failure falls back to the built-in `js/world.js` constants. `js/net.js`
+  carries `course` in `join`, records the welcome echo, and renders the map
+  list (names + preview swatches; saved choice highlighted; switching writes
+  the seat-name cookies first, then reloads — the facade exposes
+  `setCourse(id)` since the getter-only `course` property can't be assigned).
+  Missing/corrupt manifest → built-in Dust Valley fallback; net.js falls back
+  to single-course mode.
+- **Tools**: `check-parity.mjs --course <id>` (defaults to the first entry),
+  `dump-course-state.py --course <id>`, `sim-ai.py` drives the first registered
+  course. Parity: 7/7 checks on dust-valley.
+- **Probe** (`tests/rooms.spec.js`, dedicated :8237 for the capacity test):
+  welcome echoes the course; unknown / missing course refused with 4000; two
+  sockets on one course see each other in snapshots; a room refuses joins
+  past its own max (10); the join form renders the map list. Raw-WS joins in
+  the suite must carry `course` (fuel-probe updated).
+- **checkpoint-pointer hardening** (two timing races found running the suite):
+  1. the ±1 px arrow-float check raced the post-staging creep — the staging
+     magnet-glide docks the car positionally but approach velocity carries it
+     a few px after GO — so the probe now waits until the car holds still
+     ~250 ms before reading;
+  2. the "no false gate pass at 105 px" placement (3055, 400) is wall-clamped
+     by the server to x = 3036, only 86 px from the gate — inside GATE_R — so
+     it only passed while the 1.2 s `GATE_MIN_GAP` since GO blocked gate
+     checks. Moved to (2950, 295): 105 px due north of the corner gate, 55 px
+     clear of the ring band's north edge (no wall clamp, no AI shove).
 
 ### Phase 2 — the creator
 
@@ -1525,14 +1575,14 @@ proper, authenticated command set.
 12. ~~**10 AI brains: lanes, corners, passing**~~ — done (Phase A
     lane-indexed following, Phase B LDtk road graph, Phase C derived merge
     yield + no-pass windows; all verified via parity + sim-ai)
-13. **11 touch UX audit** — measurement matrix first, then safe areas +
-    top-row wrap/reshape + contrast
-14. **12 checkpoint pointer** — red arrow towards the next race gate
-15. **13 sounds audit** — fill ability-sound gaps + remote-sound probe
+13. ~~**11 touch UX audit**~~ — done (measurement matrix + safe areas +
+    top-row wrap/reshape + contrast)
+14. ~~**12 checkpoint pointer**~~ — done (two-tab probe, dedicated :8234)
+15. ~~**13 sounds audit**~~ — done (ability-sound gaps + remote-sound probe)
 16. **14 dance mode** — fountain party mode (music / strobe / lights /
     handling); resolve the open questions before starting
-17. **15 map creator** — Phase 1 first (course registry + per-course rooms +
-    map list at join), then the grid editor, then publish validation
+17. **15 map creator** — ~~Phase 1~~ done (registry + rooms + map list at
+    join — shipped, verified), then the grid editor, then publish validation
 18. **16 server admin tools** — password-gated player commands + hidden admin
     panel; probe-tested like the fuel probe
 

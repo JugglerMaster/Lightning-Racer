@@ -163,13 +163,17 @@ server:
 - `dustValleyBinds` — keyboard bindings per seat
 - `dv_handling` — AI driver mode / steering sensitivity per seat
 - `dustValleyTouchLayout` — touch layout (move positions)
+- `dv_local_players` — seats on this PC (split-screen toggle)
+- `dv_course` — the course chosen in the join form's map list (§15)
 - Car roster/fuel/damage bundle per seat (split-screen)
 
 ## Housekeeping
 
-- **Course geometry** — `assets/course.ldtk` is the single source of truth
-  for course geometry, loaded by `js/ldtk.js` and `server.py`. To regenerate
-  the file from the built-in `js/world.js` constants (e.g. after editing
+- **Course geometry** — courses live in `assets/courses/`: one `.ldtk` per
+  course plus a `courses.json` manifest (the registry, PLAN.md §15). Each
+  file is the source of truth for its course's geometry, loaded by
+  `js/ldtk.js` and `server.py` (one room per course). To regenerate
+  dust-valley from the built-in `js/world.js` constants (e.g. after editing
   `WORLD_W/H`, `RACE_GATES`, spawns, waypoint graphs):
 
   ```sh
@@ -205,7 +209,9 @@ already-running instance when one is up, unless CI) and kills it afterwards.
 ├── server.py             # aiohttp server: static + /ws WebSocket
 ├── webgl-test.html       # WebGL sanity-check page
 ├── assets/
-│   ├── course.ldtk       # course geometry (source of truth)
+│   ├── courses/          # course registry (PLAN.md §15)
+│   │   ├── courses.json  # manifest: id, name, author, file, preview, max
+│   │   └── dust-valley.ldtk  # course geometry (source of truth)
 │   └── cars/             # per-car sprites + carkit (appearance)
 ├── js/
 │   ├── main.js           # main scene, world render, game loop
@@ -218,14 +224,14 @@ already-running instance when one is up, unless CI) and kills it afterwards.
 │   ├── keys.js           # input polling + bindings rebind UI
 │   ├── touch.js          # touch overlay + layout system
 │   ├── audio.js          # synthesized engine + boost voice
-│   ├── ldtk.js           # LDtk file parser (course.ldtk)
+│   ├── ldtk.js           # LDtk file parser (assets/courses/*.ldtk)
 │   ├── world.js          # world geometry (bands, buildings, plaza)
 │   ├── hud.js            # HUD (boost bar, minimap, race results)
 │   ├── textures.js       # texture placeholders
 ├── tools/
-│   ├── make-course-ldtk.mjs   # regenerates assets/course.ldtk from js/world.js
-│   ├── dump-course-state.py   # dump current course.ldtk state for inspection
-│   ├── check-parity.mjs       # verify course.ldtk matches js/world.js
+│   ├── make-course-ldtk.mjs   # regenerates assets/courses/dust-valley.ldtk from js/world.js
+│   ├── dump-course-state.py   # dump one course's effective server-side state (--course)
+│   ├── check-parity.mjs       # verify a course file client-vs-server (--course <id>)
 │   └── sim-ai.py              # AI traffic regression sim
 ├── PLAN.md               # feature status/plan (source of truth for shipped features)
 ├── EXPANSION-NOTES.md    # roadmap/deferred work

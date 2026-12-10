@@ -7,11 +7,18 @@
 // client for compatibility; window.DustNet2 is the seat-2 client. DustLocal
 // reads/writes how many seats this PC runs (localStorage.dv_local_players,
 // toggled by the PLAYERS button on the join panel).
+//
+// Courses (PLAN.md §15 Phase 1): the join form's map list reads the course
+// registry (assets/courses/courses.json); the chosen id rides in `join` and
+// the server echoes it back in `welcome`. Switching courses re-parses world
+// geometry, which only happens at boot, so the choice is remembered in
+// localStorage (dv_course) and the page reloads.
 
 const DustNet = (() => {
   const COOKIE_AGE = 60 * 60 * 24 * 365;
   const VALID_CARS = new Set(['car_comet', 'car_boulder', 'car_mosey', 'car_ridge', 'car_sparkle', 'car_blaze']);
   const SEAT_SETTING_KEY = 'dv_local_players';
+  const COURSE_STORAGE_KEY = 'dv_course';
 
   // ------------------------------------------------------------ seat count
   const DustLocal = {
@@ -77,6 +84,10 @@ const DustNet = (() => {
       max: 10,
       name: 'Driver',
       car: 'car_comet',
+      // Course to join (§15 Phase 1). boot() sets it from the map list's
+      // saved choice; the join message carries it and the server refuses
+      // ids it does not know.
+      course: 'dust-valley',
       desiredName: 'Driver',
       desiredCar: 'car_comet',
       lastWelcome: null,
@@ -132,7 +143,7 @@ const DustNet = (() => {
 
       ws.addEventListener('open', () => {
         if (net.ws !== ws) return;
-        ws.send(JSON.stringify({ t: 'join', name: net.desiredName, car: net.desiredCar }));
+        ws.send(JSON.stringify({ t: 'join', name: net.desiredName, car: net.desiredCar, course: net.course }));
       });
 
       ws.addEventListener('message', (event) => {
@@ -171,6 +182,8 @@ const DustNet = (() => {
           net.desiredCar = net.car;
           net.online = Number(msg.online) || 1;
           net.max = Number(msg.max) || 10;
+          // server-confirmed echo of the course we joined
+          if (msg.course) net.course = msg.course;
           net.lastWelcome = msg;
           writeCookie(nameCookie, net.name);
           writeCookie(carCookie, net.car);
@@ -252,7 +265,9 @@ const DustNet = (() => {
           net._full = true;
           net.joined = false;
           showOverlay();
-          setStatus('DUST VALLEY IS FULL (' + (msg.max || 10) + '/10) — TRY AGAIN SOON', true);
+          const entry = courseEntries.find((c) => c.id === net.course);
+          const room = entry ? String(entry.name || entry.id).toUpperCase() : 'THE DESERT';
+          setStatus(room + ' IS FULL (' + (msg.max || 10) + ') — TRY AGAIN SOON', true);
           setBusy(false);
           emit('offline', { reason: 'full' });
           break;
@@ -341,6 +356,12 @@ const DustNet = (() => {
       writeCookie(carCookie, key);
     }
 
+    // course choice for the next join (§15 Phase 1); the map list calls this
+    // before the form is submitted
+    function setCourse(id) {
+      if (typeof id === 'string' && id) net.course = id;
+    }
+
     function sendState(player, carKey, rosterCar) {
       if (!net.joined || !net.ws || net.ws.readyState !== WebSocket.OPEN) return;
       const now = performance.now();
@@ -418,6 +439,7 @@ const DustNet = (() => {
       sendShot,
       sendMode,
       setCar,
+      setCourse,
       emitOfflineMode,
       get joined() { return net.joined; },
       get multiplayer() { return net.multiplayer; },
@@ -425,6 +447,7 @@ const DustNet = (() => {
       get online() { return net.online; },
       get max() { return net.max; },
       get name() { return net.name; },
+      get course() { return net.course; },
     };
   }
 
@@ -487,6 +510,87 @@ const DustNet = (() => {
     if (p2Row) p2Row.style.display = count === 2 ? 'block' : 'none';
   }
 
+  // ------------------------------------------------------------ course list
+  // §15 Phase 1: the map list. Entries come from the course registry
+  // (assets/courses/courses.json); the chosen id rides in `join`. Switching
+  // courses re-parses world geometry (bootGame in main.js), so a choice is
+  // remembered in localStorage and the page reloads.
+  let courseEntries = [];
+  let selectedCourse = 'dust-valley';
+
+  async function loadCourses() {
+    try {
+      const res = await fetch('assets/courses/courses.json');
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const manifest = await res.json();
+      const list = Array.isArray(manifest.courses) ? manifest.courses : [];
+      courseEntries = list.filter((c) => c && c.id && c.file);
+    } catch (error) {
+      console.warn('[DustNet] course manifest unavailable, single-course mode:', error);
+      courseEntries = [];
+    }
+    // remember the saved choice (or fall back to the first manifest entry)
+    let saved = null;
+    try { saved = localStorage.getItem(COURSE_STORAGE_KEY); } catch { /* private mode */ }
+    selectedCourse = courseEntries.some((c) => c.id === saved)
+      ? saved
+      : (courseEntries[0] ? courseEntries[0].id : 'dust-valley');
+    for (const client of clients) client.setCourse(selectedCourse);
+    renderCourseList();
+  }
+
+  function renderCourseList() {
+    const list = document.getElementById('courseList');
+    if (!list) return;
+    list.textContent = '';
+    for (const entry of courseEntries) {
+      const item = document.createElement('button');
+      item.type = 'button';
+      item.className = 'course-item' + (entry.id === selectedCourse ? ' selected' : '');
+      item.dataset.course = entry.id;
+      // preview: a hex colour swatch, or a data: URI image
+      const swatch = document.createElement('span');
+      swatch.className = 'swatch';
+      const preview = String(entry.preview || '#d4a56a');
+      if (/^data:/i.test(preview)) {
+        swatch.style.backgroundImage = `url("${preview}")`;
+        swatch.style.backgroundSize = 'cover';
+      } else {
+        swatch.style.background = preview;
+      }
+      const name = document.createElement('span');
+      name.className = 'cname';
+      name.textContent = String(entry.name || entry.id);
+      item.append(swatch, name);
+      if (entry.author) {
+        const author = document.createElement('span');
+        author.className = 'cauthor';
+        author.textContent = String(entry.author);
+        item.append(author);
+      }
+      item.addEventListener('click', () => selectCourse(entry.id));
+      list.append(item);
+    }
+    // the seat-cap line follows the selected course's own limit
+    const entry = courseEntries.find((c) => c.id === selectedCourse);
+    const maxEl = document.querySelector('#join .max');
+    if (maxEl) {
+      const max = entry && entry.max ? Number(entry.max) : 10;
+      maxEl.textContent = 'UP TO ' + max + ' DRIVER' + (max === 1 ? '' : 'S') +
+        ' · SAME WORLD';
+    }
+  }
+
+  function selectCourse(id) {
+    if (id === selectedCourse) return;
+    selectedCourse = id;
+    try { localStorage.setItem(COURSE_STORAGE_KEY, id); } catch { /* private mode */ }
+    // keep typed names across the reload (cookies are read back by boot())
+    if (input && input.value.trim()) writeCookie('dv_name', input.value.trim());
+    if (input2 && input2.value.trim()) writeCookie('dv_name2', input2.value.trim());
+    location.reload();
+  }
+
   function boot() {
     if (overlay === null) {
       overlay = document.getElementById('join');
@@ -514,6 +618,7 @@ const DustNet = (() => {
       clients[1].desiredCar = savedCar2;
     }
     renderPlayersToggle();
+    loadCourses();
 
     if (playersBtn) {
       playersBtn.addEventListener('click', () => {

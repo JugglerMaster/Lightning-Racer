@@ -2,7 +2,7 @@
 // The traffic-car errand brain (§6.8): offline AI traffic gets the same
 // self-service routine as the per-seat autopilot (js/autopilot.js) — patrol
 // the dirt loop until fuel or damage runs low, route itself to the gas pump
-// or the mechanic shop over the course's road graph (assets/course.ldtk
+// or the mechanic shop over the course's road graph (the course file's
 // roadgraph layer — directed BFS along the traffic flow, so it never drives
 // against oncoming traffic), stop, refuel / repair, and get back on the loop.
 // Out of fuel anywhere except the pump it calls its own tow (the game's free

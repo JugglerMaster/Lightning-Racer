@@ -34,7 +34,8 @@ SCEN = sys.argv[1] if len(sys.argv) > 1 else "patrol"
 SECONDS = float(sys.argv[2]) if len(sys.argv) > 2 else 300.0
 
 dt = server.TICK_DT
-g = server.Game()
+# §15 Phase 1: the sim drives the first registered course's room.
+g = server.Game(server.COURSE_BY_ID[server.COURSES[0]["id"]])
 now = 1000.0
 t0 = now
 end = t0 + SECONDS
@@ -49,7 +50,7 @@ elif SCEN == "convoy":
     # wp=1 was the next corner). Deriving the index from the graph keeps
     # the scenario meaningful if the loop is ever re-authored; a hardcoded
     # index would silently turn this into a U-turn-at-spawn test instead.
-    ahead = server.AI_GRAPH["aheadIdx"](600.0, 400.0)
+    ahead = g.course.graph["aheadIdx"](600.0, 400.0)
     for a in g.ai:
         a["x"], a["y"], a["wp"] = 600.0, 400.0, ahead
     g.ai[0]["x"] = 400.0
