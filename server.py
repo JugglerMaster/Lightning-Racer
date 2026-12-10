@@ -2380,7 +2380,8 @@ async def no_cache_js(request, handler):
     next page load on every client (phones included)."""
     response = await handler(request)
     if (request.path.startswith("/js/") or request.path.startswith("/assets/")
-            or request.path in ("/", "/index.html", "/webgl-test.html")):
+            or request.path in ("/", "/index.html", "/editor.html",
+                                "/webgl-test.html")):
         response.headers["Cache-Control"] = "no-cache"
     return response
 
@@ -2389,8 +2390,190 @@ async def index(request):
     return web.FileResponse(BASE / "index.html")
 
 
+async def editor_page(request):
+    return web.FileResponse(BASE / "editor.html")
+
+
 async def webgl_test(request):
     return web.FileResponse(BASE / "webgl-test.html")
+
+
+# ---------------------------------------------------------------- course publish
+# POST /api/publish: the map editor (editor.html) submits a whole project JSON
+# for a NEW course id; this endpoint validates it with the same strictness the
+# client's applyCourse needs (ring bands, gates, a valid graph when present),
+# writes the .ldtk into assets/courses/ and appends a manifest entry so the
+# join form lists the new map on the next reload. Validation is deliberately
+# stricter than _course_ldtk: that one falls back field by field when a file
+# is off, a PUBLISH must refuse rather than half-register a broken course.
+
+PUBLISH_MAX_BYTES = 8 * 1024 * 1024
+
+
+def _publish_validate(course_id, name, author, max_players, preview, ldtk):
+    """Returns (error message or None). Mirrors the client's applyCourse
+    requirements (js/world.js) + _graph_validate, plus manifest hygiene."""
+    if not isinstance(course_id, str) or not course_id or len(course_id) > 32 \
+            or any(c not in "abcdefghijklmnopqrstuvwxyz0123456789-" for c in course_id):
+        return "id must be 1-32 chars of a-z, 0-9 and hyphens"
+    if any(e["id"] == course_id for e in COURSES):
+        return f"'{course_id}' is already a course"
+    if not isinstance(ldtk, dict):
+        return "ldtk must be a project object"
+    try:
+        level = ldtk["levels"][0]
+    except (KeyError, IndexError, TypeError):
+        return "ldtk has no level"
+    if not isinstance(level, dict):
+        return "level must be an object"
+
+    w, h = level.get("pxWid"), level.get("pxHei")
+    if not isinstance(w, int) or not isinstance(h, int) \
+            or not (800 <= w <= 8000) or not (800 <= h <= 8000):
+        return "world must be 800-8000 px wide and tall"
+    wall = next((int(f["__value"]) for f in level.get("fieldInstances", [])
+                 if f.get("__identifier") == "wall"
+                 and isinstance(f.get("__value"), (int, float))), None)
+    if wall is None or not (40 <= wall <= 400):
+        return "course must declare a wall field of 40-400 px"
+
+    gates, bands, spawns = [], [], []
+    graph = {"nodes": [], "edges": []}
+    fountain_r = None
+    for layer in level.get("layerInstances", []):
+        lname = layer.get("__identifier")
+        for inst in layer.get("entityInstances", []):
+            vals = {f.get("__identifier"): f.get("__value")
+                    for f in inst.get("fieldInstances", [])}
+            kind = inst.get("__identifier")
+            cx = inst["px"][0] + inst["width"] / 2
+            cy = inst["px"][1] + inst["height"] / 2
+            if lname == "gates" and kind == "Gate":
+                idx = vals.get("index")
+                if not isinstance(idx, int):
+                    return "every gate needs an integer index"
+                gates.append((idx, cx, cy))
+            elif lname == "traffic" and kind == "AiSpawn":
+                spawns.append(vals)
+            elif lname == "roads" and kind == "RoadBand":
+                bands.append((inst["px"][0], inst["px"][1],
+                              inst["width"], inst["height"],
+                              vals.get("band") or "driveway"))
+            elif lname == "roadgraph":
+                if kind == "RoadNode":
+                    graph["nodes"].append({
+                        "name": vals.get("name"), "kind": vals.get("kind"),
+                        "goal": vals.get("goal") or "", "x": cx, "y": cy})
+                elif kind == "RoadEdge":
+                    graph["edges"].append({
+                        "from": vals.get("from"), "to": vals.get("to"),
+                        "through": bool(vals.get("through"))})
+            elif lname == "services" and kind == "InteractPoint" \
+                    and vals.get("kind") == "fountain":
+                fountain_r = vals.get("radius")
+
+    if not gates:
+        return "the map needs at least one gate (gate 0 is the start/finish line)"
+    if not all(any(b[4] == n for b in bands)
+               for n in ("top", "bottom", "left", "right")):
+        return "the map needs all four ring bands (top, bottom, left, right)"
+    # A PUBLISHED map must be self-contained: an empty roadgraph would fall
+    # back to the built-in Dust Valley graph for AI routing (_course_ldtk
+    # tolerates that for old files, a publish must not).
+    if not graph["nodes"]:
+        return "the map needs a roadgraph (draw a loop with the Node/Edge tools)"
+    ok, err = _graph_validate(graph)
+    if not ok:
+        return f"roadgraph: {err}"
+    if any(n.get("kind") == "service" and not n.get("goal")
+           for n in graph["nodes"]):
+        return "service nodes need a goal (refuel or repair)"
+    if spawns:
+        loop_len = len(_graph_compile(graph)["nodes"])
+        for s in spawns:
+            wp = s.get("wp")
+            if wp is not None and (not isinstance(wp, int)
+                                   or not (0 <= wp < loop_len)):
+                return f"AI spawn '{s.get('name') or '?'}' has an out-of-range wp"
+    if fountain_r is not None and not isinstance(fountain_r, (int, float)):
+        return "fountain radius must be a number"
+    if max_players is not None:
+        if not isinstance(max_players, int) or not (1 <= max_players <= 32):
+            return "max must be an integer 1-32"
+    if not isinstance(name, str) or not name.strip() or len(name) > 64:
+        return "name must be 1-64 chars"
+    if not isinstance(author, str) or len(author) > 64:
+        return "author must be at most 64 chars"
+    if not isinstance(preview, str) or len(preview) > 32:
+        return "preview must be at most 32 chars"
+    return None
+
+
+async def publish(request):
+    """Body: {id, name, author, max?, preview, ldtk}. Writes
+    assets/courses/<id>.ldtk + appends the manifest entry (id is immutable:
+    an existing id is refused, so the registry can't be silently rewritten)."""
+    try:
+        payload = json.loads((await request.text()) or "")
+    except (json.JSONDecodeError, ValueError):
+        return web.json_response({"ok": False, "error": "unreadable body"},
+                                 status=400)
+    if not isinstance(payload, dict):
+        return web.json_response({"ok": False, "error": "body must be an object"},
+                                 status=400)
+    course_id = payload.get("id")
+    name = payload.get("name") or (course_id if isinstance(course_id, str) else "")
+    author = payload.get("author") or ""
+    max_players = payload.get("max")
+    preview = payload.get("preview") or "#d4a56a"
+    ldtk = payload.get("ldtk")
+
+    err = _publish_validate(course_id, name, author, max_players, preview, ldtk)
+    if err:
+        return web.json_response({"ok": False, "error": err}, status=400)
+
+    try:
+        text = json.dumps(ldtk, indent="\t") + "\n"
+        data = text.encode("utf-8")
+        if len(data) > PUBLISH_MAX_BYTES:
+            return web.json_response({"ok": False, "error": "course file too large"},
+                                     status=413)
+        COURSES_DIR.mkdir(parents=True, exist_ok=True)
+        target = COURSES_DIR / f"{course_id}.ldtk"
+        tmp = target.with_suffix(".tmp")
+        tmp.write_bytes(data)
+        tmp.replace(target)
+        entry = {"id": course_id, "name": name, "author": author,
+                 "file": f"{course_id}.ldtk", "preview": preview}
+        if isinstance(max_players, int):
+            entry["max"] = max_players
+        # Parse what we just wrote BEFORE touching the manifest or the live
+        # registry: a published course must actually load its own file (no
+        # silent field-by-field fallback to the built-in constants).
+        course = Course(entry)
+        if not course.source["course"]:
+            target.unlink(missing_ok=True)
+            return web.json_response(
+                {"ok": False, "error": "course file did not parse cleanly"},
+                status=400)
+        manifest = COURSES_DIR / "courses.json"
+        raw = json.loads(manifest.read_text("utf-8")) if manifest.exists() \
+            else {"courses": []}
+        if not isinstance(raw.get("courses"), list):
+            raw = {"courses": []}
+        raw["courses"].append(entry)
+        manifest.write_text(json.dumps(raw, indent=2) + "\n", encoding="utf-8")
+    except OSError as exc:
+        return web.json_response({"ok": False, "error": f"write failed: {exc}"},
+                                 status=500)
+    # Register in memory: COURSES/COURSE_BY_ID are built at startup, and join
+    # resolves through COURSE_BY_ID — without this the new map is unjoinable
+    # until the next restart.
+    COURSES.append(entry)
+    COURSE_BY_ID[course_id] = course
+    print(f"[publish] {course_id}: {name} by {author or 'unknown'} "
+          f"({len(course.gates)} gates, {len(course.ai_defs)} AI)", flush=True)
+    return web.json_response({"ok": True, "id": course_id})
 
 
 WEBGL_REPORT_LOG = BASE / "webgl-reports.log"
@@ -2544,6 +2727,8 @@ def create_app(dev: bool = False):
     app = web.Application(middlewares=[no_cache_js])
     app["dev"] = dev
     app.router.add_get("/", index)
+    app.router.add_get("/editor.html", editor_page)
+    app.router.add_post("/api/publish", publish)
     app.router.add_get("/webgl-test.html", webgl_test)
     app.router.add_post("/webgl-report", webgl_report)
     app.router.add_get("/ws", websocket_handler)
@@ -2576,6 +2761,7 @@ def main():
     print("Dust Valley multiplayer", flush=True)
     print(f"  local: http://localhost:{args.port}", flush=True)
     print(f"  LAN:   http://{lan_ip()}:{args.port}", flush=True)
+    print(f"  map editor: http://localhost:{args.port}/editor.html", flush=True)
     print(f"  webgl test: http://localhost:{args.port}/webgl-test.html", flush=True)
     print(f"  webgl reports: {WEBGL_REPORT_LOG.name} (+ console)", flush=True)
     for course in COURSES:

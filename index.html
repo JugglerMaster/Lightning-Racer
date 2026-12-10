@@ -233,6 +233,16 @@
       background: #d4a56a;
       border: 1px solid #6d4b37;
     }
+    #join .course-new {
+      display: inline-block;
+      margin-top: 6px;
+      font-size: 10px;
+      letter-spacing: 1px;
+      color: #8a7a62;
+      text-decoration: none;
+    }
+    #join .course-new:visited { color: #8a7a62; }
+    #join .course-new:hover { color: #c8b48a; }
     #join .course-item .cname { flex: 1; }
     #join .course-item .cauthor {
       font-size: 8px;
@@ -499,6 +509,7 @@
       <div class="course-row">
         <span class="lbl">COURSE</span>
         <div id="courseList" class="course-list"></div>
+        <a class="course-new" href="/editor.html">+ create a new map</a>
       </div>
       <label for="nameInput">PLAYER 1 NAME</label>
       <input id="nameInput" name="name" maxlength="16" spellcheck="false" placeholder="Driver" autocomplete="off">
