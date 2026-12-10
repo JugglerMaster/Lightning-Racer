@@ -19,6 +19,21 @@ function ctx2d(canvas) {
   return ctx;
 }
 
+// Internal render resolution is 1280x800 with camera zoom 2 (RESOLUTION-
+// PLAN.md), so every texture is generated at TEX_SCALE x its logical pixel
+// size: one logical pixel maps to one screen pixel instead of being
+// magnified. The context carries the scale, so draw functions keep drawing
+// at their logical (w, h). The car family is the exception -- it bakes at
+// CAR_BAKE_SCALE (4x) via tools/bake-car-sprites.mjs, already >= 1:1 here.
+const TEX_SCALE = 2;
+
+function texCanvas(w, h) {
+  const canvas = makeCanvas(w * TEX_SCALE, h * TEX_SCALE);
+  const ctx = ctx2d(canvas);
+  ctx.scale(TEX_SCALE, TEX_SCALE);
+  return { canvas, ctx };
+}
+
 function fill(ctx, x, y, w, h, color) {
   ctx.fillStyle = color;
   ctx.fillRect(x, y, w, h);
@@ -661,40 +676,34 @@ function drawCarSprite(game, key, palette) {
 }
 
 function drawBuilding(game, key, drawFn, w, h) {
-  const canvas = makeCanvas(w, h);
-  const ctx = ctx2d(canvas);
+  const { canvas, ctx } = texCanvas(w, h);
   drawFn(ctx, w, h);
   return game.textures.addCanvas(key, canvas);
 }
 
 function generateTextures(game) {
   // sand tile
-  const sand = makeCanvas(64, 64);
-  const sct = ctx2d(sand);
+  const { canvas: sand, ctx: sct } = texCanvas(64, 64);
   drawSand(sct, 64, 64);
   game.textures.addCanvas('sand', sand);
 
   // road tile
-  const road = makeCanvas(64, 64);
-  const rct = ctx2d(road);
+  const { canvas: road, ctx: rct } = texCanvas(64, 64);
   drawRoad(rct, 64, 64);
   game.textures.addCanvas('road', road);
 
   // canyon wall (horizontal)
-  const wall = makeCanvas(64, 32);
-  const wtx = ctx2d(wall);
+  const { canvas: wall, ctx: wtx } = texCanvas(64, 32);
   drawWall(wtx, 64, 32);
   game.textures.addCanvas('wall', wall);
 
   // cacti
-  const cacti = makeCanvas(16, 16);
-  const ctx = ctx2d(cacti);
+  const { canvas: cacti, ctx } = texCanvas(16, 16);
   drawCactus(ctx, 16, 16);
   game.textures.addCanvas('cactus', cacti);
 
   // rock
-  const rock = makeCanvas(16, 16);
-  const rtk = ctx2d(rock);
+  const { canvas: rock, ctx: rtk } = texCanvas(16, 16);
   drawRock(rtk, 16, 16);
   game.textures.addCanvas('rock', rock);
 
@@ -709,8 +718,7 @@ function generateTextures(game) {
   }
 
   // gas pump
-  const pump = makeCanvas(24, 26);
-  const pmx = ctx2d(pump);
+  const { canvas: pump, ctx: pmx } = texCanvas(24, 26);
   drawPump(pmx, 24, 26);
   game.textures.addCanvas('pump', pump);
 
@@ -822,46 +830,40 @@ function generateTextures(game) {
   drawBuilding(game, 'garage_sign', drawGarageSign, 140, 28);
 
   // fountain plaza centrepiece
-  const fountain = makeCanvas(96, 96);
-  drawFountain(ctx2d(fountain), 96, 96);
+  const { canvas: fountain, ctx: ftx } = texCanvas(96, 96);
+  drawFountain(ftx, 96, 96);
   game.textures.addCanvas('fountain', fountain);
 
   // HUD / title
-  const speed = makeCanvas(96, 96);
-  const spctx = ctx2d(speed);
+  const { canvas: speed, ctx: spctx } = texCanvas(96, 96);
   drawSpeedometer(spctx, 96, 96);
   game.textures.addCanvas('speedometer', speed);
 
-  const fuel = makeCanvas(96, 32);
-  const fcx = ctx2d(fuel);
+  const { canvas: fuel, ctx: fcx } = texCanvas(96, 32);
   drawFuelGauge(fcx, 96, 32);
   game.textures.addCanvas('fuel_gauge', fuel);
 
-  const minimap = makeCanvas(120, 90);
-  const mmctx = ctx2d(minimap);
+  const { canvas: minimap, ctx: mmctx } = texCanvas(120, 90);
   drawMinimap(mmctx, 120, 90);
   game.textures.addCanvas('minimap_frame', minimap);
 
-  const title = makeCanvas(480, 360);
-  const titlectx = ctx2d(title);
+  const { canvas: title, ctx: titlectx } = texCanvas(480, 360);
   drawTitle(titlectx, 480, 360);
   game.textures.addCanvas('title', title);
 
-  const pause = makeCanvas(480, 360);
-  const pausectx = ctx2d(pause);
+  const { canvas: pause, ctx: pausectx } = texCanvas(480, 360);
   drawPause(pausectx, 480, 360);
   game.textures.addCanvas('pause', pause);
 
-  // dust particle (small)
+  // dust particle and skid mark are flat single-colour fills: extra texels
+  // buy no detail, and doubling them would silently resize every particle
+  // emitter and skid decal in the world, so both stay at 1x logical size
   const dust = makeCanvas(6, 6);
-  const dustctx = ctx2d(dust);
-  fill(dustctx, 0, 0, 6, 6, '#d4a56a');
+  fill(ctx2d(dust), 0, 0, 6, 6, '#d4a56a');
   game.textures.addCanvas('dust', dust);
 
-  // skid mark
   const skid = makeCanvas(8, 6);
-  const skctx = ctx2d(skid);
-  fill(skctx, 0, 0, 8, 6, '#3d2c22');
+  fill(ctx2d(skid), 0, 0, 8, 6, '#3d2c22');
   game.textures.addCanvas('skid', skid);
 
   // Crisp pixels everywhere; repeat-wrapping for the tiling ground textures.

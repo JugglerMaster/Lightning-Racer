@@ -49,14 +49,32 @@ async function joinGame(page, name) {
 }
 
 async function waitPlaying(page) {
-  await page.waitForFunction(
-    () => {
+  // the join handshake's welcome is processed synchronously with net.joined,
+  // so this resolves the instant joinGame does — a timeout here means the
+  // handshake stalled or the listener threw, so surface the page's own view
+  // of it instead of a bare waitForFunction message
+  try {
+    await page.waitForFunction(
+      () => {
+        const g = window.dustValley;
+        const s = g && g.scene && g.scene.scenes[0];
+        return !!(s && s.state && s.state.mode === 'playing');
+      },
+      null, { timeout: 45000 },
+    );
+  } catch (e) {
+    const diag = await page.evaluate(() => {
       const g = window.dustValley;
       const s = g && g.scene && g.scene.scenes[0];
-      return !!(s && s.state && s.state.mode === 'playing');
-    },
-    null, { timeout: 20000 },
-  );
+      const l = s && s.locals && s.locals[0];
+      return {
+        mode: s && s.state && s.state.mode,
+        joined: !!(l && l.net && l.net.joined),
+        wsOpen: !!(l && l.net && l.net.ws && l.net.ws.readyState === 1),
+      };
+    }).catch(() => ({ diag: 'evaluate failed' }));
+    throw new Error(`waitPlaying timed out: ${JSON.stringify(diag)}`);
+  }
 }
 
 // peak speed + effectiveMaxSpeed recorder (runs on the shooter tab)
@@ -212,8 +230,18 @@ test('Sparkle gust probe: corridor push, immunities, surge, remote tint + cloud'
     p.gky = 0;
   });
   // let the shooter's position + car reach the server so the victim's remote
-  // Sparkle proxy is in place (and its ab/car sync) before the window opens
-  await page.waitForTimeout(300);
+  // Sparkle proxy is in place before the window opens: poll the victim's own
+  // remote list (the network is wall-clock, but the victim's snapshot
+  // processing runs on its frame clock)
+  await victim.waitForFunction(
+    () => {
+      const rs = window.dustValley.scene.scenes[0].remotes;
+      return !!(rs && rs.playerList().some(
+        (r) => r.name === 'GustShooter' && Math.hypot(r.x - 2000, r.y - 1000) < 20,
+      ));
+    },
+    null, { timeout: 15000 },
+  );
 
   const before = await localState(victim);
   const shooterBefore = await localState(page);
@@ -222,7 +250,24 @@ test('Sparkle gust probe: corridor push, immunities, surge, remote tint + cloud'
     DustKeys.setVirtual(0, 'ability', true);
     DustKeys.setVirtual(0, 'ability', false);
   });
-  await page.waitForTimeout(1700); // 1.2 s window + slide decay + sync
+  // 1.2 s window + slide decay + sync, all on condition: the shooter's clock
+  // opens and closes the window, then the victim's gk field settles once the
+  // synced window closes and its slide is over
+  await page.waitForFunction(
+    () => window.dustValley.scene.scenes[0].locals[0].player.abilityActive > 0,
+    null, { timeout: 15000 },
+  );
+  await page.waitForFunction(
+    () => window.dustValley.scene.scenes[0].locals[0].player.abilityActive <= 0,
+    null, { timeout: 20000 },
+  );
+  await victim.waitForFunction(
+    () => {
+      const p = window.dustValley.scene.scenes[0].locals[0].player;
+      return Math.abs(p.gkx || 0) + Math.abs(p.gky || 0) < 25;
+    },
+    null, { timeout: 20000 },
+  );
 
   const after = await localState(victim);
   const tint = await victim.evaluate(() => window.__tint);
@@ -329,7 +374,20 @@ test('Sparkle gust probe: corridor push, immunities, surge, remote tint + cloud'
     DustKeys.setVirtual(0, 'ability', true);
     DustKeys.setVirtual(0, 'ability', false);
   });
-  await page.waitForTimeout(650); // peak lands well inside the 1.2 s window
+  // peak lands well inside the 1.2 s window: wait for the window to open,
+  // then poll the sampler's recorded speed — the window closing is the
+  // backstop, so a dead window can't hang the run
+  await page.waitForFunction(
+    () => window.dustValley.scene.scenes[0].locals[0].player.abilityActive > 0,
+    null, { timeout: 15000 },
+  );
+  await page.waitForFunction(
+    () => {
+      const p = window.dustValley.scene.scenes[0].locals[0].player;
+      return window.__peak.speed > 400 || p.abilityActive <= 0;
+    },
+    null, { timeout: 20000 },
+  );
   await page.evaluate(() => { DustKeys.setVirtual(0, 'up', false); });
 
   const surge = await page.evaluate(() => window.__peak);

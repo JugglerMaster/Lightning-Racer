@@ -1,8 +1,14 @@
 // js/main.js
 // Dust Valley — main scene, world rendering, title/pause, game loop.
 
-const GAME_WIDTH = 640;
-const GAME_HEIGHT = 400;
+const GAME_WIDTH = 1280;
+const GAME_HEIGHT = 800;
+// Logical 640x400 screen space for scrollFactor-0 objects (HUD, title/pause
+// overlays). Camera zoom 2 maps it onto the 1280x800 canvas exactly -- see
+// RESOLUTION-PLAN.md. Everything in this space keeps its old coordinates;
+// only rasterized sizes (fonts, textures) carry TEX_SCALE.
+const VIEW_W = 640;
+const VIEW_H = 400;
 
 function joinOverlayOpen() {
   const el = document.getElementById('join');
@@ -10,9 +16,12 @@ function joinOverlayOpen() {
 }
 
 function buildWorld(scene) {
-  // ground
+  // ground. The sand/road textures carry TEX_SCALE x texels (RESOLUTION-PLAN),
+  // so the tile footprint stays 64 world units via tileScale while the
+  // sampling density doubles.
   scene.add.tileSprite(0, 0, WORLD.width, WORLD.height, 'sand')
-    .setOrigin(0, 0).setDepth(-30);
+    .setOrigin(0, 0).setDepth(-30)
+    .setTileScale(1 / TEX_SCALE, 1 / TEX_SCALE);
 
   // dirt roads + driveways (tile position keyed to world coords so the
   // overlapping corner bands line up without a visible seam). The fountain
@@ -20,7 +29,8 @@ function buildWorld(scene) {
   for (const band of roadBands()) {
     if (band === FOUNTAIN_ROAD[2]) continue;
     scene.add.tileSprite(band.x, band.y, band.w, band.h, 'road')
-      .setOrigin(0, 0).setDepth(-29).setTilePosition(band.x, band.y);
+      .setOrigin(0, 0).setDepth(-29).setTileScale(1 / TEX_SCALE, 1 / TEX_SCALE)
+      .setTilePosition(band.x, band.y);
   }
 
   // whitish guide lines along the sides of the roads, with rounded loop
@@ -185,7 +195,7 @@ function buildWorld(scene) {
   plaza.strokeCircle(FOUNTAIN.x, FOUNTAIN.y, plazaR - 2);
   plaza.lineStyle(1, 0x6d6154, 0.8);
   plaza.strokeCircle(FOUNTAIN.x, FOUNTAIN.y, plazaR - 5);
-  scene.add.image(FOUNTAIN.x, FOUNTAIN.y, 'fountain').setDepth(3);
+  scene.add.image(FOUNTAIN.x, FOUNTAIN.y, 'fountain').setDepth(3).setScale(1 / TEX_SCALE);
 
   // canyon walls
   const W = WORLD.wall;
@@ -197,10 +207,10 @@ function buildWorld(scene) {
   // town + desert props
   for (const b of BUILDINGS) {
     scene.add.rectangle(b.x + 3, b.y + 4, b.w, b.h, 0x3a2a1c, 0.22).setDepth(2);
-    scene.add.image(b.x, b.y, b.key).setDepth(3);
+    scene.add.image(b.x, b.y, b.key).setDepth(3).setScale(1 / TEX_SCALE);
   }
   for (const p of DESERT_PROPS) {
-    scene.add.image(p.x, p.y, p.key).setDepth(2);
+    scene.add.image(p.x, p.y, p.key).setDepth(2).setScale(1 / TEX_SCALE);
   }
 
   // mechanic forecourt: showroom pad, bay lines, tall GARAGE sign
@@ -215,7 +225,7 @@ function buildWorld(scene) {
   }
   scene.add.rectangle(mech.x - 44, 1461, 4, 14, 0x3d2c22).setDepth(3);
   scene.add.rectangle(mech.x + 44, 1461, 4, 14, 0x3d2c22).setDepth(3);
-  scene.add.image(mech.x, 1441, 'garage_sign').setDepth(3);
+  scene.add.image(mech.x, 1441, 'garage_sign').setDepth(3).setScale(1 / TEX_SCALE);
 
   // painted arrow on the bottom road pointing into the garage driveway
   const arrow = scene.add.graphics().setDepth(-28.5);
@@ -224,7 +234,7 @@ function buildWorld(scene) {
   arrow.fillRect(1295, 1798, 10, 16);
 
   // gas pump
-  scene.add.image(INTERACT.gas.x, INTERACT.gas.y, 'pump').setDepth(3);
+  scene.add.image(INTERACT.gas.x, INTERACT.gas.y, 'pump').setDepth(3).setScale(1 / TEX_SCALE);
 }
 
 // ---------------------------------------------------------------- fountain plaza menu (§6.2)
@@ -632,6 +642,9 @@ class DustValleyScene extends Phaser.Scene {
     this.cameras.main.setBounds(0, 0, WORLD.width, WORLD.height);
     this.cameras.main.setBackgroundColor('#d4a56a');
     this.cameras.main.setRoundPixels(true);
+    // 1280x800 canvas at zoom 2: same visible world extent as the old
+    // 640x400, one screen pixel per texture texel (RESOLUTION-PLAN.md)
+    this.cameras.main.setZoom(TEX_SCALE);
 
     buildWorld(this);
 
@@ -656,15 +669,20 @@ class DustValleyScene extends Phaser.Scene {
     this.finishBand = this.add.graphics().setDepth(2).setVisible(false);
     this.drawFinishBand();
     this.gateFinish = this.add.text(RACE_GATES[0].x, RACE_GATES[0].y - 70, 'FINISH', {
-      fontFamily: 'monospace', fontSize: '9px', color: '#ffe066',
-    }).setOrigin(0.5, 1).setDepth(3).setVisible(false);
+      fontFamily: 'monospace', fontSize: (9 * TEX_SCALE) + 'px', color: '#ffe066',
+    }).setOrigin(0.5, 1).setDepth(3).setScale(1 / TEX_SCALE).setVisible(false);
     // pulsing lines marking each seat's next gate during a race (§6.4)
     this.gatePulse = this.add.graphics().setDepth(2.4);
     this.goFlash = 0;
 
-    // warm golden-hour wash over the world, under the HUD
-    this.add.rectangle(GAME_WIDTH / 2, GAME_HEIGHT / 2, GAME_WIDTH, GAME_HEIGHT, 0xffb066, 0.05)
+    // warm golden-hour wash over the world, under the HUD. One rect per seat
+    // viewport: camera zoom pivots about each viewport's centre, so a single
+    // rect cannot cover both halves in 2P (B is placed by layoutSplit when
+    // seat 2 comes online).
+    this.washA = this.add.rectangle(GAME_WIDTH / 2, GAME_HEIGHT / 2, VIEW_W, VIEW_H, 0xffb066, 0.05)
       .setScrollFactor(0).setDepth(50).setBlendMode(Phaser.BlendModes.ADD);
+    this.washB = this.add.rectangle(0, 0, VIEW_W, VIEW_H, 0xffb066, 0.05)
+      .setScrollFactor(0).setDepth(50).setBlendMode(Phaser.BlendModes.ADD).setVisible(false);
 
     this.dust = this.add.particles(0, 0, 'dust', {
       lifespan: 450,
@@ -809,26 +827,34 @@ class DustValleyScene extends Phaser.Scene {
     });
 
     // ---- title overlay ----
-    // scrollFactor-0 objects render viewport-relative, so in 2P each camera
-    // gets its own scaled copy (A = seat 1, B = seat 2) centered in its
-    // 320-wide viewport; the other camera ignores it. The dim rect spans the
-    // full canvas width, so it covers both viewports as-is.
-    this.titleDim = this.add.rectangle(320, 200, GAME_WIDTH, GAME_HEIGHT, 0x0e0b08, 0.35)
+    // scrollFactor-0 objects render viewport-relative, and camera zoom pivots
+    // about each camera's viewport centre: a centred object placed at a
+    // camera's viewport centre lands there at any zoom. In 2P each camera
+    // gets its own copy (A = seat 1, B = seat 2); the other camera ignores it.
+    // Panels are drawn at 480x360 logical px (textures.js) and carry scale
+    // 1/TEX_SCALE so zoom 2 lands them 1:1; layoutSplit shrinks them to seat
+    // width in 2P. The dim rect spans the full 640x400 layout -- zoom doubles
+    // it past each viewport's edges, which the camera clips.
+    this.titleDimA = this.add.rectangle(GAME_WIDTH / 2, GAME_HEIGHT / 2, VIEW_W, VIEW_H, 0x0e0b08, 0.35)
       .setScrollFactor(0).setDepth(400);
-    this.titleImgA = this.add.image(320, 200, 'title')
-      .setScrollFactor(0).setDepth(401);
-    this.titleImgB = this.add.image(160, 200, 'title')
-      .setScrollFactor(0).setDepth(401).setVisible(false);
-    this.titleObjects = [this.titleDim, this.titleImgA, this.titleImgB];
+    this.titleDimB = this.add.rectangle(0, 0, VIEW_W, VIEW_H, 0x0e0b08, 0.35)
+      .setScrollFactor(0).setDepth(400).setVisible(false);
+    this.titleImgA = this.add.image(GAME_WIDTH / 2, GAME_HEIGHT / 2, 'title')
+      .setScrollFactor(0).setDepth(401).setScale(1 / TEX_SCALE);
+    this.titleImgB = this.add.image(0, 0, 'title')
+      .setScrollFactor(0).setDepth(401).setScale(1 / TEX_SCALE).setVisible(false);
+    this.titleObjects = [this.titleDimA, this.titleDimB, this.titleImgA, this.titleImgB];
 
     // ---- pause overlay ----
-    this.pauseDim = this.add.rectangle(320, 200, GAME_WIDTH, GAME_HEIGHT, 0x0e0b08, 0.6)
+    this.pauseDimA = this.add.rectangle(GAME_WIDTH / 2, GAME_HEIGHT / 2, VIEW_W, VIEW_H, 0x0e0b08, 0.6)
       .setScrollFactor(0).setDepth(410).setVisible(false);
-    this.pauseImgA = this.add.image(320, 200, 'pause')
-      .setScrollFactor(0).setDepth(411).setVisible(false);
-    this.pauseImgB = this.add.image(160, 200, 'pause')
-      .setScrollFactor(0).setDepth(411).setVisible(false);
-    this.pauseObjects = [this.pauseDim, this.pauseImgA, this.pauseImgB];
+    this.pauseDimB = this.add.rectangle(0, 0, VIEW_W, VIEW_H, 0x0e0b08, 0.6)
+      .setScrollFactor(0).setDepth(410).setVisible(false);
+    this.pauseImgA = this.add.image(GAME_WIDTH / 2, GAME_HEIGHT / 2, 'pause')
+      .setScrollFactor(0).setDepth(411).setScale(1 / TEX_SCALE).setVisible(false);
+    this.pauseImgB = this.add.image(0, 0, 'pause')
+      .setScrollFactor(0).setDepth(411).setScale(1 / TEX_SCALE).setVisible(false);
+    this.pauseObjects = [this.pauseDimA, this.pauseDimB, this.pauseImgA, this.pauseImgB];
 
     this.input.keyboard.on('keydown-ENTER', () => {
       if (this.state.mode === 'title' && !joinOverlayOpen()) this.startGame();
@@ -1160,6 +1186,7 @@ class DustValleyScene extends Phaser.Scene {
       if (!this.cam2) {
         this.cam2 = this.cameras.add(half, 0, half, GAME_HEIGHT);
         this.cam2.name = 'seat-2';
+        this.cam2.setZoom(TEX_SCALE);
       } else {
         this.cam2.setViewport(half, 0, half, GAME_HEIGHT);
       }
@@ -1193,15 +1220,35 @@ class DustValleyScene extends Phaser.Scene {
 
     // cross-hiding: each camera ignores the other seat's HUD and overlay copy
     main.ignore(this.huds[1].objects);
+    main.ignore([this.titleImgB, this.pauseImgB, this.titleDimB, this.pauseDimB, this.washB]);
     this.cam2.ignore(this.huds[0].objects);
+    this.cam2.ignore([this.titleImgA, this.pauseImgA, this.titleDimA, this.pauseDimA, this.washA]);
 
-    const overlayScale = half / 480;
-    for (const img of [this.titleImgA, this.titleImgB, this.pauseImgA, this.pauseImgB]) {
-      img.setPosition(half / 2, 200).setScale(overlayScale);
+    // The zoom pivot is each camera's own viewport centre and the viewport's
+    // canvas offset lands after scaling, so both overlay copies share the
+    // seat-1 local centre (half/2, GAME_HEIGHT/2): each camera renders that
+    // position at its own viewport centre, and the ignore lists pick the owner.
+    // Panels shrink from the 480 logical px they are drawn at to the 320
+    // layout px seat width.
+    const cx = half / 2, cy = GAME_HEIGHT / 2;
+    const ovScale = (half / 2) / (480 * TEX_SCALE);
+    for (const img of [this.titleImgA, this.pauseImgA]) {
+      img.setPosition(cx, cy).setScale(ovScale);
     }
-    this.titleImgB.setVisible(true);
-    main.ignore([this.titleImgB, this.pauseImgB]);
-    this.cam2.ignore([this.titleImgA, this.pauseImgA]);
+    for (const img of [this.titleImgB, this.pauseImgB]) {
+      img.setPosition(cx, cy).setScale(ovScale);
+    }
+    // mirror the A copies' visibility: mode handlers (startGame, togglePause)
+    // own it, and seat 2 joining mid-title or mid-pause must not stray the
+    // overlay into the fresh viewport
+    this.titleImgB.setVisible(this.titleImgA.visible);
+    this.pauseImgB.setVisible(this.pauseImgA.visible);
+    this.titleDimA.setPosition(cx, cy);
+    this.pauseDimA.setPosition(cx, cy);
+    this.washA.setPosition(cx, cy);
+    this.titleDimB.setPosition(cx, cy).setVisible(this.titleDimA.visible);
+    this.pauseDimB.setPosition(cx, cy).setVisible(this.pauseDimA.visible);
+    this.washB.setPosition(cx, cy).setVisible(this.washA.visible);
   }
 
   onNetWelcome(seat, msg) {
@@ -1428,16 +1475,22 @@ class DustValleyScene extends Phaser.Scene {
     const pauseBtns = document.getElementById('pauseButtons');
     if (this.state.mode === 'playing') {
       this.state.mode = 'paused';
-      this.pauseDim.setVisible(true);
+      this.pauseDimA.setVisible(true);
       this.pauseImgA.setVisible(true);
-      if (this.cam2) this.pauseImgB.setVisible(true);
+      if (this.cam2) {
+        this.pauseDimB.setVisible(true);
+        this.pauseImgB.setVisible(true);
+      }
       if (pauseBtns) pauseBtns.classList.remove('hidden');
       if (window.DustAudio) DustAudio.stopEngine();
     } else if (this.state.mode === 'paused') {
       this.state.mode = 'playing';
-      this.pauseDim.setVisible(false);
+      this.pauseDimA.setVisible(false);
       this.pauseImgA.setVisible(false);
-      if (this.cam2) this.pauseImgB.setVisible(false);
+      if (this.cam2) {
+        this.pauseDimB.setVisible(false);
+        this.pauseImgB.setVisible(false);
+      }
       if (pauseBtns) pauseBtns.classList.add('hidden');
       if (window.DustAudio) {
         for (const local of this.locals) DustAudio.startEngine(local.seat);

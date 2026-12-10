@@ -40,14 +40,32 @@ async function joinGame(page, name) {
 }
 
 async function waitPlaying(page) {
-  await page.waitForFunction(
-    () => {
+  // the join handshake's welcome is processed synchronously with net.joined,
+  // so this resolves the instant joinGame does — a timeout here means the
+  // handshake stalled or the listener threw, so surface the page's own view
+  // of it instead of a bare waitForFunction message
+  try {
+    await page.waitForFunction(
+      () => {
+        const g = window.dustValley;
+        const s = g && g.scene && g.scene.scenes[0];
+        return !!(s && s.state && s.state.mode === 'playing');
+      },
+      null, { timeout: 45000 },
+    );
+  } catch (e) {
+    const diag = await page.evaluate(() => {
       const g = window.dustValley;
       const s = g && g.scene && g.scene.scenes[0];
-      return !!(s && s.state && s.state.mode === 'playing');
-    },
-    null, { timeout: 20000 },
-  );
+      const l = s && s.locals && s.locals[0];
+      return {
+        mode: s && s.state && s.state.mode,
+        joined: !!(l && l.net && l.net.joined),
+        wsOpen: !!(l && l.net && l.net.ws && l.net.ws.readyState === 1),
+      };
+    }).catch(() => ({ diag: 'evaluate failed' }));
+    throw new Error(`waitPlaying timed out: ${JSON.stringify(diag)}`);
+  }
 }
 
 // flight-visuals recorder on the shooter tab: peak sprite scale, deepest
@@ -58,7 +76,9 @@ async function installFlightSampler(page) {
     // assertion below is relative to it, so the probe survives the baked
     // car textures being stored at 4x the world grid
     window.__flight = { base: CAR_BASE_SCALE, scaleMax: 0, alphaMin: 1, shadowMax: 0, flyingSeen: false };
+    window.__frames = 0;
     const samp = () => {
+      window.__frames += 1; // game-frame counter: the rAF loop ticks once per frame
       const g = window.dustValley;
       const s = g && g.scene && g.scene.scenes[0];
       if (s && s.locals && s.locals[0]) {
@@ -74,6 +94,20 @@ async function installFlightSampler(page) {
     };
     requestAnimationFrame(samp);
   });
+}
+
+// Fixed millisecond waits are fill-rate dependent: at the 1280x800 internal
+// resolution the headless renderer runs well under 60 fps, and main.js clamps
+// simulation dt to 0.05 s per frame — so a wall-clock wait can cover fewer
+// than a frame of simulation. waitFrames(n) waits for n game frames instead
+// (the sampler's rAF loop counts them) — the same clock every state read
+// below ultimately advances on.
+async function waitFrames(page, n) {
+  const f0 = await page.evaluate(() => window.__frames || 0);
+  await page.waitForFunction(
+    (f) => (window.__frames || 0) >= f,
+    f0 + n, { timeout: 15000 },
+  );
 }
 
 // watches the victim tab's display list for the shooter's remote Blaze:
@@ -167,12 +201,12 @@ test('Blaze flight probe: arc, drive-over, immunities, walls, landing nudges', a
     p.vx = 0;
     p.vy = 0;
   });
-  await page.waitForTimeout(150); // settle: nearMech && speed <= 45
+  await waitFrames(page, 1); // settle: nearMech && speed <= 45
   await page.evaluate(() => {
     DustKeys.setVirtual(0, 'car6', true);
     DustKeys.setVirtual(0, 'car6', false);
   });
-  await page.waitForTimeout(200);
+  await waitFrames(page, 2); // the shop gate consumes the latched press
   const sel = await page.evaluate(() => {
     const l = window.dustValley.scene.scenes[0].locals[0];
     return { current: l.current, texture: l.player.sprite.texture.key };
@@ -208,7 +242,15 @@ test('Blaze flight probe: arc, drive-over, immunities, walls, landing nudges', a
     DustKeys.setVirtual(0, 'ability', true);
     DustKeys.setVirtual(0, 'ability', false);
   });
-  await page.waitForTimeout(1400); // mid-cruise: the car is over the parked car
+  // mid-cruise: wait for the car to actually be over the parked car — a fixed
+  // wall-clock wait undershoots simulation time when the renderer drops frames
+  await page.waitForFunction(
+    () => {
+      const p = window.dustValley.scene.scenes[0].locals[0].player;
+      return p.flying && p.container.x >= 1180;
+    },
+    null, { timeout: 20000 },
+  );
   const mid = await page.evaluate(() => {
     const l = window.dustValley.scene.scenes[0].locals[0];
     const p = l.player;
@@ -234,7 +276,13 @@ test('Blaze flight probe: arc, drive-over, immunities, walls, landing nudges', a
   // relayed AI hits, gusts, blasts, spins) is gated while the flag is up
   expect(mid.damage, 'zero crash damage from the drive-over').toBe(mid.dmg0);
 
-  await page.waitForTimeout(2200); // 3 s arc + landing frame
+  // the 3 s arc + landing frame, on condition: the landing snap runs on the
+  // same frame the flag drops, so polling !flying is exact (a wall-clock wait
+  // covers less sim time than it looks like when the renderer drops frames)
+  await page.waitForFunction(
+    () => !window.dustValley.scene.scenes[0].locals[0].player.flying,
+    null, { timeout: 30000 },
+  );
   await page.evaluate(() => { DustKeys.setVirtual(0, 'up', false); });
   const drive = await page.evaluate(() => {
     const l = window.dustValley.scene.scenes[0].locals[0];
@@ -283,7 +331,7 @@ test('Blaze flight probe: arc, drive-over, immunities, walls, landing nudges', a
     return { terrain: terrainAt(2000, 1000), max: l.roster[l.current].maxSpeed };
   });
   expect(sand.terrain, 'the test field is dirt').toBe('sand');
-  await page.waitForTimeout(150);
+  await waitFrames(page, 2); // a beat for the grounded effectiveMaxSpeed
   const sandGrounded = await page.evaluate(
     () => window.dustValley.scene.scenes[0].locals[0].player.effectiveMaxSpeed,
   );
@@ -293,7 +341,7 @@ test('Blaze flight probe: arc, drive-over, immunities, walls, landing nudges', a
     p.abilityActive = 2;
     p.flying = true;
   });
-  await page.waitForTimeout(150);
+  await waitFrames(page, 2); // a beat for the airborne effectiveMaxSpeed
   const sandFlying = await page.evaluate(
     () => window.dustValley.scene.scenes[0].locals[0].player.effectiveMaxSpeed,
   );
@@ -394,7 +442,14 @@ test('Blaze flight probe: arc, drive-over, immunities, walls, landing nudges', a
     DustKeys.setVirtual(0, 'ability', true);
     DustKeys.setVirtual(0, 'ability', false);
   });
-  await page.waitForTimeout(600); // wall reached inside the 0.4 s climb
+  // wall reached inside the 0.4 s climb — poll the clamp, not the clock
+  await page.waitForFunction(
+    () => {
+      const p = window.dustValley.scene.scenes[0].locals[0].player;
+      return p.flying && p.container.x <= WORLD.wall + 14.5;
+    },
+    null, { timeout: 15000 },
+  );
   const wallMid = await page.evaluate(() => {
     const l = window.dustValley.scene.scenes[0].locals[0];
     return {
@@ -408,7 +463,14 @@ test('Blaze flight probe: arc, drive-over, immunities, walls, landing nudges', a
   expect(wallMid.flying, 'still airborne at the wall').toBe(true);
   expect(wallMid.x, 'held at the wall clamp').toBeCloseTo(wallMid.clamp, 0);
   expect(wallMid.damage, 'wall contact mid-flight dealt no damage').toBe(wallMid.dmg1);
-  await page.waitForTimeout(2100); // still flying at 2.7 s, into the settle
+  // still flying at 2.7 s, into the settle: poll the arc clock's last 0.4 s
+  await page.waitForFunction(
+    () => {
+      const p = window.dustValley.scene.scenes[0].locals[0].player;
+      return p.flying && p.abilityActive > 0 && p.abilityActive <= 0.4;
+    },
+    null, { timeout: 20000 },
+  );
   const wallLate = await page.evaluate(() => {
     const l = window.dustValley.scene.scenes[0].locals[0];
     const out = {
@@ -448,12 +510,23 @@ test('Blaze flight probe: arc, drive-over, immunities, walls, landing nudges', a
     p.flying = true;
     return { fx: FOUNTAIN.x, fy: FOUNTAIN.y, fr: FOUNTAIN.r, radius: p.radius };
   });
-  await page.waitForTimeout(120); // one frame of flight over the basin
+  // one frame of flight over the basin — poll the arc clock ticking down
+  await page.waitForFunction(
+    () => {
+      const p = window.dustValley.scene.scenes[0].locals[0].player;
+      return p.flying && p.abilityActive < 2;
+    },
+    null, { timeout: 15000 },
+  );
   await page.evaluate(() => {
     const l = window.dustValley.scene.scenes[0].locals[0];
     l.player.abilityActive = 0; // landing frame next tick
   });
-  await page.waitForTimeout(200);
+  // landing frame: the nudge resolves on the same tick the flag drops
+  await page.waitForFunction(
+    () => !window.dustValley.scene.scenes[0].locals[0].player.flying,
+    null, { timeout: 15000 },
+  );
   const fOut = await page.evaluate(() => {
     const l = window.dustValley.scene.scenes[0].locals[0];
     const p = l.player;
@@ -489,11 +562,22 @@ test('Blaze flight probe: arc, drive-over, immunities, walls, landing nudges', a
     p.abilityActive = 2;
     p.flying = true;
   });
-  await page.waitForTimeout(120);
+  // one frame of flight over the parked car, then the landing frame
+  await page.waitForFunction(
+    () => {
+      const p = window.dustValley.scene.scenes[0].locals[0].player;
+      return p.flying && p.abilityActive < 2;
+    },
+    null, { timeout: 15000 },
+  );
   await page.evaluate(() => {
     window.dustValley.scene.scenes[0].locals[0].player.abilityActive = 0;
   });
-  await page.waitForTimeout(200);
+  // landing frame: the nudge resolves on the same tick the flag drops
+  await page.waitForFunction(
+    () => !window.dustValley.scene.scenes[0].locals[0].player.flying,
+    null, { timeout: 15000 },
+  );
   const carOut = await page.evaluate(() => {
     const s = window.dustValley.scene.scenes[0];
     const l = s.locals[0];
@@ -525,7 +609,14 @@ test('Blaze flight probe: arc, drive-over, immunities, walls, landing nudges', a
     DustKeys.setVirtual(0, 'ability', true);
     DustKeys.setVirtual(0, 'ability', false);
   });
-  await page.waitForTimeout(300); // 0.3 s into the 3 s arc, cooldown ~6.7
+  // 0.3 s into the 3 s arc (cooldown ~6.7): poll the arc clock ticking down
+  await page.waitForFunction(
+    () => {
+      const p = window.dustValley.scene.scenes[0].locals[0].player;
+      return p.flying && p.abilityActive <= 2.7;
+    },
+    null, { timeout: 15000 },
+  );
   await page.evaluate(() => {
     DustKeys.setVirtual(0, 'ability', true);
     DustKeys.setVirtual(0, 'ability', false);

@@ -9,8 +9,27 @@
 
 const MINIMAP = { x: 478, y: 12, w: 150, h: 104 };
 
+// Camera zoom renders this 640x400 layout space at TEX_SCALE x pixels
+// (RESOLUTION-PLAN.md): coordinates stay in layout space, font sizes multiply
+// by this so glyphs rasterize at native resolution instead of being magnified.
+const UI = (typeof TEX_SCALE === 'number' && TEX_SCALE > 0) ? TEX_SCALE : 1;
+// Raster objects (text) carry UI x texels but camera zoom magnifies every
+// scrollFactor-0 object by TEX_SCALE about the viewport centre, so each one
+// scales back down by this to land 1:1 on screen. Vector geometry (gfx) is
+// exempt: zoom magnifies it uniformly and that is the intended look.
+const US = 1 / UI;
+
 function createHud(scene, seat, twoPlayer) {
   const compact = !!twoPlayer;
+  // Camera zoom maps a scrollFactor-0 position p to zoom*(p - C) + camOffset + C,
+  // C = (vw/2, vh/2): the pivot is each camera's own viewport centre and the
+  // viewport's canvas offset lands after scaling, so one position lands in every
+  // camera. A layout point q must sit at p = q + (vw/4, vh/4) to render at
+  // zoom*q inside its seat viewport: 1P -> (320,200), both split seats ->
+  // (160,200); the ignore lists, not position, pick which camera owns a seat.
+  const VW = compact ? GAME_WIDTH / 2 : GAME_WIDTH;
+  const OX = VW / 4;
+  const OY = GAME_HEIGHT / 4;
   // Touch mode (PLAN §3): the on-screen button row owns the top-left corner of
   // the screen, so indicators move out of it, and phone-sized screens get
   // bigger text (the FIT-scaled 640x400 canvas renders close to 1:1 there).
@@ -20,7 +39,9 @@ function createHud(scene, seat, twoPlayer) {
     scene,
     seat,
     compact,
-    gfx: scene.add.graphics().setScrollFactor(0).setDepth(100),
+    ox: OX,
+    oy: OY,
+    gfx: scene.add.graphics().setScrollFactor(0).setDepth(100).setPosition(OX, OY),
     popupTimer: 0,
     prompt: '',
   };
@@ -49,13 +70,17 @@ function createHud(scene, seat, twoPlayer) {
     L.carTextSize += 4; L.fuelTextSize += 3; L.dmgTextSize += 3; L.boostTextSize += 3;
     L.promptSize += 4; L.popupSize += 4;
   }
+  for (const k of ['speedSize', 'mphSize', 'carTextSize', 'fuelTextSize',
+                   'dmgTextSize', 'boostTextSize', 'promptSize', 'popupSize']) {
+    L[k] *= UI;
+  }
   hud.layout = L;
 
-  const text = (x, y, size, color) => scene.add.text(x, y, '', {
+  const text = (x, y, size, color) => scene.add.text(OX + x, OY + y, '', {
     fontFamily: 'monospace',
     fontSize: size + 'px',
     color,
-  }).setScrollFactor(0).setDepth(101);
+  }).setScrollFactor(0).setDepth(101).setScale(US);
 
   hud.carText = text(L.carTextX, 286, L.carTextSize, '#e8e2d4');
   hud.fuelText = text(L.carTextX, 302, L.fuelTextSize, '#c8b48a');
@@ -63,30 +88,30 @@ function createHud(scene, seat, twoPlayer) {
   hud.boostText = text(L.carTextX, 368, L.boostTextSize, '#c8b48a');
 
   // ability dial letter (right of the boost bar; dial itself is drawn on gfx)
-  hud.abilityText = text(0, 0, touch ? 9 : 8, '#1a1410').setOrigin(0.5).setVisible(false);
+  hud.abilityText = text(0, 0, (touch ? 9 : 8) * UI, '#1a1410').setOrigin(0.5).setVisible(false);
   // ability key hint (§6.6): the seat's current 'ability' bind, shown above
   // the dial so the activation key is always visible (default F, seat 2 G,
   // rebindable in the controls panel)
-  hud.abilityKeyText = text(0, 0, touch ? 9 : 7, '#c8b48a').setOrigin(0.5).setVisible(false);
+  hud.abilityKeyText = text(0, 0, (touch ? 9 : 7) * UI, '#c8b48a').setOrigin(0.5).setVisible(false);
 
-  hud.speedText = scene.add.text(L.gaugeCx, L.speedY, '0', {
+  hud.speedText = scene.add.text(OX + L.gaugeCx, OY + L.speedY, '0', {
     fontFamily: 'monospace', fontSize: L.speedSize + 'px', color: '#f0e2c0', align: 'center',
-  }).setOrigin(0.5).setScrollFactor(0).setDepth(101);
+  }).setOrigin(0.5).setScrollFactor(0).setDepth(101).setScale(US);
 
-  hud.mphText = scene.add.text(L.gaugeCx, L.mphY, 'MPH', {
+  hud.mphText = scene.add.text(OX + L.gaugeCx, OY + L.mphY, 'MPH', {
     fontFamily: 'monospace', fontSize: L.mphSize + 'px', color: '#c8b48a', align: 'center',
-  }).setOrigin(0.5).setScrollFactor(0).setDepth(101);
+  }).setOrigin(0.5).setScrollFactor(0).setDepth(101).setScale(US);
 
-  hud.promptText = scene.add.text(L.promptX, 376, '', {
+  hud.promptText = scene.add.text(OX + L.promptX, OY + 376, '', {
     fontFamily: 'monospace', fontSize: L.promptSize + 'px', color: '#f0e2c0', align: 'center',
     backgroundColor: 'rgba(26,20,16,0.72)', padding: { x: 5, y: 2 },
-  }).setOrigin(0.5).setScrollFactor(0).setDepth(120);
+  }).setOrigin(0.5).setScrollFactor(0).setDepth(120).setScale(US);
 
   // touch: pushed below the top-left button row instead of the top-center
-  hud.popupText = scene.add.text(L.popupX, touch ? 64 : 26, '', {
+  hud.popupText = scene.add.text(OX + L.popupX, OY + (touch ? 64 : 26), '', {
     fontFamily: 'monospace', fontSize: L.popupSize + 'px', color: '#f5dfa0', align: 'center',
     backgroundColor: 'rgba(26,20,16,0.6)', padding: { x: 7, y: 3 },
-  }).setOrigin(0.5).setScrollFactor(0).setDepth(120).setAlpha(0);
+  }).setOrigin(0.5).setScrollFactor(0).setDepth(120).setScale(US).setAlpha(0);
 
   hud.objects = [
     hud.gfx, hud.carText, hud.fuelText, hud.dmgText, hud.boostText,
@@ -96,38 +121,38 @@ function createHud(scene, seat, twoPlayer) {
 
   // ---- AI driver badge (shown while an AI mode drives this seat) ----
   hud.autoText = scene.add.text(
-    compact ? 312 : 8,
-    compact ? 24 : (touch ? 228 : 44),
+    OX + (compact ? 312 : 8),
+    OY + (compact ? 24 : (touch ? 228 : 44)),
     compact ? 'AUTO' : 'AUTOPILOT — KID MODE',
     {
-      fontFamily: 'monospace', fontSize: (touch ? 11 : 8) + 'px',
+      fontFamily: 'monospace', fontSize: (touch ? 11 : 8) * UI + 'px',
       color: '#7fe0f0',
       backgroundColor: 'rgba(26,20,16,0.62)', padding: { x: 4, y: 2 },
     }
-  ).setOrigin(compact ? 1 : 0, 0).setScrollFactor(0).setDepth(101).setVisible(false);
+  ).setOrigin(compact ? 1 : 0, 0).setScrollFactor(0).setDepth(101).setScale(US).setVisible(false);
   hud.objects.push(hud.autoText);
 
   // ---- fountain mode readouts (§6.2–6.5): top-centre strip ----
   // only one mode runs at a time, so race POS/LAP, the staging slot line and
   // the tag IT banner share the same spot; the countdown gets the centre
   const modeX = compact ? 160 : 320;
-  hud.raceText = text(modeX, 6, touch ? 13 : 10, '#f5dfa0').setOrigin(0.5, 0).setVisible(false);
-  hud.stageText = text(modeX, 6, touch ? 12 : 9, '#f0b060').setOrigin(0.5, 0).setVisible(false);
-  hud.tagText = text(modeX, 6, touch ? 13 : 10, '#ff6a5a').setOrigin(0.5, 0).setVisible(false);
-  hud.countText = scene.add.text(modeX, compact ? 160 : 176, '', {
+  hud.raceText = text(modeX, 6, (touch ? 13 : 10) * UI, '#f5dfa0').setOrigin(0.5, 0).setVisible(false);
+  hud.stageText = text(modeX, 6, (touch ? 12 : 9) * UI, '#f0b060').setOrigin(0.5, 0).setVisible(false);
+  hud.tagText = text(modeX, 6, (touch ? 13 : 10) * UI, '#ff6a5a').setOrigin(0.5, 0).setVisible(false);
+  hud.countText = scene.add.text(OX + modeX, OY + (compact ? 160 : 176), '', {
     fontFamily: 'monospace',
-    fontSize: (touch ? 52 : 44) + 'px',
+    fontSize: (touch ? 52 : 44) * UI + 'px',
     color: '#ffe066',
     fontStyle: 'bold',
-  }).setOrigin(0.5).setScrollFactor(0).setDepth(110).setVisible(false);
+  }).setOrigin(0.5).setScrollFactor(0).setDepth(110).setScale(US).setVisible(false);
   hud.objects.push(hud.raceText, hud.stageText, hud.tagText, hud.countText);
 
   // ---- 2P only: seat tag in the top-right corner ----
   if (compact) {
-    hud.seatText = scene.add.text(312, 8, 'P' + (seat + 1), {
-      fontFamily: 'monospace', fontSize: '11px', color: '#f0b060',
+    hud.seatText = scene.add.text(OX + 312, OY + 8, 'P' + (seat + 1), {
+      fontFamily: 'monospace', fontSize: (11 * UI) + 'px', color: '#f0b060',
       backgroundColor: 'rgba(26,20,16,0.62)', padding: { x: 4, y: 2 },
-    }).setOrigin(1, 0).setScrollFactor(0).setDepth(101);
+    }).setOrigin(1, 0).setScrollFactor(0).setDepth(101).setScale(US);
     hud.objects.push(hud.seatText);
   }
 
@@ -135,10 +160,10 @@ function createHud(scene, seat, twoPlayer) {
   if (seat === 0) {
     // touch: bottom-left column above the gauge — the top-left corner belongs
     // to the on-screen button row
-    hud.onlineText = text(8, touch ? 244 : 10, touch ? 12 : 8, '#c8b48a').setText('OFFLINE')
+    hud.onlineText = text(8, touch ? 244 : 10, (touch ? 12 : 8) * UI, '#c8b48a').setText('OFFLINE')
       .setBackgroundColor('rgba(26,20,16,0.62)')
       .setPadding(4, 2, 4, 2);
-    hud.soundText = text(8, touch ? 268 : 27, touch ? 10 : 7, '#7faa6a');
+    hud.soundText = text(8, touch ? 268 : 27, (touch ? 10 : 7) * UI, '#7faa6a');
     hud.objects.push(hud.onlineText, hud.soundText);
 
     if (!compact) {
@@ -149,9 +174,9 @@ function createHud(scene, seat, twoPlayer) {
       });
       const gasP = mapPoint(INTERACT.gas.x, INTERACT.gas.y);
       const mechP = mapPoint(INTERACT.mechanic.x, INTERACT.mechanic.y);
-      const mapLabel = (x, y, txt, color) => scene.add.text(x, y, txt, {
-        fontFamily: 'monospace', fontSize: (touch ? 8 : 6) + 'px', color,
-      }).setOrigin(0, 0.5).setScrollFactor(0).setDepth(102);
+      const mapLabel = (x, y, txt, color) => scene.add.text(OX + x, OY + y, txt, {
+        fontFamily: 'monospace', fontSize: (touch ? 8 : 6) * UI + 'px', color,
+      }).setOrigin(0, 0.5).setScrollFactor(0).setDepth(102).setScale(US);
       hud.mapGasText = mapLabel(gasP.x + 5, gasP.y, 'GAS', '#ffe066');
       hud.mapGarageText = mapLabel(mechP.x + 5, mechP.y, 'GARAGE', '#7fe0f0');
       hud.objects.push(hud.mapGasText, hud.mapGarageText);
@@ -254,7 +279,7 @@ function updateHud(hud, local, traffic, dt, remotes, netInfo) {
         g.fillStyle(active ? 0x6fbf5a : 0xf0b060, 1);
         g.fillCircle(ax, ay, ar);
         hud.abilityText
-          .setPosition(ax, ay)
+          .setPosition(hud.ox + ax, hud.oy + ay)
           .setText(abDef.letter)
           .setColor(active ? '#0e2a10' : '#1a1410')
           .setVisible(true);
@@ -263,7 +288,7 @@ function updateHud(hud, local, traffic, dt, remotes, netInfo) {
       // right now (prettyKeyName lives in keys.js, loaded before first frame)
       const bind = window.DustKeys ? DustKeys.bindsFor(hud.seat).ability : null;
       hud.abilityKeyText
-        .setPosition(ax, ay - ar - 9)
+        .setPosition(hud.ox + ax, hud.oy + ay - ar - 9)
         .setText(bind && bind.code ? '[' + prettyKeyName(bind.code) + ']' : '')
         .setVisible(true);
     } else {
