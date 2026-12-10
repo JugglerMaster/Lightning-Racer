@@ -1275,7 +1275,7 @@ the corner gates. Add an on-screen pointer towards the next checkpoint.
 
 ---
 
-## 13. Car & ability sounds audit + remote-sound tests `[ ]`
+## 13. Car & ability sounds audit + remote-sound tests `[x]`
 
 Double-check every car and every ability has a sound, and that sounds play
 **locally and on other clients** (two tabs / phone).
@@ -1318,11 +1318,48 @@ Double-check every car and every ability has a sound, and that sounds play
      gesture — the probe clicks join first (existing probes do) and asserts
      `DustAudio.ready` before counting.
 
-### Open questions
+### Open questions — resolved
 
 - One shared sound per ability, or per-car variations (charged vs. tapped)?
-  (Lean shared.)
+  (Lean shared.) → **shared**: CHARGE → `rumble`, SILK RIDE → `shimmer`,
+  CANNON fire → `crack`, CANNON blast → `boom`.
 - Distance attenuation for remote sounds — reuse the crash panning maths?
+  → **yes**: radius 700 px around seat 0, pan span ±380 px, volume floor
+  0.08, silent beyond the radius.
+
+### As-built notes (verified)
+
+- **New one-shots** (`js/audio.js`): `rumble` (pink noise lowpass 280→70 Hz
+  over a 60→34 Hz sub), `shimmer` (high bandpass noise 1400→5200 Hz + three
+  staggered high partials), `crack` (1800 Hz highpassed white-noise transient
+  + midrange snap), `boom` (110→28 Hz sub + lowpassed pink-noise burst). All
+  four take `{pan, volume}` through a shared `sfxOut` output stage (gain →
+  optional StereoPanner → sfxBus; returns null at volume ≤ 0.01); `whoosh`
+  gained the same options so remote NITRO/GUST/FLIGHT can be placed too.
+- **Inventory correction**: the CANNON blast row above was wrong —
+  `detonate` had *no* sound. `boom` now covers the shooter (at `detonate`)
+  and every other client (on the relayed `blast`).
+- **Local wiring** (`js/cars.js`): `triggerAbility` silk→`shimmer` /
+  charge→`rumble`; `spawnProjectile`→`crack`; `detonate`→`boom`.
+- **Remote wiring**: `js/main.js` — `onNetShot` plays the fire `crack`
+  panned from seat 0, skipping local seats (split-screen seat 1's connection
+  receives seat 0's shot; the visual shell still draws for both);
+  `onNetBlast` plays `boom` when `!mine`; the new `panFor(x, y)` helper
+  encodes the crash panning maths. `js/remote.js` — the `applyPlayer` ab
+  0→1 transition plays the per-car sound measured from the snapshot target
+  (`tx/ty`, not the smoothed render position): comet/sparkle/blaze→`whoosh`,
+  boulder→`rumble`, mosey→`shimmer`; ridge is skipped — the cannon never
+  raises `ab`, its fire sound comes from the shot relay, so the two never
+  double up.
+- **Probe** (`tests/sound-probe.spec.js`, dedicated :8235, two tabs): six
+  `setCar` profile changes; local fire of all five state abilities + cannon
+  (crack now, boom at the 240 px burst); remote ab-transition / shot / blast
+  playback with stray-sound isolation on both tabs; distance gate (a rival
+  1000 px away is silent on the host). Suite 16/16.
+- **Probe geometry note**: CHARGE ends on any solid map contact (§6.6) —
+  parked at the fountain plaza it dies within ~100 ms, before the 21 Hz state
+  stream can carry `ab: 1` to the rival. The probe parks in open desert at
+  (2450, 1500), well clear of the fountain.
 
 ---
 

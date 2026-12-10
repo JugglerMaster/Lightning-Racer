@@ -10,6 +10,9 @@
 // - Layered crash: bright impact crack, pink-noise crunch, body thud and an
 //   inharmonic clank bank (non-integer partial ratios, per-hit detune),
 //   scaled by impact and positioned in stereo for nearby crashes.
+// - §13 ability one-shots: rumble (CHARGE), shimmer (SILK RIDE), crack
+//   (CANNON fire), boom (CANNON blast) — all take {pan, volume} so remote
+//   playback reuses the crash panning maths.
 // - Small procedural convolution reverb (generated impulse response) adds
 //   a touch of desert air to everything.
 // - 2P mode pans each engine over its own half of the split screen.
@@ -634,6 +637,27 @@ const DustAudio = (() => {
     voice.whineGain.gain.setTargetAtTime(boost ? 0.02 : 0, now, boost ? 0.04 : 0.12);
   }
 
+  // shared output stage for one-shots (§13): a volume scaler with optional
+  // stereo pan, fed from the sfx bus — remote-sound playback reuses the crash
+  // panning maths, so every positioned sound builds the same little chain.
+  // Returns null when the requested level is inaudible, so callers skip
+  // building nodes for sounds nobody can hear.
+  function sfxOut(options) {
+    const volume = clamp(options.volume == null ? 1 : Number(options.volume), 0, 1);
+    if (volume <= 0.01) return null;
+    const out = ctx.createGain();
+    out.gain.value = volume;
+    if (ctx.createStereoPanner) {
+      const panner = ctx.createStereoPanner();
+      panner.pan.value = clamp(Number(options.pan) || 0, -1, 1);
+      out.connect(panner);
+      panner.connect(sfxBus);
+    } else {
+      out.connect(sfxBus);
+    }
+    return out;
+  }
+
   function crash(impact, opts) {
     if (muted) return;
     const audio = ensureContext();
@@ -768,7 +792,9 @@ const DustAudio = (() => {
   }
 
   // comet's NITRO DASH: a burst of filtered noise whose band sweeps up fast —
-  // the sound of air tearing past the car as it launches
+  // the sound of air tearing past the car as it launches. §13 added the
+  // {pan, volume} outputs so remote NITRO/GUST/FLIGHT playback can be placed
+  // in stereo by distance.
   function whoosh(opts) {
     if (muted) return;
     const audio = ensureContext();
@@ -779,6 +805,8 @@ const DustAudio = (() => {
     const duration = options.duration || 0.5;
     const level = options.level == null ? 0.5 : Number(options.level);
     if (level <= 0.01) return;
+    const out = sfxOut(options);
+    if (!out) return;
 
     const noise = audio.createBufferSource();
     noise.buffer = pinkNoise || makePinkBuffer(audio, 1);
@@ -793,7 +821,205 @@ const DustAudio = (() => {
     gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
     noise.connect(band);
     band.connect(gain);
-    gain.connect(sfxBus);
+    gain.connect(out);
+    noise.start(now);
+    noise.stop(now + duration + 0.05);
+  }
+
+  // boulder's CHARGE (§6.6): a low grinding rumble — pink noise dragged
+  // through a lowpass that sinks as the charge bites, over a sub thump that
+  // drops out of the chest
+  function rumble(opts) {
+    if (muted) return;
+    const audio = ensureContext();
+    if (!audio || audio.state !== 'running') return;
+
+    const now = audio.currentTime;
+    const options = opts || {};
+    const duration = options.duration || 0.55;
+    const level = options.level == null ? 0.6 : Number(options.level);
+    if (level <= 0.01) return;
+    const out = sfxOut(options);
+    if (!out) return;
+
+    // gritty low noise: lowpass sinking 280 -> 70 Hz
+    const noise = audio.createBufferSource();
+    noise.buffer = pinkNoise || makePinkBuffer(audio, 1);
+    noise.loop = true;
+    const lp = audio.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.Q.value = 0.9;
+    lp.frequency.setValueAtTime(280, now);
+    lp.frequency.exponentialRampToValueAtTime(70, now + duration);
+    const nGain = audio.createGain();
+    nGain.gain.setValueAtTime(0.0001, now);
+    nGain.gain.exponentialRampToValueAtTime(level * 0.75, now + 0.05);
+    nGain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+    noise.connect(lp);
+    lp.connect(nGain);
+    nGain.connect(out);
+    noise.start(now);
+    noise.stop(now + duration + 0.05);
+
+    // sub thump underneath, 60 -> 34 Hz
+    const sub = audio.createOscillator();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(60, now);
+    sub.frequency.exponentialRampToValueAtTime(34, now + duration * 0.8);
+    const sGain = audio.createGain();
+    sGain.gain.setValueAtTime(0.0001, now);
+    sGain.gain.exponentialRampToValueAtTime(level * 0.55, now + 0.025);
+    sGain.gain.exponentialRampToValueAtTime(0.0001, now + duration * 0.85);
+    sub.connect(sGain);
+    sGain.connect(out);
+    sub.start(now);
+    sub.stop(now + duration + 0.05);
+  }
+
+  // mosey's SILK RIDE (§6.6): a soft high shimmer — airy bandpassed noise
+  // plus three high partials that bloom and fade like light off silk
+  function shimmer(opts) {
+    if (muted) return;
+    const audio = ensureContext();
+    if (!audio || audio.state !== 'running') return;
+
+    const now = audio.currentTime;
+    const options = opts || {};
+    const duration = options.duration || 0.7;
+    const level = options.level == null ? 0.32 : Number(options.level);
+    if (level <= 0.01) return;
+    const out = sfxOut(options);
+    if (!out) return;
+
+    // airy noise through a high bandpass sweeping 1400 -> 5200 Hz
+    const noise = audio.createBufferSource();
+    noise.buffer = whiteNoise || makeNoiseBuffer(audio, 1);
+    const bp = audio.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.Q.value = 1.6;
+    bp.frequency.setValueAtTime(1400, now);
+    bp.frequency.exponentialRampToValueAtTime(5200, now + duration * 0.8);
+    const nGain = audio.createGain();
+    nGain.gain.setValueAtTime(0.0001, now);
+    nGain.gain.exponentialRampToValueAtTime(level * 0.5, now + 0.08);
+    nGain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+    noise.connect(bp);
+    bp.connect(nGain);
+    nGain.connect(out);
+    noise.start(now);
+    noise.stop(now + duration + 0.05);
+
+    // three high partials with staggered blooms
+    const partials = [
+      { f: 1318, t: 0.00, d: 0.30 },
+      { f: 1976, t: 0.06, d: 0.32 },
+      { f: 2637, t: 0.12, d: 0.34 },
+    ];
+    for (const p of partials) {
+      const osc = audio.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(p.f, now + p.t);
+      const g = audio.createGain();
+      g.gain.setValueAtTime(0.0001, now + p.t);
+      g.gain.exponentialRampToValueAtTime(level, now + p.t + 0.03);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + p.t + p.d);
+      osc.connect(g);
+      g.connect(out);
+      osc.start(now + p.t);
+      osc.stop(now + p.t + p.d + 0.05);
+    }
+  }
+
+  // ridge's CANNON fire (§6.6): a sharp dry crack — a few ms of bright white
+  // noise over a midrange snap, no tail (the blast landing has its own boom)
+  function crack(opts) {
+    if (muted) return;
+    const audio = ensureContext();
+    if (!audio || audio.state !== 'running') return;
+
+    const now = audio.currentTime;
+    const options = opts || {};
+    const level = options.level == null ? 0.55 : Number(options.level);
+    if (level <= 0.01) return;
+    const out = sfxOut(options);
+    if (!out) return;
+
+    // bright transient: white noise through an 1800 Hz highpass
+    const noise = audio.createBufferSource();
+    noise.buffer = whiteNoise || makeNoiseBuffer(audio, 1);
+    const hp = audio.createBiquadFilter();
+    hp.type = 'highpass';
+    hp.frequency.value = 1800;
+    const nGain = audio.createGain();
+    nGain.gain.setValueAtTime(0.0001, now);
+    nGain.gain.exponentialRampToValueAtTime(level, now + 0.004);
+    nGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.06);
+    noise.connect(hp);
+    hp.connect(nGain);
+    nGain.connect(out);
+    noise.start(now);
+    noise.stop(now + 0.09);
+
+    // midrange snap underneath for body, 820 -> 240 Hz
+    const snap = audio.createOscillator();
+    snap.type = 'square';
+    snap.frequency.setValueAtTime(820, now);
+    snap.frequency.exponentialRampToValueAtTime(240, now + 0.05);
+    const sGain = audio.createGain();
+    sGain.gain.setValueAtTime(0.0001, now);
+    sGain.gain.exponentialRampToValueAtTime(level * 0.5, now + 0.004);
+    sGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.07);
+    snap.connect(sGain);
+    sGain.connect(out);
+    snap.start(now);
+    snap.stop(now + 0.1);
+  }
+
+  // a cannon blast landing (§6.6): a deep boom — a sub sine dropping
+  // 110 -> 28 Hz under a lowpassed pink-noise burst
+  function boom(opts) {
+    if (muted) return;
+    const audio = ensureContext();
+    if (!audio || audio.state !== 'running') return;
+
+    const now = audio.currentTime;
+    const options = opts || {};
+    const duration = options.duration || 0.55;
+    const level = options.level == null ? 0.65 : Number(options.level);
+    if (level <= 0.01) return;
+    const out = sfxOut(options);
+    if (!out) return;
+
+    // sub drop: the chest punch
+    const sub = audio.createOscillator();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(110, now);
+    sub.frequency.exponentialRampToValueAtTime(28, now + duration * 0.7);
+    const sGain = audio.createGain();
+    sGain.gain.setValueAtTime(0.0001, now);
+    sGain.gain.exponentialRampToValueAtTime(level, now + 0.012);
+    sGain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+    sub.connect(sGain);
+    sGain.connect(out);
+    sub.start(now);
+    sub.stop(now + duration + 0.05);
+
+    // noise body: lowpass sinking 900 -> 110 Hz
+    const noise = audio.createBufferSource();
+    noise.buffer = pinkNoise || makePinkBuffer(audio, 1);
+    noise.loop = true;
+    const lp = audio.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.Q.value = 0.8;
+    lp.frequency.setValueAtTime(900, now);
+    lp.frequency.exponentialRampToValueAtTime(110, now + duration * 0.9);
+    const nGain = audio.createGain();
+    nGain.gain.setValueAtTime(0.0001, now);
+    nGain.gain.exponentialRampToValueAtTime(level * 0.55, now + 0.01);
+    nGain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+    noise.connect(lp);
+    lp.connect(nGain);
+    nGain.connect(out);
     noise.start(now);
     noise.stop(now + duration + 0.05);
   }
@@ -859,6 +1085,10 @@ const DustAudio = (() => {
     crash,
     blip,
     whoosh,
+    rumble,
+    shimmer,
+    crack,
+    boom,
     finish,
     setMuted,
     toggleMute,

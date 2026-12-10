@@ -34,9 +34,6 @@ are easy to spot.
 
 | File(s) | Agent | Started (UTC) | What | Status |
 |---------|-------|---------------|------|--------|
-<!-- Example row (delete when adding real claims):
-| js/main.js | opencode/qwen4 | 2026-12-09 22:00 | raising internal render resolution to 1280x800 | in progress |
--->
 
 ## Collision post-mortem — 2026-12-10 (`tests/gust-probe.spec.js`)
 
@@ -78,3 +75,23 @@ another agent's server.
 | 8232 | tag probe | dedicated isolation server, auto-started/stopped per run (tests/dedicated-server.js) |
 | 8233 | gust probe | dedicated isolation server (fuel-probe errands pollute the shared world), auto-started/stopped per run |
 | 8234 | checkpoint-pointer probe | dedicated server (a race needs >=2 players and mode start is global state), auto-started/stopped per run |
+| 8235 | sound probe | dedicated server (remote-sound assertions need a private two-tab world), auto-started/stopped per run |
+
+## Static-noise report — 2026-12-10
+
+The user reported loud, continuous static through their speakers. Measured the
+game's final audio output with an analyzer tap across every scenario it can
+produce (idle, throttle, boost, wall grind, all six abilities, crash relay,
+residual):
+
+- Peak output 0.38 across every scenario; idle and post-drive residual fully
+  silent (0).
+- The crash-relay-storm hypothesis is disproved: parking 8 s produced 0
+  relayed crashes; plowing AI traffic for 20 s produced 1.
+- The other agent's server (:8123) was refusing connections — not the source.
+
+Verdict: the current build is measurably clean; the static is external
+(Bluetooth/driver dropouts or another application). If it recurs, press `M`
+during the next drive: static stops → it came from the game (report the port
+in the address bar); static continues → system audio. Diagnostic scripts live
+outside the repo (Temp/opencode: static-hunt.js, storm-test.js).

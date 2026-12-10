@@ -1047,6 +1047,12 @@ class DustValleyScene extends Phaser.Scene {
     // visual here for everyone else
     const mine = this.locals.some((l) => l.net && l.net.playerId === msg.by);
     if (!mine && this.blastBurst) this.blastBurst.emitParticleAt(x, y, 20);
+    // §13: a remote blast booms too, placed like a relayed crash — the
+    // shooter's own boom already played at its detonate time
+    if (!mine && window.DustAudio && DustAudio.boom) {
+      const pos = this.panFor(x, y);
+      if (pos) DustAudio.boom(pos);
+    }
     applyBlast(this, x, y, msg.by || null);
   }
 
@@ -1062,6 +1068,15 @@ class DustValleyScene extends Phaser.Scene {
         || !Number.isFinite(vx) || !Number.isFinite(vy)) return;
     if (document.hidden) return;
     spawnVisualShell(this, x, y, vx, vy);
+    // §13: a remote cannon's fire crack — but never for a local seat's own
+    // shot: in split-screen seat 0's fire reaches seat 1's connection and
+    // spawnProjectile already played the crack on this machine. The visual
+    // shell still draws for both (seat 1's client never sims seat 0's shell).
+    const mine = this.locals.some((l) => l.net && l.net.playerId === msg.by);
+    if (!mine && window.DustAudio && DustAudio.crack) {
+      const pos = this.panFor(x, y);
+      if (pos) DustAudio.crack(pos);
+    }
   }
 
   // ------------------------------------------------- fountain mode state (§6.2–6.5)
@@ -1595,6 +1610,23 @@ class DustValleyScene extends Phaser.Scene {
       }
     }
     applySpin(local.player, sx, sy);
+  }
+
+  // §13: stereo placement for world-positioned one-shots relative to seat 0 —
+  // the same falloff as relayed crashes (radius 700, pan span ±380 px).
+  // Returns null when the source is beyond the audible radius.
+  panFor(x, y) {
+    const ref = this.locals[0];
+    if (!ref) return null;
+    const dx = x - ref.player.container.x;
+    const dy = y - ref.player.container.y;
+    const distance = Math.hypot(dx, dy);
+    const radius = 700;
+    if (distance > radius) return null;
+    return {
+      volume: Math.max(0.08, Math.pow(1 - distance / radius, 1.5)),
+      pan: Phaser.Math.Clamp(dx / 380, -1, 1),
+    };
   }
 
   onNetCrash(seat, msg) {

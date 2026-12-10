@@ -95,6 +95,24 @@ function createRemoteManager(scene) {
   }
 
   // ---------------------------------------------------------------- snapshot
+  // §13: stereo placement for a remote car's ability sound — the same
+  // falloff as relayed crashes (radius 700 around seat 0, pan span ±380 px).
+  // Uses the snapshot's target position, not the smoothed render position,
+  // so the sound lands the same frame as the tint.
+  function abilityOpts(entity) {
+    const ref = scene.locals && scene.locals[0];
+    if (!ref || !ref.player) return null;
+    const dx = entity.tx - ref.player.container.x;
+    const dy = entity.ty - ref.player.container.y;
+    const distance = Math.hypot(dx, dy);
+    const radius = 700;
+    if (distance > radius) return null;
+    return {
+      volume: Math.max(0.08, Math.pow(1 - distance / radius, 1.5)),
+      pan: Math.max(-1, Math.min(1, dx / 380)),
+    };
+  }
+
   function applyPlayer(info) {
     if (!info || typeof info.id !== 'string' || selfIds.has(info.id)) return;
     const nx = Number(info.x);
@@ -146,6 +164,17 @@ function createRemoteManager(scene) {
         );
         // a remote Blaze takeoff starts the proxy's own copy of the 3 s arc
         if (entity.car === 'car_blaze') entity.flightT = 0;
+        // §13: remote ability fire sounds, placed like crashes. Ridge's
+        // cannon is deliberately silent here — its fire crack comes from
+        // the 'shot' relay (onNetShot), so the two never double up
+        if (window.DustAudio && entity.car !== 'car_ridge') {
+          const opts = abilityOpts(entity);
+          if (opts) {
+            if (entity.car === 'car_boulder') DustAudio.rumble(opts);
+            else if (entity.car === 'car_mosey') DustAudio.shimmer(opts);
+            else DustAudio.whoosh(opts); // comet nitro, sparkle gust, blaze flight
+          }
+        }
       } else {
         entity.sprite.clearTint();
       }

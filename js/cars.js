@@ -766,6 +766,12 @@ function triggerAbility(scene, local, player, car) {
   } else if (ab.kind === 'silk' || ab.kind === 'charge') {
     player.abilityActive = ab.dur;
     if (scene.showPopup) scene.showPopup(ab.name + '!', local.seat);
+    // §13: the two state abilities that had no fire sound — silk shimmers,
+    // charge rumbles; remote clients hear them via the ab flag transition
+    if (window.DustAudio) {
+      if (ab.kind === 'silk' && DustAudio.shimmer) DustAudio.shimmer();
+      else if (ab.kind === 'charge' && DustAudio.rumble) DustAudio.rumble();
+    }
   } else if (ab.kind === 'flight') {
     // FLIGHT (§9, Blaze): the 3 s airborne arc starts now — updatePlayer's
     // flying flag gates the building pass, every damage path and the
@@ -945,6 +951,8 @@ function spawnProjectile(scene, local, player, fx, fy) {
   const net = local.net;
   if (net && net.sendShot) net.sendShot(sx, sy, fx * 600, fy * 600);
   if (scene.showPopup) scene.showPopup('CANNON!', local.seat);
+  // §13: the firing crack — remote clients hear it on the 'shot' relay
+  if (window.DustAudio && DustAudio.crack) DustAudio.crack();
 }
 
 // A remote shooter's shell (§6.6): purely visual — this client never decides
@@ -1042,6 +1050,9 @@ function updateProjectiles(scene, dt) {
 // firing seat's own net client (scene has no net of its own).
 function detonate(scene, x, y, owner) {
   if (scene.blastBurst) scene.blastBurst.emitParticleAt(x, y, 20);
+  // §13: the burst's deep boom — the shooter hears it here; every other
+  // client hears it on the relayed 'blast' (onNetBlast)
+  if (window.DustAudio && DustAudio.boom) DustAudio.boom();
   // Relay only when the blast actually goes out: the net client object
   // exists in both modes, so offline (or mid-disconnect) the send would be
   // silently dropped — applyBlast covers that case instead.
