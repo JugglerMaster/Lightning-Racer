@@ -1482,7 +1482,7 @@ Two phases remain: the in-page grid editor, then publish validation.
      checks. Moved to (2950, 295): 105 px due north of the corner gate, 55 px
      clear of the ring band's north edge (no wall clamp, no AI shove).
 
-### Phase 2 — the creator
+### Phase 2 — the creator `[x]`
 
 - **"Create a new map"** link next to the map list opens a **grid editor**
   (in-page canvas, no external tooling):
@@ -1497,6 +1497,61 @@ Two phases remain: the in-page grid editor, then publish validation.
   and appends to `courses.json`. The new map appears in the map list
   immediately; the creator can also **load any existing map** to edit or fork
   it ("works on any map").
+
+### As-built notes (Phase 2, verified, shipped)
+
+- **Serializer**: `js/ldtk-export.js` is the single source of truth for the
+  `.ldtk` layout — `LdtkExport.buildProject(doc)` turns a course document
+  (the shape `DustLdk.parse()` produces) into a full project JSON with the
+  deterministic uid/iid counter scheme the original hand-rolled generator
+  used. `tools/make-course-ldtk.mjs` was refactored onto it (it now only
+  builds the document from the `js/world.js` constants) and regenerates
+  dust-valley **byte-identical** — the editor's output and the migration
+  tool's can never drift apart.
+- **Editor** (`editor.html` + `js/editor.js`): a standalone page (decision:
+  NOT an in-page overlay — cleaner separation from the Phaser game), served
+  at `/editor.html` and linked from the join form ("+ create a new map").
+  Canvas editor over the course document: pan (middle/space-drag), zoom to
+  cursor, 10 px snap toggle, labels toggle. Tools: select/move, band
+  (rubber-band paint, ring or driveway/fountain, surface from the
+  `ROAD_SURFACES` registry, pad flag), gate, node, edge (directed, from→to
+  with a loop-edge flag), spawn, service (gas/mech/burger), fountain,
+  delete. Load any registered map (`?course=<id>` deep link; editing forks
+  it — publish under a new id). Property panel per entity kind, node
+  renames follow through every edge, spawn `wp` auto-repairs to the nearest
+  loop node on save (the same fallback `applyCourse` applies). Buildings /
+  props / parked cars have no dedicated tool but load, render, move and
+  round-trip (decoration only).
+- **Live validation**: the side panel runs the same checks the client and
+  server enforce, as you draw — `RoadGraph.validate()` (loop rule) plus
+  world-size limits, the four ring bands, ≥1 gate, finish-gate + duplicate
+  index warnings, off-road gates/nodes/spawns, out-of-bounds entities.
+  Errors disable Publish; warnings don't.
+- **Publish** (`POST /api/publish`): body `{id, name, author, max?, preview,
+  ldtk}`. Validation mirrors `applyCourse`'s requirements and is deliberately
+  STRICTER than `_course_ldtk` (which falls back field by field): id must be
+  1-32 chars of `[a-z0-9-]` and is **immutable** (existing ids refused, so
+  in-progress rooms never see geometry change underneath them); world
+  800-8000 px; wall field 40-400 px; all four ring bands; ≥1 gate; a
+  roadgraph is REQUIRED (an empty one would silently route AI over the
+  built-in Dust Valley graph) and must pass `_graph_validate`; service nodes
+  need a goal; spawn `wp` in range; body capped at 8 MB. The `.ldtk` is
+  written via temp file + atomic rename, parsed back through `Course` before
+  the manifest is touched (a published course must actually load its own
+  file — no silent fallback), and registered in memory (`COURSES` /
+  `COURSE_BY_ID`) so the new map is joinable immediately. The manifest is
+  appended, so the join form lists it on the next reload.
+- **Tests** (`tests/editor.spec.js`, dedicated :8238, manifest restored
+  afterwards): template validates clean; join-form link; publish round-trip
+  (file + manifest entry + immediate raw-socket join echoing the course);
+  refusals (duplicate id, malformed ids, missing ring band, invalid graph);
+  dust-valley loads, validates and round-trips through the serializer.
+- **Phase 3 overlap**: server-side validation, the size cap and per-id
+  immutability shipped here. "Spawns off-road" stays a WARNING, not a
+  rejection — the client tolerates off-road spawns (they just route back to
+  the loop), and rejecting what the client accepts would be a stricter rule
+  than the game itself needs. Publish rights are open (no auth) for now;
+  admin-gating belongs to §16.
 
 ### Phase 3 — validation & safety
 

@@ -180,6 +180,15 @@ server:
   node tools/make-course-ldtk.mjs
   ```
 
+- **Map editor** — open `/editor.html` (or "+ create a new map" on the join
+  form): a canvas editor for any registered course (load to fork, or start
+  from a template) with band/gate/graph/spawn tools, live road-graph
+  validation, and **Publish**, which validates the map and registers it as a
+  new course id on the server — it appears in the join form's map list
+  immediately. Serialization is shared with the generator (`js/ldtk-export.js`),
+  so editor output and `make-course-ldtk.mjs` output can't drift. Published
+  ids are immutable: edits publish under a new id.
+
 - **AI regression sim** — `tools/sim-ai.py`: headless sim of the AI traffic
   (patrol / damaged / convoy scenarios). Exits 1 if more than 0.5% of frames
   show a min car-pair distance under 42 px (stacked-pack symptom; spawn bunching in the convoy scenario excepted).
@@ -206,7 +215,8 @@ already-running instance when one is up, unless CI) and kills it afterwards.
 ```
 .
 ├── index.html            # entry point (title "Dust Valley")
-├── server.py             # aiohttp server: static + /ws WebSocket
+├── editor.html           # map editor page (PLAN.md §15 Phase 2)
+├── server.py             # aiohttp server: static + /ws WebSocket + /api/publish
 ├── webgl-test.html       # WebGL sanity-check page
 ├── assets/
 │   ├── courses/          # course registry (PLAN.md §15)
@@ -225,9 +235,12 @@ already-running instance when one is up, unless CI) and kills it afterwards.
 │   ├── touch.js          # touch overlay + layout system
 │   ├── audio.js          # synthesized engine + boost voice
 │   ├── ldtk.js           # LDtk file parser (assets/courses/*.ldtk)
+│   ├── ldtk-export.js    # course document -> .ldtk project serializer
+│   ├── roadgraph.js      # road-graph model + loop validation
 │   ├── world.js          # world geometry (bands, buildings, plaza)
 │   ├── hud.js            # HUD (boost bar, minimap, race results)
 │   ├── textures.js       # texture placeholders
+│   └── editor.js         # map editor (editor.html)
 ├── tools/
 │   ├── make-course-ldtk.mjs   # regenerates assets/courses/dust-valley.ldtk from js/world.js
 │   ├── dump-course-state.py   # dump one course's effective server-side state (--course)

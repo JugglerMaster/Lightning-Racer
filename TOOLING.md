@@ -220,11 +220,21 @@ Both tools above sit on top of the course pipeline, so know it:
   built lazily by `get_room`) for gates, waypoints and world size (same
   fallback rule).
 - Regenerate from the constants after editing `js/world.js`:
-  `node tools/make-course-ldtk.mjs`. After that, edit the course in the LDtk
-  editor (or the file) directly — the generator is a migration/reset tool,
-  not something to run every commit.
+  `node tools/make-course-ldtk.mjs`. After that, edit the course in the map
+  editor (`/editor.html`, see below) or the LDtk editor directly — the
+  generator is a migration/reset tool, not something to run every commit.
 - Gate/waypoint order is explicit (`index` fields), so reordering entities in
   the editor is safe; `AI_SPAWN.wp` points at waypoint indices.
+- **Map editor**: `/editor.html` (linked from the join form) is a standalone
+  canvas editor over the same course document — band/gate/node/edge/spawn/
+  service tools, live road-graph validation, load any registered map to fork
+  it, Save downloads the `.ldtk`, Publish (`POST /api/publish`) validates and
+  registers a NEW course id (immutable; refuses ring-band/gate/graph/world
+  problems the client would choke on). The serialization lives in
+  `js/ldtk-export.js` — the same module the generator runs, so editor output
+  and `make-course-ldtk.mjs` output can't drift. Published maps are written
+  into `assets/courses/` + appended to `courses.json` and joinable
+  immediately; they live on the server's filesystem (no database).
 
 ### Parity check
 
