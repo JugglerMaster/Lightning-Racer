@@ -766,6 +766,27 @@ class DustValleyScene extends Phaser.Scene {
     }).setOrigin(0.5, 1).setDepth(3).setScale(1 / TEX_SCALE).setVisible(false);
     // pulsing lines marking each seat's next gate during a race (§6.4)
     this.gatePulse = this.add.graphics().setDepth(2.4);
+    // §12 checkpoint pointer: red triangle texture, generated here (not in
+    // textures.js, which is under WIP) so no new asset file is needed. It
+    // points right (+x); updateRaceFx rotates each seat's copy towards that
+    // seat's next gate. One arrow + distance readout per seat, created lazily.
+    if (!this.textures.exists('cpArrow')) {
+      const tex = this.textures.createCanvas('cpArrow', 30, 22);
+      const c = tex.context;
+      c.beginPath();
+      c.moveTo(28, 11);
+      c.lineTo(4, 2.5);
+      c.lineTo(4, 19.5);
+      c.closePath();
+      c.fillStyle = '#ff3b30';
+      c.strokeStyle = '#2a0f0c';
+      c.lineWidth = 2.5;
+      c.lineJoin = 'round';
+      c.fill();
+      c.stroke();
+      tex.refresh();
+    }
+    this.cpPointers = [];
     this.goFlash = 0;
 
     // warm golden-hour wash over the world, under the HUD. One rect per seat
@@ -1209,27 +1230,82 @@ class DustValleyScene extends Phaser.Scene {
   }
 
   // pulsing lines on each seat's next gate (§6.4): drawn every frame from the
-  // seat's own snapshot row (seat 1 gold, seat 2 cyan)
+  // seat's own snapshot row (seat 1 gold, seat 2 cyan). Also drives the §12
+  // checkpoint pointer: a red arrow + distance readout floating ~70 px around
+  // each seat's car towards that seat's next gate, hidden when the gate is
+  // within ~120 px or the gate line is already fully on-screen (the pulse
+  // marks it). Pointers are world-space, so each viewport's camera carries
+  // its own seat's arrow; hidden whenever the race isn't running.
   updateRaceFx() {
     const g = this.gatePulse;
     if (!g) return;
     g.clear();
     const info = this.modeInfo;
-    if (!info || info.kind !== 'race' || info.phase === 'stage') return;
-    const pulse = 0.5 + 0.5 * Math.sin(performance.now() / 1000 * 6);
+    const racing = !!info && info.kind === 'race' && info.phase !== 'stage';
+    const pulse = racing ? 0.5 + 0.5 * Math.sin(performance.now() / 1000 * 6) : 0;
     const cols = [0xffe066, 0x7fe0f0];
     for (let i = 0; i < this.locals.length; i++) {
       const local = this.locals[i];
+      const ptr = this.cpPointer(i);
+      ptr.img.setVisible(false);
+      ptr.txt.setVisible(false);
       const id = local.net && local.net.playerId;
-      const row = id ? this.remotes.row(id) : null;
+      const row = racing && id && this.remotes ? this.remotes.row(id) : null;
       if (!row || row.fin) continue;
-      const ln = GATE_LINES[row.gate | 0];
-      if (!ln) continue;
-      g.lineStyle(5, cols[i] || cols[0], 0.18 + 0.3 * pulse);
-      g.lineBetween(ln.x1, ln.y1, ln.x2, ln.y2);
-      g.lineStyle(2, cols[i] || cols[0], 0.45 + 0.5 * pulse);
-      g.lineBetween(ln.x1, ln.y1, ln.x2, ln.y2);
+      const gi = row.gate | 0;
+      const ln = GATE_LINES[gi];
+      if (ln) {
+        g.lineStyle(5, cols[i] || cols[0], 0.18 + 0.3 * pulse);
+        g.lineBetween(ln.x1, ln.y1, ln.x2, ln.y2);
+        g.lineStyle(2, cols[i] || cols[0], 0.45 + 0.5 * pulse);
+        g.lineBetween(ln.x1, ln.y1, ln.x2, ln.y2);
+      }
+      // §12: gate target is the pulsing line's midpoint (the gate point when
+      // the course has no line for it)
+      const c = local.player.container;
+      const gx = ln ? (ln.x1 + ln.x2) / 2 : RACE_GATES[gi].x;
+      const gy = ln ? (ln.y1 + ln.y2) / 2 : RACE_GATES[gi].y;
+      const dx = gx - c.x;
+      const dy = gy - c.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist < 120) continue;
+      if (ln && this.lineInView(this.cameraFor(i), ln)) continue;
+      const ang = Math.atan2(dy, dx);
+      const ax = c.x + Math.cos(ang) * 70;
+      const ay = c.y + Math.sin(ang) * 70;
+      ptr.img.setPosition(ax, ay).setRotation(ang).setVisible(true);
+      ptr.txt.setPosition(ax, ay + 15).setText(String(Math.round(dist)))
+        .setVisible(true);
     }
+  }
+
+  // §12: a seat's arrow sprite + distance readout, created on first need.
+  // Depth 6 sits above the cars (5) and below the wash / HUD.
+  cpPointer(i) {
+    if (!this.cpPointers) this.cpPointers = [];
+    let ptr = this.cpPointers[i];
+    if (!ptr) {
+      const img = this.add.image(0, 0, 'cpArrow').setDepth(6).setVisible(false);
+      const txt = this.add.text(0, 0, '', {
+        fontFamily: 'monospace', fontSize: (8 * TEX_SCALE) + 'px',
+        color: '#ffffff', stroke: '#2a0f0c',
+        strokeThickness: Math.round(2 * TEX_SCALE),
+      }).setOrigin(0.5, 0).setDepth(6).setScale(1 / TEX_SCALE).setVisible(false);
+      ptr = this.cpPointers[i] = { img, txt };
+    }
+    return ptr;
+  }
+
+  // §12: is a gate line fully inside a camera's world view? Both endpoints
+  // must be in bounds (a straight segment between two in-bounds points stays
+  // in bounds); the margin covers the line's stroke width.
+  lineInView(cam, ln) {
+    const wv = cam.worldView;
+    const m = 8;
+    return wv.x - m <= ln.x1 && ln.x1 <= wv.right + m &&
+           wv.y - m <= ln.y1 && ln.y1 <= wv.bottom + m &&
+           wv.x - m <= ln.x2 && ln.x2 <= wv.right + m &&
+           wv.y - m <= ln.y2 && ln.y2 <= wv.bottom + m;
   }
 
   // checkpoint / finish audio (§6.4): each seat's gate progress is tracked

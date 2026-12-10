@@ -46,3 +46,4 @@ another agent's server.
 | 8231 | cannon probe | dedicated isolation server, auto-started/stopped per run (tests/dedicated-server.js) |
 | 8232 | tag probe | dedicated isolation server, auto-started/stopped per run (tests/dedicated-server.js) |
 | 8233 | gust probe | dedicated isolation server (fuel-probe errands pollute the shared world), auto-started/stopped per run |
+| 8234 | checkpoint-pointer probe | dedicated server (a race needs >=2 players and mode start is global state), auto-started/stopped per run |

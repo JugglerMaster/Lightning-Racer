@@ -1215,7 +1215,7 @@ for the safe-area benefit (headless Chromium reports zero insets).
 
 ---
 
-## 12. Race-mode checkpoint pointer `[ ]`
+## 12. Race-mode checkpoint pointer `[x]`
 
 Race mode marks the next gate with a pulsing line + a gold minimap marker
 (§6.4), but at camera zoom 2 the line is frequently off-screen or hidden
@@ -1248,6 +1248,30 @@ the corner gates. Add an on-screen pointer towards the next checkpoint.
   matches the gate bearing within a few degrees while driving), hides near
   / on the gate, reappears after passing through.
 - Split-screen: both seats get an arrow pointing at *their* next gate.
+
+### As-built notes (verified)
+
+- **Texture**: red `#ff3b30` triangle with a dark outline, generated on a
+  canvas in `main.js` create() (`cpArrow`) — no new asset file, no
+  `textures.js` touch.
+- **Per-seat pointer**: `updateRaceFx` lazily creates one arrow image +
+  distance readout per seat (`cpPointer(i)`, depth 6 — above the cars' 5,
+  below the wash/HUD), world-space at a 70 px radius around the car,
+  rotated at the bearing to the next gate line's midpoint; the readout
+  (rounded px distance) sits under the arrow.
+- **Hide rules**: not racing / finished row; within 120 px of the gate; or
+  the gate line fully inside that seat's camera `worldView` (`lineInView`,
+  8 px stroke margin). Corner-gate lines are too short for the on-screen
+  rule to ever fire on its own (their bounding box never reaches 120 px
+  from the midpoint), so it only matters for the long mid-leg lines.
+- **Probe**: `tests/checkpoint-pointer.spec.js` on a dedicated :8234 —
+  races need >=2 players, so two tabs menu-start a race; asserts bearing /
+  distance / 70 px offset at the start, hidden at 105 px off the gate
+  (inside the 120 px radius, outside the server's 90 px `GATE_R` so the
+  gate doesn't pass), reappearing after a pass at gate 2 (~1400 px south),
+  plus white-box `lineInView` margin cases. Split-screen is not
+  black-boxed (seat 2 is keyboard-driven; the per-seat loop treats both
+  seats identically).
 
 ---
 
