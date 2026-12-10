@@ -327,14 +327,14 @@ function updateHud(hud, local, traffic, dt, remotes, netInfo) {
       }
     } else if (info && info.kind === 'tag') {
       // IT banner: name comes from the snapshot row (works for self and
-      // remote ids alike), with the server's round timer beside it (§6.5)
+      // remote ids alike). No round timer (§6.5): the role only changes hands
+      // on a physical hit, so there is nothing to count down.
       let name = '???';
       const row = sc.tagIt && remotes ? remotes.row(sc.tagIt) : null;
       if (row && row.name) name = row.name;
       else if (sc.tagIt && local.net && local.net.name) name = local.net.name;
-      const left = Math.max(0, Math.ceil((sc.tagUntil || 0) - performance.now() / 1000));
       hud.tagText
-        .setText('IT — ' + String(name).toUpperCase() + '  ·  ' + left + 's')
+        .setText('IT — ' + String(name).toUpperCase())
         .setVisible(true);
     }
 

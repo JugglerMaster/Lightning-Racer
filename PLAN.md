@@ -499,24 +499,30 @@ arbitrates mode logic (gates, tag, staging) — same authority model as §5.
   `INTERACT.fountain` r 130.
 - **Fountain menu (§6.2, `main.js` + `index.html`):** proximity opens a DOM
   panel — **1 RACE · 2 TAG · 3 STOP · 4 RESTART** (car-select keys double as
-  selectors while open; touch buttons relabel); **hold E 5 s** to activate
-  (progress bar, release cancels, 2 s reopen cooldown); `< 2` drivers →
-  "NEED 2+ DRIVERS".
+  selectors while open; touch buttons relabel); **a single E press**
+  activates (presses that landed before the panel opened are drained, so a
+  driver walking up already holding E doesn't fire; 2 s reopen cooldown);
+  `< 2` drivers → "NEED 2+ DRIVERS".
 - **Server mode machine (§6.7, `server.py`):** `{t:'mode', action, mode}`
   from the fountain only (position-validated); stage → countdown → racing →
   results → end lifecycle; gate order + radius validation with a 1.2 s
-  anti-teleport gap; tag contact detection (60 px / 0.15 s) with the Boulder
-  `ab` exemption; round timer; `{t:'blast'}` relay sanity-clamped near the
-  shooter. State sync gained `ab`.
+  anti-teleport gap; tag hit arbitration — `resolve_contacts` records real
+  car-to-car hits on IT and `_tick_tag` swaps roles with a 1.5 s per-pair
+  cooldown, Boulder `ab` exemption, no proximity rule and no round timer;
+  `{t:'shot'}` + `{t:'blast'}` relays sanity-clamped near the shooter. State
+  sync gained `ab`.
 - **Staging AI (§6.3, `main.js`):** point-to-point driver on every seat's own
-  car (player input ignored), sharp-corner easing, handbrake hold at ≤ 26 px,
-  ghost phase-through after 1.2 s stuck (persists until the slot), 20 s
-  timeout → countdown with whoever made it.
+  car (player input ignored), approach speed capped by the remaining
+  distance (`clamp(dist*2, 45, 260)`) so the car brakes for the slot instead
+  of orbiting it, sharp-corner easing, ≤ 55 px dock magnet-glides onto the
+  exact grid point and rotates the heading directly (steering needs speed;
+  handbrake held), ghost phase-through after 1.2 s stuck (persists until the
+  slot), 20 s timeout → countdown with whoever made it.
 - **Race (§6.4):** the existing dirt loop, 6 gates clockwise, 3 laps; pulsing
   next-gate rings + gold minimap marker + FINISH sign; HUD POS/LAP; results
   popup (finishers by time, DNFs by progress) auto-closing after 6 s.
-- **Tag (§6.5):** no staging, minimap off, red "IT — {NAME}" banner + 90 s
-  round timer, server-detected contact swaps.
+- **Tag (§6.5):** no staging, minimap off, red "IT — {NAME}" banner (no
+  timer), server-detected physical-collision swaps with a per-pair cooldown.
 - **Abilities (§6.6, `cars.js` + `keys.js` + `hud.js`):** F key (rebindable;
   the HUD prints the seat's current activation key above the dial), touch
   button, HUD cooldown arc. Comet **NITRO** (~96 px teleport + 0.3 s
@@ -528,13 +534,17 @@ arbitrates mode logic (gates, tag, staging) — same authority model as §5.
   no damage — and only solid map contact (buildings, parked cars, the
   fountain, walls) ends it, with a 0.2 s crash-damage grace after the burst
   ends; cannon-immune, untaggable while the `ab` flag is up); Mosey **SILK RIDE**
-  (5 s: drift speed retention, full turn rate, phases through objects, cannon
-  damage without knockback); Ridge **CANNON** (600 px/s projectile, 240 px
-  range or first car hit — the hitbox is the 5x-size shell itself (20 px +
-  car radius), 350 px blast ~0.22 dmg + ~120 px/s knockback,
+  (5 s: drift speed retention, full turn rate, phases through objects,
+  traffic and other seats — the server skips contact for `PHASING_CARS` —
+  cannon damage without knockback); Ridge **CANNON** (600 px/s projectile,
+  240 px range or first car hit — the hitbox is the 5x-size shell itself
+  (20 px + car radius), 350 px blast ~0.22 dmg + ~120 px/s knockback,
   shooter immune, charging Boulder immune, Mosey damage-only; AI traffic
   is hittable too — server-owned cars in MP take damage + a decaying
-  server-side knock impulse, offline traffic cars are hit locally).
+  server-side knock impulse, offline traffic cars are hit locally. In MP
+  the shell's flight also rides a `shot` relay so remote seats see a
+  visual-only shell — detonation stays shooter-authoritative, and the
+  blast knockback rides the `gkx/gky` impulse field).
 - **Traffic errand brain (§6.8, `trafficbrain.js`):** offline-only AI traffic
   gets the autopilot's self-service routine — fuel burns while driving, and
   below 22% fuel / above 30% damage the car routes itself to the pump or the
@@ -546,18 +556,21 @@ arbitrates mode logic (gates, tag, staging) — same authority model as §5.
 
 ### As-built verification (two-tab MP, zero console errors)
 
-- Menu open/close, 1–4 selection, 5 s hold (no premature fire), solo refusal
-  + reconnect recovery, STOP/RESTART from any mode.
-- Race: stage → grid arrivals → 3-2-1 → GO → racing; full 3-lap scripted
-  finish with server gate-order validation and lap rollover; `raceEnd`
-  results (finisher ft vs DNF) → 6 s hold → clean `modeEnd` on both tabs;
-  RESTART re-runs staging with a fresh random grid.
-- Tag: banner/timer/minimap-off, contact swap, and the Boulder exemption —
-  IT held for 2.5 s of sustained contact while `ab` was set, swap landed
-  within ~0.1 s of it dropping; now also an automated two-tab probe
-  (`tests/tag-probe.spec.js`): fountain-menu start, random IT agreement,
-  countdown, swap + 'YOU ARE IT' popup, Boulder `ab` exemption with the
-  natural-expiry swap, clean STOP.
+- Menu open/close, 1–4 selection, single-E-press activation (no premature
+  fire, stale presses drained), solo refusal + reconnect recovery,
+  STOP/RESTART from any mode.
+- Race: stage → grid arrivals (cars sit in exact slots *before* the start
+  line, correctly oriented, no orbiting) → 3-2-1 → GO → racing; full 3-lap
+  scripted finish with server gate-order validation and lap rollover;
+  `raceEnd` results (finisher ft vs DNF) → 6 s hold → clean `modeEnd` on
+  both tabs; RESTART re-runs staging with a fresh random grid.
+- Tag: banner/minimap-off (no timer), hit-only swap, and the Boulder
+  exemption — 40 px proximity does nothing, an 18 px collision swaps IT; a
+  charging Boulder runner holds IT off through the overlap and the swap
+  lands on the next collision after `ab` drops; automated two-tab probe
+  (`tests/tag-probe.spec.js`) covers the fountain-menu press start, random
+  IT agreement, timer-free banner, proximity no-tag, hit swap + 'YOU ARE
+  IT' popup, the Boulder `ab` exemption via re-collision, clean STOP.
 - Abilities: nitro wall clamp (ended exactly at `wall + 14`), building
   walk-back (never inside), remote far-side landing; cannon damage +
   knockback on target, Boulder fully immune, Mosey damaged-but-not-knocked,
@@ -565,8 +578,9 @@ arbitrates mode logic (gates, tag, staging) — same authority model as §5.
   out after expiry).
 - Test-harness notes: background tabs throttle RAF — probes step
   `scene.game.step()` manually with real-time yields for WebSocket traffic;
-  stage deadline is 20 s (poll longer or pre-place both cars); the 2 s menu
-  cooldown swallows nothing — early presses queue and land when it opens.
+  stage deadline is 20 s (poll longer or pre-place both cars); stale
+  interact presses are drained when the fountain panel opens, so probes
+  wait for `fmOpen` before tapping E.
 
 ### Traffic / errand bug-fix verification (headless harness + real engine)
 
@@ -932,7 +946,10 @@ server physics, no relay payload, no new damage path. Remote players see
 Blaze rise, phase and land through the existing per-player state; each
 client's renderer needs the flying flag (scale/shadow/tint) — it rides
 alongside the `abilityActive` information that already drives the
-boulder-gold and silk-cyan tints.
+boulder-gold and silk-cyan tints. The one server-side piece is contact
+arbitration: while `ab` is up, `resolve_contacts` skips all player↔player
+and player↔AI contact for `PHASING_CARS` seats (the same skip Mosey's
+SILK RIDE uses), so the server's push/bump relays can't undo the phase.
 
 ### Visuals / audio / HUD
 

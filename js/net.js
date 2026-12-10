@@ -230,6 +230,12 @@ const DustNet = (() => {
           if (net.joined) emit('blast', msg);
           break;
         }
+        // cannon shell sync (§6.6): the server relays the shooter's launch
+        // state so every other client can draw the shell in flight
+        case 'shot': {
+          if (net.joined) emit('shot', msg);
+          break;
+        }
         case 'tagged': {
           if (net.joined) emit('tagged', msg);
           break;
@@ -375,6 +381,21 @@ const DustNet = (() => {
       return true;
     }
 
+    // fire a cannon shell (§6.6): the server clamps it near the shooter and
+    // relays {t:'shot', x, y, vx, vy, by} so every other client can draw the
+    // projectile in flight — the flight itself stays shooter-authoritative
+    function sendShot(x, y, vx, vy) {
+      if (!net.joined || !net.ws || net.ws.readyState !== WebSocket.OPEN) return false;
+      net.ws.send(JSON.stringify({
+        t: 'shot',
+        x: Math.round(x * 10) / 10,
+        y: Math.round(y * 10) / 10,
+        vx: Math.round(vx),
+        vy: Math.round(vy),
+      }));
+      return true;
+    }
+
     // fountain menu (§6.2): ask the server to start / stop / restart a mode
     function sendMode(action, mode) {
       if (!net.joined || !net.ws || net.ws.readyState !== WebSocket.OPEN) return false;
@@ -394,6 +415,7 @@ const DustNet = (() => {
       reset,
       sendState,
       sendBlast,
+      sendShot,
       sendMode,
       setCar,
       emitOfflineMode,

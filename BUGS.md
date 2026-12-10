@@ -4,6 +4,41 @@ Running list of known bugs and fix notes. Add new items at the top.
 
 ## Fixed
 
+- **Six-gameplay-fix sweep** (reported in play, fixed 2026-12-09): (1)
+  Ridge's CANNON was invisible and ineffective in MP — `main.js` never
+  registered the server's `blast` handler and there was no way for a remote
+  seat to see the shell at all: the shooter now relays a `shot` (origin +
+  velocity), the server clamps it within 60 px of the shooter and relays it,
+  and the receiving tabs spawn a visual-only shell that flies and expires
+  silently; detonation stays shooter-authoritative and the blast knockback
+  rides a new `gkx/gky` impulse field (a plain vx/vy impulse gets swallowed
+  by grip/clamp before it can move the target). (2) Race staging circled
+  past the start line — the grid columns started *past* the line (x
+  1435/1470 vs the 1384–1416 start band) and the approach never braked, so
+  at full throttle the turn radius was wider than the arrival zone: the grid
+  moved in front of the line (front noses ~20 px short of it), approach speed
+  is now capped by `clamp(dist*2, 45, 260)`, and the ≤ 55 px dock phase
+  magnet-glides onto the exact slot and rotates the heading directly
+  (steering needs speed and a stopped car can't pivot) with the handbrake
+  held. (3) The fountain menu fired on a 5 s E hold — now a single fresh
+  press activates it; presses that landed before the panel opened are
+  drained, so a driver walking up already holding E doesn't fire the
+  selected item the instant the menu appears, and the progress-bar DOM/CSS
+  is gone. (4) Mosey's SILK RIDE / Blaze's FLIGHT still didn't phase through
+  *players* online — the server's player↔player contact loop was the last
+  contact authority and shoved phasing cars out of every seat they tried to
+  pass; pairs involving a `PHASING_CARS` seat with `ab` up are now skipped
+  entirely (no push, no impulse, no bump/hit/spin relay, no tag record).
+  (5) Tag landed on proximity, not contact — a 60 px radius + 0.15 s dwell
+  meant simply driving past IT tagged you. The role now swaps only when a
+  runner physically collides with IT: `resolve_contacts` records the hit and
+  `_tick_tag` arbitrates with a 1.5 s per-pair cooldown (a sustained contact
+  can't flip-flop the role); phasing cars never make contact so they can't
+  tag, and two charging Boulders pass through each other without one.
+  (6) Tag carried a 90 s round timer that reset IT back onto itself — the
+  timer is gone end to end (server constants + welcome/broadcast payloads,
+  client `tagUntil`, HUD countdown); the banner now just reads "IT — NAME".
+
 - **Online collision trio + CHARGE redesign** (reported in play, fixed
   2026-12-09): (1) Mosey's SILK RIDE / Blaze's FLIGHT stopped phasing
   through AI cars online — the client skips traffic collisions while

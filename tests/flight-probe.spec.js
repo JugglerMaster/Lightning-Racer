@@ -386,9 +386,11 @@ test('Blaze flight probe: arc, drive-over, immunities, walls, landing nudges', a
     runWind();
     out.gustControl = { gkx: p.gkx || 0, gky: p.gky || 0 };
     const dmg0 = car.damage;
-    // origin 30 px off the car: a dead-centre blast has no knock direction
+    // origin 30 px off the car: a dead-centre blast has no knock direction.
+    // Knockback rides the gk impulse field (§6.6) — a raw vx/vy impulse is
+    // erased by grip recomposition before the car moves, so measure gk.
     applyBlast(s, 1970, 1000, null, null);
-    out.blastControl = { damage: car.damage - dmg0, knock: Math.hypot(p.vx, p.vy) };
+    out.blastControl = { damage: car.damage - dmg0, knock: Math.hypot(p.gkx || 0, p.gky || 0) };
     applySpin(p, 1970, 1000);
     out.spinControl = p.spin;
     // flying: the wind, the shell and the spin all pass under
@@ -397,7 +399,7 @@ test('Blaze flight probe: arc, drive-over, immunities, walls, landing nudges', a
     out.gustFlight = { gkx: p.gkx || 0, gky: p.gky || 0 };
     const dmg1 = car.damage;
     applyBlast(s, 1970, 1000, null, null);
-    out.blastFlight = { damage: car.damage - dmg1, knock: Math.hypot(p.vx, p.vy) };
+    out.blastFlight = { damage: car.damage - dmg1, knock: Math.hypot(p.gkx || 0, p.gky || 0) };
     applySpin(p, 1970, 1000);
     out.spinFlight = p.spin;
     // restore a clean grounded state

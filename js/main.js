@@ -239,7 +239,6 @@ function buildWorld(scene) {
 
 // ---------------------------------------------------------------- fountain plaza menu (§6.2)
 
-const FM_HOLD = 5; // seconds of E held to activate the selected item
 const FM_LABELS = ['RACE', 'TAG', 'STOP', 'RESTART'];
 
 // the touch overlay's 1-6 buttons double as menu selectors while the panel
@@ -269,8 +268,6 @@ function renderFountainMenu(scene) {
   for (let i = 0; i < items.length; i++) {
     items[i].classList.toggle('sel', i === local.fmSel);
   }
-  const fill = el.querySelector('.fm-fill');
-  if (fill) fill.style.width = Math.round(Phaser.Math.Clamp(local.fmFill, 0, 1) * 100) + '%';
   const hint = el.querySelector('.fm-hint');
   if (hint && hint.textContent !== local.fmHint) hint.textContent = local.fmHint;
 }
@@ -278,7 +275,6 @@ function renderFountainMenu(scene) {
 function closeFountainMenu(scene, local) {
   if (!local.fmOpen) return;
   local.fmOpen = false;
-  local.fmHold = 0;
   relabelTouchCars(false);
   renderFountainMenu(scene);
 }
@@ -294,8 +290,19 @@ function wrapAngleA(a) {
 // Point-to-point convoy driver: every client drives its own seat toward the
 // grid slot the server assigned (aiFull replaces all pedals, so player input
 // is ignored). Stuck crawling for 1.2 s → ghost phase-through until the slot
-// is reached, which guarantees no multi-player deadlock. Arrived cars hold
-// the slot with the handbrake, facing the race direction.
+// is reached, which guarantees no multi-player deadlock.
+//
+// Two phases so cars actually park on the grid instead of orbiting it:
+// - approach (far): pure pursuit, but the speed cap scales with the remaining
+//   distance, so the car brakes for the slot instead of sailing past it — at
+//   full throttle the turn radius is wider than the arrival zone and the car
+//   just circles the target forever;
+// - dock (≤ 55 px): scripted. The car is magnet-glided onto the exact slot
+//   point and spun to the race heading directly — physics steering needs
+//   speed to turn and a stopped car can't pivot, and residual orbit radius
+//   still depends on the car's turn rate and the player's steering-sensitivity
+//   slider. The pedals just hold the handbrake while the glide does the work.
+const STAGE_DOCK_R = 55;
 function updateStagingAI(scene, local, dt) {
   const target = local.stageTarget;
   if (!target) return;
@@ -304,15 +311,21 @@ function updateStagingAI(scene, local, dt) {
   const dy = target.y - player.container.y;
   const dist = Math.hypot(dx, dy);
 
-  if (dist <= 26) {
+  if (dist <= STAGE_DOCK_R) {
     player.ghost = false;
     local.stageStuck = 0;
+    // magnet-glide onto the exact slot point (position level, frame-rate
+    // independent: a fixed fraction of the remaining gap per second)
+    const pull = Math.min(1, 5 * dt);
+    player.container.x += dx * pull;
+    player.container.y += dy * pull;
+    // spin to the race heading in place
     const err = wrapAngleA(target.heading - player.heading);
-    local.aiCmd = {
-      throttle: 0,
-      steer: Phaser.Math.Clamp(err * 3, -1, 1),
-      handbrake: 1,
-    };
+    if (Math.abs(err) > 0.02) {
+      const step = Math.min(Math.abs(err), 3.2 * dt);
+      player.heading = wrapAngleA(player.heading + (err > 0 ? step : -step));
+    }
+    local.aiCmd = { throttle: 0, steer: 0, handbrake: 1 };
     local.aiFull = true;
     return;
   }
@@ -329,9 +342,13 @@ function updateStagingAI(scene, local, dt) {
   const want = Math.atan2(dx, -dy);
   const err = wrapAngleA(want - player.heading);
   const sharp = Math.abs(err) > 0.85;
+  const speed = Math.abs(player.speed || 0);
+  // brake for the slot: cap the approach speed by the remaining distance so
+  // the car converges on the grid point instead of orbiting it
+  const cap = Phaser.Math.Clamp(dist * 2, 45, 260);
   local.aiCmd = {
     // ease off (or reverse briefly) when a sharp corner is close and fast
-    throttle: sharp && Math.abs(player.speed || 0) > 110 ? -0.5 : 1,
+    throttle: speed > cap ? -0.7 : (sharp && speed > 110 ? -0.5 : 1),
     steer: Phaser.Math.Clamp(err * 2.4, -1, 1),
     handbrake: 0,
   };
@@ -372,7 +389,7 @@ function renderRaceResults(scene) {
   el.classList.remove('hidden');
 }
 
-function updateFountainMenu(scene, local, dt, interact, speed, hud) {
+function updateFountainMenu(scene, local, dt, speed, hud) {
   const inp = local.input;
 
   if (!local.fmOpen) {
@@ -383,7 +400,11 @@ function updateFountainMenu(scene, local, dt, interact, speed, hud) {
       return;
     }
     local.fmOpen = true;
-    local.fmHold = 0;
+    // drain any interact press that landed before the panel opened — a driver
+    // who walks up already holding E must not fire the selected item the
+    // instant the menu appears
+    inp.pressed('interact');
+    inp.pressed('interactAlt');
     relabelTouchCars(true);
   }
 
@@ -393,7 +414,6 @@ function updateFountainMenu(scene, local, dt, interact, speed, hud) {
   for (let i = 0; i < carKeys.length; i++) {
     if (inp.pressed(carKeys[i]) && local.fmSel !== i) {
       local.fmSel = i;
-      local.fmHold = 0;
       if (window.DustAudio) DustAudio.blip(560 + i * 70, { level: 0.14, duration: 0.05 });
     }
   }
@@ -421,34 +441,32 @@ function updateFountainMenu(scene, local, dt, interact, speed, hud) {
   } else if (sel >= 2 && !modeActive) {
     hint = 'NO MODE RUNNING';
   } else {
-    hint = 'HOLD ' + interactName + ' — ' + FM_LABELS[sel];
+    hint = 'PRESS ' + interactName + ' — ' + FM_LABELS[sel];
     canActivate = true;
   }
 
-  if (interact && canActivate) {
-    local.fmHold += dt;
-    if (local.fmHold >= FM_HOLD) {
-      local.fmHold = 0;
-      local.fmOpen = false;
-      local.fmCooldown = 2;
-      relabelTouchCars(false);
-      renderFountainMenu(scene);
-      const net = local.net;
-      if (net) {
-        net.sendMode(
-          sel === 2 ? 'stop' : sel === 3 ? 'restart' : 'start',
-          sel === 0 ? 'race' : sel === 1 ? 'tag' : null
-        );
-      }
-      if (window.DustAudio) DustAudio.blip(880, { level: 0.3, duration: 0.2 });
-      return;
+  // §6.2: a fresh interact press activates the selected item — no hold.
+  // The press is drained even when activation is blocked (solo driver, moving,
+  // mode already running) so a blocked press can't queue up and fire later.
+  const pInteract = inp.pressed('interact');
+  const pAlt = inp.pressed('interactAlt');
+  if ((pInteract || pAlt || !!(local.aiCmd && local.aiCmd.interact)) && canActivate) {
+    local.fmOpen = false;
+    local.fmCooldown = 2;
+    relabelTouchCars(false);
+    renderFountainMenu(scene);
+    const net = local.net;
+    if (net) {
+      net.sendMode(
+        sel === 2 ? 'stop' : sel === 3 ? 'restart' : 'start',
+        sel === 0 ? 'race' : sel === 1 ? 'tag' : null
+      );
     }
-  } else {
-    local.fmHold = 0; // release cancels
+    if (window.DustAudio) DustAudio.blip(880, { level: 0.3, duration: 0.2 });
+    return;
   }
 
   local.fmHint = hint;
-  local.fmFill = local.fmHold / FM_HOLD;
   renderFountainMenu(scene);
 }
 
@@ -480,7 +498,7 @@ function handleInteractions(scene, local, dt) {
   // selectors, so the car-switch press drain must not run near the fountain
   const nearFountain = Math.hypot(px - FOUNTAIN.x, py - FOUNTAIN.y) < INTERACT.fountain.r;
   if (nearFountain) {
-    updateFountainMenu(scene, local, dt, interact, speed, hud);
+    updateFountainMenu(scene, local, dt, speed, hud);
     return;
   }
   closeFountainMenu(scene, local);
@@ -629,11 +647,11 @@ class DustValleyScene extends Phaser.Scene {
     this.skids = [];
     this.projectiles = [];
     // fountain mode state (§6.2–6.5): null in free roam, else
-    // { kind: 'race' | 'tag', phase } — tag carries it / tagUntil, race
-    // carries raceSlots / raceTotal / countdown / raceResults
+    // { kind: 'race' | 'tag', phase } — tag carries it (the role only moves
+    // on a physical hit, no round timer), race carries raceSlots / raceTotal /
+    // countdown / raceResults
     this.modeInfo = null;
     this.tagIt = null;
-    this.tagUntil = 0;
     this.raceSlots = null;
     this.raceTotal = 0;
     this.countdown = null;
@@ -882,9 +900,15 @@ class DustValleyScene extends Phaser.Scene {
     // Boulder spin-out (§6.6): sent to the struck seat, so it's per-seat
     net.on('spin', (msg) => this.onNetSpin(seat, msg));
     // cannon blasts are world events: one shared handler, applied to every
-    // local seat by applyBlast(). The gust (§7) has no relay: every client
-    // derives the wind corridor from the synced ab/car/heading state via
-    // updateGustWind in the update loop
+    // local seat by applyBlast(). The server's send_others excludes only the
+    // shooter's own connection, so in split-screen each blast reaches exactly
+    // one of the two connections — registering on both is safe. The gust (§7)
+    // has no relay: every client derives the wind corridor from the synced
+    // ab/car/heading state via updateGustWind in the update loop
+    net.on('blast', (msg) => this.onNetBlast(msg));
+    // cannon shells are cosmetic sync (§6.6): the shooter's sim owns the
+    // flight and the burst; every other client just draws the shell in transit
+    net.on('shot', (msg) => this.onNetShot(msg));
     // fountain mode events (§6.2–6.5): scene-wide state, one handler each —
     // seat 0's connection is canonical, both seats see the same broadcasts
     if (seat === 0) {
@@ -916,6 +940,20 @@ class DustValleyScene extends Phaser.Scene {
     applyBlast(this, x, y, msg.by || null);
   }
 
+  // a remote shooter's cannon shell (§6.6): draw it in flight. Purely visual —
+  // the shooter's own client runs the real projectile and relays the blast
+  // when it lands, so this copy never hits anything and never detonates.
+  onNetShot(msg) {
+    const x = Number(msg && msg.x);
+    const y = Number(msg && msg.y);
+    const vx = Number(msg && msg.vx);
+    const vy = Number(msg && msg.vy);
+    if (!Number.isFinite(x) || !Number.isFinite(y)
+        || !Number.isFinite(vx) || !Number.isFinite(vy)) return;
+    if (document.hidden) return;
+    spawnVisualShell(this, x, y, vx, vy);
+  }
+
   // ------------------------------------------------- fountain mode state (§6.2–6.5)
 
   // {mode:'race'|'tag', phase} — the server never sends a null mode; endings
@@ -929,7 +967,6 @@ class DustValleyScene extends Phaser.Scene {
       this.raceResults = null;
       renderRaceResults(this);
       this.tagIt = msg.it || null;
-      this.tagUntil = performance.now() / 1000 + (Number(msg.until) || 90);
       for (const local of this.locals) this.disarmStaging(local);
     } else if (msg.mode === 'race') {
       this.modeInfo = { kind: 'race', phase: msg.phase || 'stage' };
@@ -988,14 +1025,12 @@ class DustValleyScene extends Phaser.Scene {
   onNetTagged(msg) {
     if (!this.modeInfo || this.modeInfo.kind !== 'tag') return;
     const to = msg && msg.to;
-    const reset = !!to && to === (msg && msg.from); // round expired: IT keeps the role
     this.tagIt = to || null;
-    this.tagUntil = performance.now() / 1000 + (Number(msg && msg.until) || 90);
     const seat = this.locals.findIndex((l) => l.net && l.net.playerId === to);
     if (window.DustAudio) {
-      DustAudio.blip(reset ? 520 : seat >= 0 ? 880 : 300, { level: 0.25, duration: 0.18 });
+      DustAudio.blip(seat >= 0 ? 880 : 300, { level: 0.25, duration: 0.18 });
     }
-    if (seat >= 0 && !reset && this.showPopup) this.showPopup('YOU ARE IT', seat);
+    if (seat >= 0 && this.showPopup) this.showPopup('YOU ARE IT', seat);
   }
 
   onNetRaceEnd(msg) {
@@ -1016,7 +1051,6 @@ class DustValleyScene extends Phaser.Scene {
   onNetModeEnd() {
     this.modeInfo = null;
     this.tagIt = null;
-    this.tagUntil = 0;
     this.raceSlots = null;
     this.raceTotal = 0;
     this.countdown = null;
@@ -1303,7 +1337,6 @@ class DustValleyScene extends Phaser.Scene {
       this.raceResults = null;
       renderRaceResults(this);
       this.tagIt = msg.it || null;
-      this.tagUntil = performance.now() / 1000 + (Number(msg.until) || 0);
       for (const l of this.locals) this.disarmStaging(l);
     } else if (msg.mode === 'race') {
       this.modeInfo = { kind: 'race', phase: msg.phase || 'stage' };
@@ -1439,7 +1472,6 @@ class DustValleyScene extends Phaser.Scene {
     // the connection is gone, so any running fountain mode dies with it
     this.modeInfo = null;
     this.tagIt = null;
-    this.tagUntil = 0;
     this.raceSlots = null;
     this.raceTotal = 0;
     this.countdown = null;

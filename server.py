@@ -54,9 +54,11 @@ GATE_MIN_GAP = 1.2      # seconds — anti-teleport sanity between gate passes
 STAGE_TIMEOUT = 20.0    # seconds to fill the grid before the countdown runs
 STAGE_ARRIVE_R = 30
 COUNTDOWN_STEP = 1.0
-TAG_RADIUS = 60         # tag = sustained contact inside this radius
-TAG_CONTACT = 0.15      # seconds of contact before roles swap
-TAG_ROUND = 90.0        # IT must land a tag before the round resets
+# Tag arbitration (§6.5): no round timer and no proximity rule — the role only
+# changes hands when a runner physically collides with IT (resolve_contacts
+# records the hit, _tick_tag arbitrates). The per-pair cooldown below stops a
+# sustained contact from flipping the role back and forth every tick.
+TAG_SWAP_CD = 1.5
 BLAST_SANITY = 300      # a blast further than this from its sender is clamped
 # Boulder spin-out (§6.6): a car struck while Boulder's CHARGE is up loses
 # steering and whips around for this long at this rate (matches the client)
@@ -64,8 +66,9 @@ SPIN_TIME = 0.9
 SPIN_RATE = 11.0
 RACE_RESULT_HOLD = 6.0  # seconds the results stay up before free roam
 # Cars whose active ability phases them through traffic (§6.6 Mosey SILK
-# RIDE, §9 Blaze FLIGHT): the server skips all player <-> AI contact for
-# them, mirroring the client's collideCars early-return on player.phase
+# RIDE, §9 Blaze FLIGHT): the server skips all player <-> AI and player <->
+# player contact for them, mirroring the client's collideCars early-return on
+# player.phase
 PHASING_CARS = frozenset({"car_mosey", "car_blaze"})
 # Sparkle's GUST wind corridor (§7): a sustained push on AI traffic while a
 # Sparkle window is up, replacing the old one-shot gust relay. These mirror
@@ -792,8 +795,12 @@ def _ring_frame(x, y):
 
 # Staging grid (§6.3): a 2x5 formation on the top road facing east (the race
 # direction). Rows sit inside the road band (y 350..450), columns are 35 px
-# apart so staged cars never overlap each other's collision radius.
-GRID = [(1330 + 35 * col, row_y, math.pi / 2)
+# apart so staged cars never overlap each other's collision radius. The whole
+# formation sits BEHIND the start/finish band (x 1384..1416, centred on the
+# G0 line at x 1400): the front column's nose stops ~20 px short of it, so
+# staged cars line up before the line like a real grid instead of straddling
+# it (the old columns at x 1435/1470 started the race past the line).
+GRID = [(1210 + 35 * col, row_y, math.pi / 2)
         for row_y in (375, 425) for col in range(5)]
 
 # Ten spawn points spread around the loop, kept clear of the AI spawn spots.
@@ -972,8 +979,11 @@ class Game:
         self.go_at = 0.0            # monotonic time of GO (finish times)
         self.results_at = 0.0       # when the results popup closes
         self.it: str | None = None  # tag mode: the player holding "IT"
-        self.tag_round_end = 0.0    # monotonic time the 90 s round resets
-        self.tag_contact: dict[str, float] = {}  # "a|b" -> first contact time
+        # hit-based tag arbitration (§6.5): the runner id of the latest
+        # physical IT hit, awaiting arbitration in _tick_tag, plus a per-pair
+        # cooldown that stops a sustained contact from flip-flopping the role
+        self.tag_hit: str | None = None
+        self.tag_pair_cd: dict[str, float] = {}  # "a|b" -> swap cooldown expiry
 
     # ------------------------------------------------------------- roster
 
@@ -1009,8 +1019,9 @@ class Game:
         suffix = "|" + player.id
         for key in [key for key in self.pairs if key.startswith(prefix) or key.endswith(suffix)]:
             self.pairs.pop(key, None)
-        for key in [key for key in self.tag_contact if key.startswith(prefix) or key.endswith(suffix)]:
-            self.tag_contact.pop(key, None)
+        for key in [key for key in self.tag_pair_cd if key.startswith(prefix) or key.endswith(suffix)]:
+            self.tag_pair_cd.pop(key, None)
+        # a pending tag_hit on the leaver is simply dropped by arbitration
 
     def joined_players(self):
         return [p for p in self.players.values() if p.joined]
@@ -1038,10 +1049,8 @@ class Game:
         if self.mode is not None:
             data["mode"] = self.mode
             data["phase"] = self.mode_phase
-            now = time.monotonic()
             if self.mode == "tag":
                 data["it"] = self.it
-                data["until"] = round(max(0.0, self.tag_round_end - now), 1)
             else:
                 data["stageSlots"] = self.stage_slot_payload()
                 if self.mode_phase == "countdown":
@@ -1154,7 +1163,10 @@ class Game:
         return (p.lap - 1) * 6 + (6 if p.gate == 0 else p.gate)
 
     def _reset_race_fields(self, p: Player, now: float):
-        p.gate = 1          # the grid sits inside gate 0's radius
+        # the grid sits behind the start/finish band, but its front columns
+        # are still inside gate 0's 90 px radius — preset gate=1 so the
+        # finish line can't false-pass before a lap is actually driven
+        p.gate = 1
         p.lap = 1
         p.fin = False
         p.ft = 0.0
@@ -1186,8 +1198,8 @@ class Game:
         self.mode_phase = "racing"
         self.mode_at = now
         self.it = random.choice([p.id for p in racers])
-        self.tag_round_end = now + TAG_ROUND
-        self.tag_contact.clear()
+        self.tag_hit = None
+        self.tag_pair_cd.clear()
         for p in racers:
             p.gate = 0
             p.lap = 1
@@ -1196,7 +1208,7 @@ class Game:
             p.pos = 0
         await self.broadcast_msg({
             "t": "mode", "mode": "tag", "phase": "racing",
-            "it": self.it, "until": TAG_ROUND,
+            "it": self.it,
         })
 
     async def _end_mode(self, now: float):
@@ -1204,7 +1216,7 @@ class Game:
         self.mode_phase = None
         self.stage_slots = {}
         self.it = None
-        self.tag_contact.clear()
+        self.tag_hit = None
         for p in self.players.values():
             p.gate = 0
             p.lap = 1
@@ -1273,6 +1285,30 @@ class Game:
             if d > 1:
                 ai["kx"] = ai["kx"] + adx / d * 120
                 ai["ky"] = ai["ky"] + ady / d * 120
+
+    async def handle_shot(self, player: Player, data):
+        """Relay a cannon shell's launch state (§6.6) so every other client
+        can draw the projectile in flight. The shell is cosmetic here: the
+        shooter's own sim owns the flight and the burst (relayed back as a
+        'blast' once it lands), so this only needs the start point, the
+        velocity and the shooter's id — clamped to sane values near the
+        shooter, same spirit as handle_blast."""
+        if not player.joined or not isinstance(data, dict):
+            return
+        x = clamp(number(data.get("x"), player.x), 0.0, float(WORLD_W))
+        y = clamp(number(data.get("y"), player.y), 0.0, float(WORLD_H))
+        vx = clamp(number(data.get("vx"), 0.0), -900.0, 900.0)
+        vy = clamp(number(data.get("vy"), 0.0), -900.0, 900.0)
+        dx, dy = x - player.x, y - player.y
+        distance = math.hypot(dx, dy)
+        if distance > 60:
+            scale = 60 / distance
+            x = player.x + dx * scale
+            y = player.y + dy * scale
+        await self.send_others(player, {
+            "t": "shot", "x": round(x, 1), "y": round(y, 1),
+            "vx": round(vx, 1), "vy": round(vy, 1), "by": player.id,
+        })
 
     # ------------------------------------------------------------- mode ticks
 
@@ -1391,45 +1427,34 @@ class Game:
                 return
             old_it = self.it
             self.it = random.choice(others)
-            self.tag_round_end = now + TAG_ROUND
-            self.tag_contact.clear()
+            self.tag_hit = None
             await self.broadcast_msg({
-                "t": "tagged", "from": old_it, "to": self.it, "until": TAG_ROUND,
+                "t": "tagged", "from": old_it, "to": self.it,
             })
             return
 
-        # round timer: IT must land a tag before it resets (IT stays IT)
-        if now >= self.tag_round_end:
-            self.tag_round_end = now + TAG_ROUND
-            self.tag_contact.clear()
-            await self.broadcast_msg({
-                "t": "tagged", "from": self.it, "to": self.it, "until": TAG_ROUND,
-            })
-
-        for p in racers:
-            if p.id == it.id:
-                continue
-            key = "|".join(sorted((it.id, p.id)))
-            if math.hypot(p.x - it.x, p.y - it.y) > TAG_RADIUS:
-                self.tag_contact.pop(key, None)
-                continue
-            first = self.tag_contact.get(key)
-            if first is None:
-                self.tag_contact[key] = now
-                continue
-            if now - first < TAG_CONTACT:
-                continue
-            # sustained contact — unless the runner is a charging Boulder
-            if p.car == "car_boulder" and p.ab:
-                continue
-            old_it = self.it
-            self.it = p.id
-            self.tag_round_end = now + TAG_ROUND
-            self.tag_contact.clear()
-            await self.broadcast_msg({
-                "t": "tagged", "from": old_it, "to": p.id, "until": TAG_ROUND,
-            })
-            break
+        # hit-based arbitration (§6.5): no round timer, no proximity rule —
+        # the role changes hands only when a runner physically collides with
+        # IT. resolve_contacts records every such collision (phasing cars and
+        # two charging Boulders excluded there); the per-pair cooldown stops a
+        # sustained contact from flip-flopping the role every tick.
+        hit = self.tag_hit
+        self.tag_hit = None
+        if hit is None:
+            return
+        p = self.players.get(hit)
+        if p is None or not p.joined or hit == self.it:
+            return
+        # exemptions: a charging Boulder plows through (no capture), and a
+        # phasing car never made contact in the first place
+        if p.ab and (p.car == "car_boulder" or p.car in PHASING_CARS):
+            return
+        old_it = self.it
+        self.it = hit
+        self.tag_pair_cd["|".join(sorted((old_it, hit)))] = now + TAG_SWAP_CD
+        await self.broadcast_msg({
+            "t": "tagged", "from": old_it, "to": hit,
+        })
 
     def handle_state(self, player: Player, data):
         if not player.joined or not isinstance(data, dict):
@@ -1912,11 +1937,38 @@ class Game:
                 distance = math.hypot(dx, dy)
                 if distance >= PLAYER_RR or distance <= 0:
                     continue
+                key = "|".join(sorted((first.id, second.id)))
+                # SILK RIDE / FLIGHT phase-through (§6.6, §9): a phasing player
+                # slips straight past the other seat too — no push, no impulse,
+                # no bump/hit/spin relay. The client already skips seat-vs-seat
+                # collisions while phasing, but online this loop was the last
+                # contact authority: its shove + bump relay dragged the silk car
+                # out of every player it tried to phase through.
+                if (first.ab and first.car in PHASING_CARS) \
+                        or (second.ab and second.car in PHASING_CARS):
+                    continue
                 ux = dx / distance
                 uy = dy / distance
                 push = (PLAYER_RR - distance) / 2
                 first_charging = first.ab and first.car == "car_boulder"
                 second_charging = second.ab and second.car == "car_boulder"
+                # tag mode (§6.5): only a real car-to-car hit swaps roles —
+                # proximity alone does nothing. This loop is the only place a
+                # physical collision is resolved, so it records the runner
+                # here and _tick_tag arbitrates. Phasing cars never reach this
+                # code (skipped above) and two charging Boulders pass through
+                # each other without contact, so neither case tags. The pair
+                # cooldown stops a sustained contact from flip-flopping the
+                # role every tick.
+                if self.mode == "tag" and self.it \
+                        and now >= self.tag_pair_cd.get(key, 0.0) \
+                        and not (first_charging and second_charging):
+                    for a, b in ((first, second), (second, first)):
+                        if a.id == self.it:
+                            # a charging Boulder runner stays untaggable
+                            if not (b.ab and b.car == "car_boulder"):
+                                self.tag_hit = b.id
+                            break
                 # CHARGE plow-through (§6.6): a charging Boulder bulldozes
                 # through the other seat too — the struck seat is shoved
                 # fully aside, spun and hit, while the charger keeps his line
@@ -1942,7 +1994,6 @@ class Game:
                     second.vx += ux * impulse
                     second.vy += uy * impulse
 
-                key = "|".join(sorted((first.id, second.id)))
                 pair = self.pairs.setdefault(key, {"bump": 0.0, "hit": 0.0, "spin": 0.0})
                 if now >= pair["bump"]:
                     pair["bump"] = now + 0.1
@@ -2152,6 +2203,8 @@ async def websocket_handler(request):
                         await game.handle_mode(player, data)
                     elif kind == "blast":
                         await game.handle_blast(player, data)
+                    elif kind == "shot":
+                        await game.handle_shot(player, data)
             elif message.type == WSMsgType.ERROR:
                 break
     except asyncio.TimeoutError:

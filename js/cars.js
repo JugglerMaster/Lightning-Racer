@@ -136,10 +136,10 @@ function createLocal(scene, seat) {
     player: null,
     input: null,
     net: null,
-    // fountain plaza menu (§6.2): open flag, selected slot, E-hold progress,
-    // rendered hint + bar fraction, and a short reopen cooldown after a
-    // successful activation (the server takes a beat to answer)
-    fmOpen: false, fmSel: 0, fmHold: 0, fmHint: '', fmFill: 0, fmCooldown: 0,
+    // fountain plaza menu (§6.2): open flag, selected slot, rendered hint,
+    // and a short reopen cooldown after a successful activation (the server
+    // takes a beat to answer)
+    fmOpen: false, fmSel: 0, fmHint: '', fmCooldown: 0,
     // race staging (§6.3): the AI convoy driver holds this seat's pedals
     staging: false, stageTarget: null, stageIndex: 0, stageStuck: 0,
   };
@@ -939,7 +939,24 @@ function spawnProjectile(scene, local, player, fx, fy) {
     travelled: 0, range: 240,
     owner: local,
   });
+  // shell sync (§6.6): tell the server so every other client can draw this
+  // shell in flight — without it only the shooter ever saw the projectile
+  const net = local.net;
+  if (net && net.sendShot) net.sendShot(sx, sy, fx * 600, fy * 600);
   if (scene.showPopup) scene.showPopup('CANNON!', local.seat);
+}
+
+// A remote shooter's shell (§6.6): purely visual — this client never decides
+// where it bursts. The shooter's own sim runs the real projectile (hit test +
+// detonate + blast relay); this copy just flies the synced path and fades out
+// at range/wall.
+function spawnVisualShell(scene, x, y, vx, vy) {
+  if (!scene.projectiles) return;
+  const img = scene.add.circle(x, y, SHELL_R, 0xffa030).setDepth(9);
+  scene.projectiles.push({
+    img, x, y, vx, vy, travelled: 0, range: 240,
+    visual: true,
+  });
 }
 
 function updateProjectiles(scene, dt) {
@@ -953,6 +970,19 @@ function updateProjectiles(scene, dt) {
     pr.travelled += Math.hypot(pr.vx, pr.vy) * dt;
     pr.img.setPosition(pr.x, pr.y);
     if (scene.flames) scene.flames.emitParticleAt(pr.x, pr.y, 1);
+
+    // a synced shell from a remote shooter is cosmetic: fly the synced path
+    // and fade out at range/wall — the real burst happens on the shooter's
+    // client and reaches this one as a relayed blast
+    if (pr.visual) {
+      if (pr.travelled >= pr.range
+          || pr.x < min || pr.x > WORLD.width - min
+          || pr.y < min || pr.y > WORLD.height - min) {
+        pr.img.destroy();
+        list.splice(i, 1);
+      }
+      continue;
+    }
 
     let hit = pr.travelled >= pr.range;
     // first car hit: the other local seats, remote players, and AI traffic —
@@ -1044,11 +1074,14 @@ function applyBlast(scene, x, y, byId, ownerLocal) {
     if (active && (kind === 'nitro' || kind === 'charge' || kind === 'flight')) continue;
     car.damage = Math.min(1, car.damage + 0.22);
     if (!(active && kind === 'silk')) {
-      // small knockback impulse straight away from the blast
+      // small knockback straight away from the blast, riding the position-level
+      // gk field — the same decaying impulse traffic takes. A raw vx/vy impulse
+      // is erased before the car moves: updatePlayer recomposes velocity from
+      // fwd/lat every frame, grip decay and the maxSpeed clamp swallow it
       let ux = 0, uy = 0;
       if (d > 1) { ux = (p.container.x - x) / d; uy = (p.container.y - y) / d; }
-      p.vx += ux * 120;
-      p.vy += uy * 120;
+      p.gkx = (p.gkx || 0) + ux * 120;
+      p.gky = (p.gky || 0) + uy * 120;
     }
     if (scene.crashBurst) scene.crashBurst.emitParticleAt(p.container.x, p.container.y, 6);
     scene.cameraFor(local.seat).shake(80, 0.004);

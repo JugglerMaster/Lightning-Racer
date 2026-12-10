@@ -1,11 +1,14 @@
 // tests/tag-probe.spec.js — §6 tag mode probe, two live tabs against
 // server.py (see playwright.config.js).
 //
-// Tag arbitration is entirely server-side (server.py _tick_tag): IT is picked
-// at random when the mode starts, and a runner who stays within TAG_RADIUS
-// 60 px of IT for TAG_CONTACT 0.15 s takes the role — unless they are a
-// Boulder with the `ab` ability flag up (the CHARGE exemption). Clients only
-// react: the 'mode' broadcast seeds the banner state, 'tagged' swaps IT and
+// Tag arbitration is entirely server-side (server.py resolve_contacts +
+// _tick_tag): IT is picked at random when the mode starts, and the role
+// changes hands ONLY when a runner physically collides with IT — proximity
+// alone does nothing, and there is no round timer. Phasing cars never make
+// contact (resolve_contacts skips them), and two charging Boulders pass
+// through each other without contact, so neither case tags; a charging
+// Boulder runner is exempt while its `ab` flag is up. Clients only react:
+// the 'mode' broadcast seeds the banner state, 'tagged' swaps IT and
 // 'modeEnd' clears it (js/main.js onNetMode/onNetTagged, js/hud.js banner +
 // minimap gating).
 //
@@ -16,21 +19,22 @@
 // the start (direct sendMode from the plaza) until IT lands on one of them.
 //
 // Covers PLAN §6's tag verification list end to end:
-//   - fountain menu start: key 2 selects TAG, the 5 s interact hold fires it,
+//   - fountain menu start: key 2 selects TAG, a single E press fires it,
 //     and the server's fountain-position gate accepts the request
-//   - banner/timer/minimap-off: hud.tagText reads 'IT — NAME · Xs', the
-//     seconds count down, and the minimap service labels stay hidden
-//   - contact swap: stationary cars 40 px apart trade IT after 0.15 s of
-//     sustained contact; the new IT gets the 'YOU ARE IT' popup
-//   - Boulder exemption: a car_boulder runner with `ab` up holds IT off
-//     through the whole contact window; the swap lands shortly after the
-//     flag drops (the server keeps the contact key's first timestamp)
-//   - STOP: the mode ends cleanly on both tabs — banner hides, minimap labels
-//     return
+//   - banner/minimap-off: hud.tagText reads 'IT — NAME' (no timer any more),
+//     and the minimap service labels stay hidden
+//   - hit swap: cars driven into each other (server-side overlap
+//     resolution) trade IT; the new IT gets the 'YOU ARE IT' popup
+//   - no proximity tag: cars parked 40 px apart — inside the OLD 60 px tag
+//     radius but outside the 28 px collision diameter — do NOT swap
+//   - Boulder exemption: a car_boulder runner with `ab` up rams IT without
+//     being tagged; the swap lands on the next collision after the flag
+//     drops
+//   - STOP: the mode ends cleanly on both tabs — banner hides, minimap
+//     labels return
 //
-// Skipped branches (noted, not covered): the 90 s round-timer reset (too
-// slow for a probe) and the IT-disconnect reassignment (needs 3+ players —
-// the mode ends under 2).
+// Skipped branches (noted, not covered): the IT-disconnect reassignment
+// (needs 3+ players — the mode ends under 2).
 //
 // Geometry: both cars park on the open-sand west field (700,1000) — 300 px
 // clear of the left ring road's outer edge (x=400) and hundreds of px from
@@ -39,9 +43,9 @@
 // workers against one server world, and a car parked 13 px from another
 // probe's victim would get shoved by the player separation rule. The
 // losing-IT car is shoved 550 px east by an in-page guard (installRole-
-// Escape) the instant it loses the role — landing at (1250,1000), clear of
-// every building — without it the swapped pair would still sit inside
-// TAG_RADIUS and the role would flip straight back.
+// Escape) the instant it loses the role — landing around (1250,1000), clear
+// of every building — so the pair separates and can't re-collide into a
+// reverse swap once the server's pair cooldown expires.
 //
 // Headless Chromium keeps every page "visible" with rAF running (verified),
 // so both tabs simulate physics and sync state simultaneously.
@@ -111,9 +115,10 @@ async function hudState(page) {
 }
 
 // In-page guard: the instant a car stops being IT (right after a swap), shove
-// it 550 px east so the pair leaves TAG_RADIUS — otherwise the sustained-
-// contact rule flips the role back within 0.15 s. Gated on "was IT within the
-// last 1.5 s", so it can never fire on a car that merely watches a swap (the
+// it 550 px east so the pair separates — otherwise two still drivers sitting
+// in contact would re-collide once the server's 1.5 s pair cooldown expires
+// and flip the role straight back. Gated on "was IT within the last 1.5 s",
+// so it can never fire on a car that merely watches a swap (the
 // mid-exemption Boulder runner included).
 async function installRoleEscape(page) {
   await page.evaluate(() => {
@@ -142,14 +147,7 @@ async function installRoleEscape(page) {
   });
 }
 
-// the banner timer '· 89s' tail, for the countdown assertion
-const secsOf = (t) => {
-  const m = t.match(/·\s*(\d+)s\s*$/);
-  expect(m, `banner timer readable in '${t}'`).not.toBeNull();
-  return Number(m[1]);
-};
-
-test('tag probe: menu start, banner/timer, contact swap, Boulder exemption, clean stop', async ({ page, context }) => {
+test('tag probe: menu start, banner, hit swap, no proximity tag, Boulder exemption, clean stop', async ({ page, context }) => {
   const rival = await context.newPage();
   const errors = [];
   for (const [tag, p] of [['host', page], ['rival', rival]]) {
@@ -200,7 +198,7 @@ test('tag probe: menu start, banner/timer, contact swap, Boulder exemption, clea
     );
   }
   // The server gates mode requests on being parked at the plaza (130 px):
-  // teleport first and let the position sync land before selecting + holding.
+  // teleport first and let the position sync land before selecting + pressing.
   await placeCar(page, 1600, 1200);
   await page.waitForTimeout(300);
   // key 2 selects TAG in the open menu (fmSel 0 -> 1)
@@ -209,8 +207,17 @@ test('tag probe: menu start, banner/timer, contact swap, Boulder exemption, clea
     DustKeys.setVirtual(0, 'car2', false);
   });
   await page.waitForTimeout(150);
-  // hold interact for the 5 s FM_HOLD window; the broadcast landing ends it
-  await page.evaluate(() => { DustKeys.setVirtual(0, 'interact', true); });
+  // A single E press activates the item (§6.2 — no hold any more). The panel
+  // must be open first: a press that lands before it opens is drained as a
+  // stale one, so wait for fmOpen, then tap.
+  await page.waitForFunction(
+    () => window.dustValley.scene.scenes[0].locals[0].fmOpen,
+    null, { timeout: 5000 },
+  );
+  await page.evaluate(() => {
+    DustKeys.setVirtual(0, 'interact', true);
+    DustKeys.setVirtual(0, 'interact', false);
+  });
   await page.waitForFunction(
     () => {
       const s = window.dustValley.scene.scenes[0];
@@ -218,7 +225,6 @@ test('tag probe: menu start, banner/timer, contact swap, Boulder exemption, clea
     },
     null, { timeout: 10000 },
   );
-  await page.evaluate(() => { DustKeys.setVirtual(0, 'interact', false); });
 
   for (const p of [page, rival]) {
     await p.waitForFunction(
@@ -231,15 +237,16 @@ test('tag probe: menu start, banner/timer, contact swap, Boulder exemption, clea
   }
 
   // The mode is up on both tabs with the banner seeded: both tabs agree on
-  // IT, the banner names someone with the full 90 s round timer (§6.5), and
-  // the minimap service labels are hidden for the round. IT itself may still
-  // be a stranger who joined during the hold — the retry loop below fixes
-  // that before any mechanic is exercised.
+  // IT, the banner names someone — with NO round timer (§6.5, the role only
+  // moves on a physical hit) — and the minimap service labels are hidden.
+  // IT itself may still be a stranger who joined during the start — the
+  // retry loop below fixes that before any mechanic is exercised.
   const started = await Promise.all([hudState(page), hudState(rival)]);
   expect(started[1].tagIt, 'both tabs agree on IT').toBe(started[0].tagIt);
   for (const st of started) {
     expect(st.tagVisible).toBe(true);
     expect(st.tagText).toMatch(/^IT — /);
+    expect(st.tagText, 'no round timer on the banner').not.toMatch(/·/);
     expect(st.mapGasVisible, 'minimap service labels hide for tag').toBe(false);
   }
 
@@ -275,13 +282,11 @@ test('tag probe: menu start, banner/timer, contact swap, Boulder exemption, clea
   }
   expect(ids.has(it), 'IT lands on one of the two probe tabs').toBe(true);
 
-  const left = await page.evaluate(() => window.dustValley.scene.scenes[0].tagUntil - performance.now() / 1000);
-  expect(left, 'the full round timer starts').toBeGreaterThan(80);
-  expect(left).toBeLessThanOrEqual(91);
-
-  // ---- phase 1: sustained contact swaps IT ----
-  // Park the pair 40 px apart on the west field (< TAG_RADIUS 60, > the 28 px
-  // player-player separation): the server flips IT after 0.15 s.
+  // ---- phase 1: proximity alone does nothing, a real hit swaps IT ----
+  // Park the pair 40 px apart on the west field — inside the OLD 60 px tag
+  // radius but outside the 28 px collision diameter. The old sustained-
+  // contact rule would have flipped the role here; the hit-only rule must
+  // not, and with no round timer nothing forces a reset either.
   const start = await hudState(page);
   const itTab = start.tagIt === host.id ? page : rival;
   const runTab = start.tagIt === host.id ? rival : page;
@@ -291,6 +296,17 @@ test('tag probe: menu start, banner/timer, contact swap, Boulder exemption, clea
 
   await placeCar(itTab, 700, 1000);
   await placeCar(runTab, 740, 1000);
+
+  // well past the old 0.15 s contact window: proximity must not tag
+  await page.waitForTimeout(1500);
+  for (const p of [page, rival]) {
+    expect((await hudState(p)).tagIt, '40 px proximity does not tag').toBe(itId);
+  }
+
+  // now bring the two cars together: 18 px apart is a real overlap
+  // (< PLAYER_RR 28), resolve_contacts records the hit and _tick_tag
+  // arbitrates the swap
+  await placeCar(runTab, 718, 1000);
 
   // the swap lands on both tabs; wait for the banner to catch up too
   for (const p of [itTab, runTab]) {
@@ -309,20 +325,17 @@ test('tag probe: menu start, banner/timer, contact swap, Boulder exemption, clea
   const after = await Promise.all([hudState(runTab), hudState(itTab)]);
   expect(after[0].popup, 'the new IT is told').toBe('YOU ARE IT');
   expect(after[1].popup, 'the old IT is not').not.toBe('YOU ARE IT');
-  expect(after[0].mapGasVisible, 'minimap stays hidden through the round').toBe(false);
+  expect(after[0].mapGasVisible, 'minimap stays hidden through the mode').toBe(false);
 
-  // the banner timer counts down (§6.5)
-  const s1 = secsOf(after[0].tagText);
-  await runTab.waitForTimeout(1100);
-  const s2 = secsOf((await hudState(runTab)).tagText);
-  expect(s2, 'the banner timer counts down').toBeLessThan(s1);
+  // the banner carries no timer any more (§6.5)
+  expect(after[0].tagText, 'no round timer on the banner').not.toMatch(/·/);
 
   // ---- phase 2: the Boulder exemption ----
   // The non-IT tab drives a Boulder to the mechanic (key 2) and raises the
-  // `ab` flag with a 2 s SILK-shaped burst (a real CHARGE pins the throttle
-  // and would drive the car out of the radius). The server keeps the contact
-  // key's first timestamp while `ab` is up: no swap through the window, then
-  // the swap lands shortly after the flag drops.
+  // `ab` flag with a 3 s no-motion burst (a real CHARGE pins the throttle and
+  // would drive the car out of the collision). resolve_contacts refuses to
+  // record a hit on a charging Boulder runner: no swap through the window,
+  // and the swap lands on the next collision after the flag drops.
   const curItId = (await hudState(page)).tagIt;
   const boulderTab = curItId === host.id ? rival : page;
   const itTab2 = curItId === host.id ? page : rival;
@@ -365,7 +378,7 @@ test('tag probe: menu start, banner/timer, contact swap, Boulder exemption, clea
     const l = window.dustValley.scene.scenes[0].locals[0];
     const car = l.roster[l.current];
     if (!window.__origAbility) window.__origAbility = car.ability;
-    car.ability = Object.assign({}, window.__origAbility, { kind: 'silk', dur: 2 });
+    car.ability = Object.assign({}, window.__origAbility, { kind: 'silk', dur: 3 });
     const p = l.player;
     p.abilityCd = 0;
     p.abilityActive = 0;
@@ -380,17 +393,28 @@ test('tag probe: menu start, banner/timer, contact swap, Boulder exemption, clea
     boulderId, { timeout: 3000 },
   );
 
-  // park the pair 40 px apart inside the ab window
+  // park the pair 18 px apart inside the ab window: a real overlap, but the
+  // charging Boulder runner is untaggable, so resolve_contacts records nothing
   await placeCar(itTab2, 700, 1000);
-  await placeCar(boulderTab, 740, 1000);
+  await placeCar(boulderTab, 718, 1000);
 
-  // hold: IT stays IT through the whole contact window while `ab` is up
+  // hold: IT stays IT through the whole ab window
   await boulderTab.waitForTimeout(1200);
   for (const p of [page, rival]) {
     expect((await hudState(p)).tagIt, 'exemption holds IT off').toBe(curItId);
   }
 
-  // the flag expires on its own: the preserved contact key lands the swap
+  // the flag expires on its own; the overlap was pushed apart while `ab` was
+  // up, so bring the pair back together — the next collision lands the swap
+  await itTab2.waitForFunction(
+    (want) => {
+      const row = window.dustValley.scene.scenes[0].remotes.row(want);
+      return !!(row && row.ab === 0);
+    },
+    boulderId, { timeout: 6000 },
+  );
+  await placeCar(itTab2, 700, 1000);
+  await placeCar(boulderTab, 718, 1000);
   for (const p of [itTab2, boulderTab]) {
     await p.waitForFunction(
       ({ id, name }) => {
@@ -404,17 +428,17 @@ test('tag probe: menu start, banner/timer, contact swap, Boulder exemption, clea
   const bState = await hudState(boulderTab);
   expect(bState.popup, 'the Boulder takes the role').toBe('YOU ARE IT');
 
-  // no flip-back: the escaped car is well outside TAG_RADIUS now
+  // no flip-back: the escaped car is far clear of the collision now
   await itTab2.waitForTimeout(600);
   expect((await hudState(itTab2)).tagIt, 'no reverse swap').toBe(boulderId);
   const esc = await itTab2.evaluate(() => {
     const l = window.dustValley.scene.scenes[0].locals[0];
-    return Math.hypot(l.player.container.x - 740, l.player.container.y - 1000);
+    return Math.hypot(l.player.container.x - 718, l.player.container.y - 1000);
   });
-  expect(esc, 'the old IT was shoved clear of the radius').toBeGreaterThan(200);
+  expect(esc, 'the old IT was shoved clear of the collision').toBeGreaterThan(400);
 
   // ---- phase 3: STOP ends the mode cleanly ----
-  // sendMode carries the same server-side fountain gate as the menu hold:
+  // sendMode carries the same server-side fountain gate as the menu press:
   // park at the plaza, let the position sync land, then stop.
   await placeCar(page, 1600, 1200);
   await page.waitForTimeout(300);
