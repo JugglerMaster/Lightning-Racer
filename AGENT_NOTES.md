@@ -9,7 +9,9 @@ ask the user — do not edit it "just a little".
 
 1. **Before editing any file**, check the claim table below for that file.
 2. **If the file is unclaimed**: add a row with your agent name, the files you
-   will touch, what you're doing, and the UTC time. Keep the row terse.
+   will touch, what you're doing, and the UTC time — **before your first edit**.
+   Writing the claim is itself an edit; claiming after the fact protects
+   nothing. Keep the row terse.
 3. **If the file is claimed by someone else**: stop. Either pick different work
    or tell the user you're blocked on it. Read-only inspection (reading files,
    running tests, screenshots) is always fine.
@@ -21,6 +23,9 @@ ask the user — do not edit it "just a little".
 6. If you must work on a claimed file *urgently* (e.g. the user asked you to),
    say so in your row and in your reply to the user, and keep your edits
    surgical so the claimant can rebase around them.
+7. **Re-check before committing**: re-read this table right before `git commit`.
+   If someone claimed a file you touched while you were working, stop and
+   reconcile before committing instead of committing on top of them.
 
 Rows are markdown table rows; keep the table sorted by file path so collisions
 are easy to spot.
@@ -32,6 +37,32 @@ are easy to spot.
 <!-- Example row (delete when adding real claims):
 | js/main.js | opencode/qwen4 | 2026-12-09 22:00 | raising internal render resolution to 1280x800 | in progress |
 -->
+
+## Collision post-mortem — 2026-12-10 (`tests/gust-probe.spec.js`)
+
+Two agents edited the gust test around the same time, neither having claimed it
+first. One added the fuel-errand corridor exclusion to the phase-3 wait; the
+other wired the probe to a dedicated server on :8233. Both edits survived —
+but only by luck: they landed sequentially, and if they had overlapped one
+would have silently clobbered the other. The same risk applies to any file
+edited without a claim row.
+
+What changes, effective immediately:
+
+1. **Claim before editing, not after.** Step 2 now says so: the claim row goes
+   into this table before the first write to any file, not once work is underway.
+2. **Re-check before committing.** Claims and reality drift apart while you
+   work; re-read the table right before `git commit` (step 7) and reconcile
+   rather than overwrite.
+3. **If a file changes under you mid-edit, stop.** Do not force your version
+   through: re-read, merge the two intents, and tell the user what happened.
+4. **Keep claims surgical.** One row per task with exact file paths — not
+   directories, not "everything I might touch along the way."
+
+This file itself got a live demo of lesson 3 on 2026-12-10: the sound-audit
+session rewrote protocol step 6 while a docs-only edit (user-requested, rule 6)
+was in flight. The docs edit re-read, merged around the rewrite, and left the
+claim row untouched.
 
 ## Dev server ports
 
