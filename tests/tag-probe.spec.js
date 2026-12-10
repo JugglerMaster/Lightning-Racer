@@ -1,0 +1,445 @@
+// tests/tag-probe.spec.js — §6 tag mode probe, two live tabs against
+// server.py (see playwright.config.js).
+//
+// Tag arbitration is entirely server-side (server.py _tick_tag): IT is picked
+// at random when the mode starts, and a runner who stays within TAG_RADIUS
+// 60 px of IT for TAG_CONTACT 0.15 s takes the role — unless they are a
+// Boulder with the `ab` ability flag up (the CHARGE exemption). Clients only
+// react: the 'mode' broadcast seeds the banner state, 'tagged' swaps IT and
+// 'modeEnd' clears it (js/main.js onNetMode/onNetTagged, js/hud.js banner +
+// minimap gating).
+//
+// IT is random.choice over EVERY joined player (server.py _start_tag), so
+// sibling probes sharing the server world could take the role — and then
+// this pair's cars could never swap it. The probe therefore waits for the
+// world to empty down to just its own two tabs before starting, and retries
+// the start (direct sendMode from the plaza) until IT lands on one of them.
+//
+// Covers PLAN §6's tag verification list end to end:
+//   - fountain menu start: key 2 selects TAG, the 5 s interact hold fires it,
+//     and the server's fountain-position gate accepts the request
+//   - banner/timer/minimap-off: hud.tagText reads 'IT — NAME · Xs', the
+//     seconds count down, and the minimap service labels stay hidden
+//   - contact swap: stationary cars 40 px apart trade IT after 0.15 s of
+//     sustained contact; the new IT gets the 'YOU ARE IT' popup
+//   - Boulder exemption: a car_boulder runner with `ab` up holds IT off
+//     through the whole contact window; the swap lands shortly after the
+//     flag drops (the server keeps the contact key's first timestamp)
+//   - STOP: the mode ends cleanly on both tabs — banner hides, minimap labels
+//     return
+//
+// Skipped branches (noted, not covered): the 90 s round-timer reset (too
+// slow for a probe) and the IT-disconnect reassignment (needs 3+ players —
+// the mode ends under 2).
+//
+// Geometry: both cars park on the open-sand west field (700,1000) — 300 px
+// clear of the left ring road's outer edge (x=400) and hundreds of px from
+// the other bands, so no traffic interferes — and deliberately NOT the
+// (2000,1000) lane the gust/flight probes use: probes run in parallel
+// workers against one server world, and a car parked 13 px from another
+// probe's victim would get shoved by the player separation rule. The
+// losing-IT car is shoved 550 px east by an in-page guard (installRole-
+// Escape) the instant it loses the role — landing at (1250,1000), clear of
+// every building — without it the swapped pair would still sit inside
+// TAG_RADIUS and the role would flip straight back.
+//
+// Headless Chromium keeps every page "visible" with rAF running (verified),
+// so both tabs simulate physics and sync state simultaneously.
+const { test, expect } = require('@playwright/test');
+
+test.setTimeout(120_000);
+
+async function joinGame(page, name) {
+  await page.goto('/');
+  await page.fill('#nameInput', name);
+  await page.click('#joinBtn');
+  await page.waitForFunction(
+    () => window.dustValley && window.dustValley.scene && window.dustValley.scene.scenes.length > 0,
+    null, { timeout: 20000 },
+  );
+  await page.waitForFunction(
+    () => {
+      const s = window.dustValley.scene.scenes[0];
+      return !!(s && s.locals && s.locals.length && s.locals[0].net && s.locals[0].net.joined);
+    },
+    null, { timeout: 20000 },
+  );
+}
+
+async function waitPlaying(page) {
+  await page.waitForFunction(
+    () => {
+      const g = window.dustValley;
+      const s = g && g.scene && g.scene.scenes[0];
+      return !!(s && s.state && s.state.mode === 'playing');
+    },
+    null, { timeout: 20000 },
+  );
+}
+
+async function placeCar(page, x, y) {
+  await page.evaluate(({ x, y }) => {
+    const l = window.dustValley.scene.scenes[0].locals[0];
+    const p = l.player;
+    p.container.x = x;
+    p.container.y = y;
+    p.heading = Math.PI / 2; // facing east, down the lane
+    p.vx = 0;
+    p.vy = 0;
+  }, { x, y });
+}
+
+async function whoAmI(page) {
+  return page.evaluate(() => {
+    const l = window.dustValley.scene.scenes[0].locals[0];
+    return { id: l.net.playerId, name: l.net.name };
+  });
+}
+
+async function hudState(page) {
+  return page.evaluate(() => {
+    const s = window.dustValley.scene.scenes[0];
+    const hud = s.huds[0];
+    return {
+      tagIt: s.tagIt,
+      tagText: hud.tagText.text,
+      tagVisible: hud.tagText.visible,
+      mapGasVisible: hud.mapGasText ? hud.mapGasText.visible : null,
+      popup: hud.popupText.text,
+    };
+  });
+}
+
+// In-page guard: the instant a car stops being IT (right after a swap), shove
+// it 550 px east so the pair leaves TAG_RADIUS — otherwise the sustained-
+// contact rule flips the role back within 0.15 s. Gated on "was IT within the
+// last 1.5 s", so it can never fire on a car that merely watches a swap (the
+// mid-exemption Boulder runner included).
+async function installRoleEscape(page) {
+  await page.evaluate(() => {
+    const st = { wasIt: 0 };
+    const scan = () => {
+      const s = window.dustValley && window.dustValley.scene && window.dustValley.scene.scenes[0];
+      const l = s && s.locals && s.locals[0];
+      const myId = l && l.net && l.net.playerId;
+      if (s && myId) {
+        if (s.tagIt === myId) {
+          st.wasIt = performance.now();
+        } else if (
+          s.modeInfo && s.modeInfo.kind === 'tag' && s.tagIt &&
+          st.wasIt && performance.now() - st.wasIt < 1500
+        ) {
+          const p = l.player;
+          p.container.x += 550;
+          p.vx = 0;
+          p.vy = 0;
+          st.wasIt = 0; // fired once — don't keep shoving
+        }
+      }
+      requestAnimationFrame(scan);
+    };
+    requestAnimationFrame(scan);
+  });
+}
+
+// the banner timer '· 89s' tail, for the countdown assertion
+const secsOf = (t) => {
+  const m = t.match(/·\s*(\d+)s\s*$/);
+  expect(m, `banner timer readable in '${t}'`).not.toBeNull();
+  return Number(m[1]);
+};
+
+test('tag probe: menu start, banner/timer, contact swap, Boulder exemption, clean stop', async ({ page, context }) => {
+  const rival = await context.newPage();
+  const errors = [];
+  for (const [tag, p] of [['host', page], ['rival', rival]]) {
+    p.on('pageerror', (e) => errors.push(`${tag} pageerror: ${e.message}`));
+    p.on('console', (m) => {
+      if (m.type() === 'error' && !m.text().includes('favicon')) errors.push(`${tag} console: ${m.text()}`);
+    });
+  }
+
+  // ---- join both tabs (staggered: two handshakes at once flake) ----
+  await joinGame(page, 'TagHost');
+  await joinGame(rival, 'TagRival');
+  await waitPlaying(page);
+  await waitPlaying(rival);
+
+  // each tab drives its own single local seat
+  expect(await page.evaluate(() => window.dustValley.scene.scenes[0].locals.length)).toBe(1);
+  expect(await rival.evaluate(() => window.dustValley.scene.scenes[0].locals.length)).toBe(1);
+
+  // no mode running yet, plus the roster sanity the probe leans on
+  expect(await page.evaluate(() => window.dustValley.scene.scenes[0].modeInfo)).toBeNull();
+  expect(await rival.evaluate(() => window.dustValley.scene.scenes[0].modeInfo)).toBeNull();
+  const roster = await page.evaluate(() => ({
+    len: ROSTER.length,
+    boulder: ROSTER[1] && { key: ROSTER[1].key, kind: ROSTER[1].ability.kind },
+  }));
+  expect(roster.len).toBe(6);
+  expect(roster.boulder).toEqual({ key: 'car_boulder', kind: 'charge' });
+
+  const host = await whoAmI(page);
+  const riv = await whoAmI(rival);
+  expect(host.id, 'host has a player id').toBeTruthy();
+  expect(riv.id, 'rival has a player id').toBeTruthy();
+  const ids = new Set([host.id, riv.id]);
+
+  // ---- role-escape guard on both tabs (see installRoleEscape) ----
+  await installRoleEscape(page);
+  await installRoleEscape(rival);
+
+  // ---- phase 0: start TAG through the fountain menu ----
+  // Wait for world quiescence first: every tab counts as a remote on the
+  // other (playerCount excludes your own seat), so === 1 means this pair is
+  // the whole world and a stranger can't be picked IT at the start.
+  for (const p of [page, rival]) {
+    await p.waitForFunction(
+      () => window.dustValley.scene.scenes[0].remotes.playerCount === 1,
+      null, { timeout: 60000 },
+    );
+  }
+  // The server gates mode requests on being parked at the plaza (130 px):
+  // teleport first and let the position sync land before selecting + holding.
+  await placeCar(page, 1600, 1200);
+  await page.waitForTimeout(300);
+  // key 2 selects TAG in the open menu (fmSel 0 -> 1)
+  await page.evaluate(() => {
+    DustKeys.setVirtual(0, 'car2', true);
+    DustKeys.setVirtual(0, 'car2', false);
+  });
+  await page.waitForTimeout(150);
+  // hold interact for the 5 s FM_HOLD window; the broadcast landing ends it
+  await page.evaluate(() => { DustKeys.setVirtual(0, 'interact', true); });
+  await page.waitForFunction(
+    () => {
+      const s = window.dustValley.scene.scenes[0];
+      return !!(s.modeInfo && s.modeInfo.kind === 'tag' && s.huds[0].tagText.visible);
+    },
+    null, { timeout: 10000 },
+  );
+  await page.evaluate(() => { DustKeys.setVirtual(0, 'interact', false); });
+
+  for (const p of [page, rival]) {
+    await p.waitForFunction(
+      () => {
+        const s = window.dustValley.scene.scenes[0];
+        return !!(s.modeInfo && s.modeInfo.kind === 'tag' && s.huds[0].tagText.visible);
+      },
+      null, { timeout: 5000 },
+    );
+  }
+
+  // The mode is up on both tabs with the banner seeded: both tabs agree on
+  // IT, the banner names someone with the full 90 s round timer (§6.5), and
+  // the minimap service labels are hidden for the round. IT itself may still
+  // be a stranger who joined during the hold — the retry loop below fixes
+  // that before any mechanic is exercised.
+  const started = await Promise.all([hudState(page), hudState(rival)]);
+  expect(started[1].tagIt, 'both tabs agree on IT').toBe(started[0].tagIt);
+  for (const st of started) {
+    expect(st.tagVisible).toBe(true);
+    expect(st.tagText).toMatch(/^IT — /);
+    expect(st.mapGasVisible, 'minimap service labels hide for tag').toBe(false);
+  }
+
+  // ownership retry: a late joiner can take IT (random over all joined
+  // players), so stop and re-start directly from the plaza — the host never
+  // left the fountain — until IT lands on one of the two probe tabs
+  let it = started[0].tagIt;
+  for (let attempt = 0; attempt < 5 && !ids.has(it); attempt++) {
+    expect(await page.evaluate(() => {
+      const l = window.dustValley.scene.scenes[0].locals[0];
+      return l.net.sendMode('stop', null);
+    }), 'the stop request went out').toBe(true);
+    for (const p of [page, rival]) {
+      await p.waitForFunction(
+        () => window.dustValley.scene.scenes[0].modeInfo === null,
+        null, { timeout: 5000 },
+      );
+    }
+    expect(await page.evaluate(() => {
+      const l = window.dustValley.scene.scenes[0].locals[0];
+      return l.net.sendMode('start', 'tag');
+    }), 'the re-start request went out').toBe(true);
+    for (const p of [page, rival]) {
+      await p.waitForFunction(
+        () => {
+          const s = window.dustValley.scene.scenes[0];
+          return !!(s.modeInfo && s.modeInfo.kind === 'tag' && s.huds[0].tagText.visible);
+        },
+        null, { timeout: 5000 },
+      );
+    }
+    it = (await hudState(page)).tagIt;
+  }
+  expect(ids.has(it), 'IT lands on one of the two probe tabs').toBe(true);
+
+  const left = await page.evaluate(() => window.dustValley.scene.scenes[0].tagUntil - performance.now() / 1000);
+  expect(left, 'the full round timer starts').toBeGreaterThan(80);
+  expect(left).toBeLessThanOrEqual(91);
+
+  // ---- phase 1: sustained contact swaps IT ----
+  // Park the pair 40 px apart on the west field (< TAG_RADIUS 60, > the 28 px
+  // player-player separation): the server flips IT after 0.15 s.
+  const start = await hudState(page);
+  const itTab = start.tagIt === host.id ? page : rival;
+  const runTab = start.tagIt === host.id ? rival : page;
+  const itId = start.tagIt;
+  const runId = itId === host.id ? riv.id : host.id;
+  const runName = (itId === host.id ? riv : host).name;
+
+  await placeCar(itTab, 700, 1000);
+  await placeCar(runTab, 740, 1000);
+
+  // the swap lands on both tabs; wait for the banner to catch up too
+  for (const p of [itTab, runTab]) {
+    await p.waitForFunction(
+      ({ id, name }) => {
+        const s = window.dustValley.scene.scenes[0];
+        const hud = s.huds[0];
+        return s.tagIt === id && hud.tagText.visible &&
+               hud.tagText.text.includes(name.toUpperCase());
+      },
+      { id: runId, name: runName }, { timeout: 5000, polling: 50 },
+    );
+  }
+
+  // the new IT gets the 'YOU ARE IT' popup; the old IT never does
+  const after = await Promise.all([hudState(runTab), hudState(itTab)]);
+  expect(after[0].popup, 'the new IT is told').toBe('YOU ARE IT');
+  expect(after[1].popup, 'the old IT is not').not.toBe('YOU ARE IT');
+  expect(after[0].mapGasVisible, 'minimap stays hidden through the round').toBe(false);
+
+  // the banner timer counts down (§6.5)
+  const s1 = secsOf(after[0].tagText);
+  await runTab.waitForTimeout(1100);
+  const s2 = secsOf((await hudState(runTab)).tagText);
+  expect(s2, 'the banner timer counts down').toBeLessThan(s1);
+
+  // ---- phase 2: the Boulder exemption ----
+  // The non-IT tab drives a Boulder to the mechanic (key 2) and raises the
+  // `ab` flag with a 2 s SILK-shaped burst (a real CHARGE pins the throttle
+  // and would drive the car out of the radius). The server keeps the contact
+  // key's first timestamp while `ab` is up: no swap through the window, then
+  // the swap lands shortly after the flag drops.
+  const curItId = (await hudState(page)).tagIt;
+  const boulderTab = curItId === host.id ? rival : page;
+  const itTab2 = curItId === host.id ? page : rival;
+  const boulderId = curItId === host.id ? riv.id : host.id;
+  const boulderName = (curItId === host.id ? riv : host).name;
+
+  // car switch at the mechanic (the shop gate)
+  await boulderTab.evaluate(() => {
+    const l = window.dustValley.scene.scenes[0].locals[0];
+    const p = l.player;
+    p.container.x = INTERACT.mechanic.x;
+    p.container.y = INTERACT.mechanic.y;
+    p.vx = 0;
+    p.vy = 0;
+  });
+  await boulderTab.waitForTimeout(200); // settle: nearMech && speed <= 45
+  await boulderTab.evaluate(() => {
+    DustKeys.setVirtual(0, 'car2', true);
+    DustKeys.setVirtual(0, 'car2', false);
+  });
+  await boulderTab.waitForTimeout(250);
+  const sel2 = await boulderTab.evaluate(() => {
+    const l = window.dustValley.scene.scenes[0].locals[0];
+    return { current: l.current, texture: l.player.sprite.texture.key };
+  });
+  expect(sel2).toEqual({ current: 1, texture: 'car_boulder' });
+
+  // the server must see car_boulder before the exemption means anything
+  await itTab2.waitForFunction(
+    (want) => {
+      const row = window.dustValley.scene.scenes[0].remotes.row(want);
+      return !!(row && row.car === 'car_boulder');
+    },
+    boulderId, { timeout: 15000 },
+  );
+
+  // swap the ability to a no-motion kind for the window, then press: the
+  // server sees `ab` before the cars come together (press first, park second)
+  await boulderTab.evaluate(() => {
+    const l = window.dustValley.scene.scenes[0].locals[0];
+    const car = l.roster[l.current];
+    if (!window.__origAbility) window.__origAbility = car.ability;
+    car.ability = Object.assign({}, window.__origAbility, { kind: 'silk', dur: 2 });
+    const p = l.player;
+    p.abilityCd = 0;
+    p.abilityActive = 0;
+    DustKeys.setVirtual(0, 'ability', true);
+    DustKeys.setVirtual(0, 'ability', false);
+  });
+  await itTab2.waitForFunction(
+    (want) => {
+      const row = window.dustValley.scene.scenes[0].remotes.row(want);
+      return !!(row && row.ab === 1);
+    },
+    boulderId, { timeout: 3000 },
+  );
+
+  // park the pair 40 px apart inside the ab window
+  await placeCar(itTab2, 700, 1000);
+  await placeCar(boulderTab, 740, 1000);
+
+  // hold: IT stays IT through the whole contact window while `ab` is up
+  await boulderTab.waitForTimeout(1200);
+  for (const p of [page, rival]) {
+    expect((await hudState(p)).tagIt, 'exemption holds IT off').toBe(curItId);
+  }
+
+  // the flag expires on its own: the preserved contact key lands the swap
+  for (const p of [itTab2, boulderTab]) {
+    await p.waitForFunction(
+      ({ id, name }) => {
+        const s = window.dustValley.scene.scenes[0];
+        const hud = s.huds[0];
+        return s.tagIt === id && hud.tagText.text.includes(name.toUpperCase());
+      },
+      { id: boulderId, name: boulderName }, { timeout: 6000, polling: 50 },
+    );
+  }
+  const bState = await hudState(boulderTab);
+  expect(bState.popup, 'the Boulder takes the role').toBe('YOU ARE IT');
+
+  // no flip-back: the escaped car is well outside TAG_RADIUS now
+  await itTab2.waitForTimeout(600);
+  expect((await hudState(itTab2)).tagIt, 'no reverse swap').toBe(boulderId);
+  const esc = await itTab2.evaluate(() => {
+    const l = window.dustValley.scene.scenes[0].locals[0];
+    return Math.hypot(l.player.container.x - 740, l.player.container.y - 1000);
+  });
+  expect(esc, 'the old IT was shoved clear of the radius').toBeGreaterThan(200);
+
+  // ---- phase 3: STOP ends the mode cleanly ----
+  // sendMode carries the same server-side fountain gate as the menu hold:
+  // park at the plaza, let the position sync land, then stop.
+  await placeCar(page, 1600, 1200);
+  await page.waitForTimeout(300);
+  const sent = await page.evaluate(() => {
+    const l = window.dustValley.scene.scenes[0].locals[0];
+    return l.net.sendMode('stop', null);
+  });
+  expect(sent, 'the stop request went out from the plaza').toBe(true);
+
+  for (const p of [page, rival]) {
+    await p.waitForFunction(
+      () => {
+        const s = window.dustValley.scene.scenes[0];
+        return s.modeInfo === null && s.tagIt === null && !s.huds[0].tagText.visible;
+      },
+      null, { timeout: 5000 },
+    );
+  }
+  for (const p of [page, rival]) {
+    const st = await hudState(p);
+    expect(st.tagVisible, 'banner hides after modeEnd').toBe(false);
+    if (st.mapGasVisible !== null) {
+      expect(st.mapGasVisible, 'minimap labels return').toBe(true);
+    }
+  }
+
+  expect(errors).toEqual([]);
+});

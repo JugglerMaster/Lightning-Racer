@@ -554,7 +554,10 @@ arbitrates mode logic (gates, tag, staging) — same authority model as §5.
   RESTART re-runs staging with a fresh random grid.
 - Tag: banner/timer/minimap-off, contact swap, and the Boulder exemption —
   IT held for 2.5 s of sustained contact while `ab` was set, swap landed
-  within ~0.1 s of it dropping.
+  within ~0.1 s of it dropping; now also an automated two-tab probe
+  (`tests/tag-probe.spec.js`): fountain-menu start, random IT agreement,
+  countdown, swap + 'YOU ARE IT' popup, Boulder `ab` exemption with the
+  natural-expiry swap, clean STOP.
 - Abilities: nitro wall clamp (ended exactly at `wall + 14`), building
   walk-back (never inside), remote far-side landing; cannon damage +
   knockback on target, Boulder fully immune, Mosey damaged-but-not-knocked,
