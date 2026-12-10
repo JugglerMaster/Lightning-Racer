@@ -1,0 +1,62 @@
+// tests/dedicated-server.js — spin up a private server.py on its own port.
+//
+// Probes that need a private world run against their own server.py instance:
+// cannon and tag assert world isolation (a stranger tab could intercept a
+// cannon shell or be picked IT in tag — on the shared suite server (:8124)
+// other tests' pages are legitimate strangers, so the isolation wait
+// (remotes.playerCount === 1) can never succeed while they run), and gust's
+// surge measurement needs a world without fuel-errand traffic (the fuel
+// probe's aidev hook drains every AI car on the shared server). Hence a
+// dedicated instance per probe.
+//
+// If a healthy Dust Valley server already answers on the port (an orphan from
+// a crashed previous run), it is reused instead of spawning a second one —
+// same convention as playwright's reuseExistingServer.
+const { spawn } = require('child_process');
+const path = require('path');
+
+const ROOT = path.join(__dirname, '..');
+const MARKER = '<title>Dust Valley</title>';
+
+async function isDustValley(port) {
+  try {
+    // '/' is the routed page (there is no /index.html route — see the
+    // `index` handler in server.py)
+    const res = await fetch(`http://127.0.0.1:${port}/`,
+      { signal: AbortSignal.timeout(2000) });
+    if (!res.ok) return false;
+    return (await res.text()).includes(MARKER);
+  } catch {
+    return false;
+  }
+}
+
+// Returns { base, proc }. proc is null when an existing healthy server already
+// answered on the port; callers must only kill a non-null proc.
+async function startDedicatedServer(port) {
+  if (await isDustValley(port)) {
+    return { base: `http://127.0.0.1:${port}`, proc: null };
+  }
+  const proc = spawn('python', ['server.py', '--port', String(port)], {
+    cwd: ROOT,
+    stdio: 'ignore',
+    windowsHide: true,
+  });
+  // swallow spawn/exit errors — the readiness poll below reports failures
+  proc.on('error', () => {});
+  const deadline = Date.now() + 20000;
+  while (Date.now() < deadline) {
+    if (await isDustValley(port)) {
+      return { base: `http://127.0.0.1:${port}`, proc };
+    }
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  proc.kill();
+  throw new Error(`dedicated server did not come up on port ${port}`);
+}
+
+function stopDedicatedServer(server) {
+  if (server && server.proc && !server.proc.killed) server.proc.kill();
+}
+
+module.exports = { startDedicatedServer, stopDedicatedServer };

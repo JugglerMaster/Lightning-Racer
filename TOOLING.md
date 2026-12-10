@@ -36,9 +36,12 @@ npx playwright test tests/smoke.spec.js --reporter=line   # one file
 npm run test:headed         # watch it happen
 ```
 
-`playwright.config.js` boots `python server.py --port 8123` for the run
+`playwright.config.js` boots `python server.py --port 8124` for the run
 (`reuseExistingServer: !CI`) and kills it afterwards. Port 8092 is the
-developer's own server; tests never use it.
+developer's own server; tests never use it. Probes that need world isolation
+(cannon, tag) boot their own private servers on 8231/8232
+(tests/dedicated-server.js). The full port map lives in AGENT_NOTES.md —
+every agent uses different dev ports and never touches another's server.
 
 ### Driving the game (the pattern to copy for new tests)
 

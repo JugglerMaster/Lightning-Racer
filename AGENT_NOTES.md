@@ -29,6 +29,21 @@ are easy to spot.
 
 | File(s) | Agent | Started (UTC) | What | Status |
 |---------|-------|---------------|------|--------|
+| js/hud.js, js/main.js, js/textures.js, js/world.js | opencode/qwen4 | 2026-12-10 04:12 | asphalt race loop + light-pavement spurs: textures, band split, centre dashes, minimap | in progress |
 <!-- Example row (delete when adding real claims):
 | js/main.js | opencode/qwen4 | 2026-12-09 22:00 | raising internal render resolution to 1280x800 | in progress |
 -->
+
+## Dev server ports
+
+Every agent/process uses a **different** dev port — never reuse or kill
+another agent's server.
+
+| Port | Owner | Notes |
+|------|-------|-------|
+| 8092 | developer (manual) | the developer's own server; tests never use it |
+| 8123 | another agent | **leave alone** — reserved for the other agent |
+| 8124 | `npm test` (playwright) | suite server, booted with `--dev`; playwright starts/reuses/kills it |
+| 8231 | cannon probe | dedicated isolation server, auto-started/stopped per run (tests/dedicated-server.js) |
+| 8232 | tag probe | dedicated isolation server, auto-started/stopped per run (tests/dedicated-server.js) |
+| 8233 | gust probe | dedicated isolation server (fuel-probe errands pollute the shared world), auto-started/stopped per run |

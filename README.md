@@ -194,7 +194,7 @@ npm run test:headed              # watch the suite
 npx playwright test tests/smoke.spec.js --reporter=line   # one file
 ```
 
-`playwright.config.js` boots `python server.py --port 8123` for the run (reusing an
+`playwright.config.js` boots `python server.py --port 8124` for the run (reusing an
 already-running instance when one is up, unless CI) and kills it afterwards.
 
 ## Project structure

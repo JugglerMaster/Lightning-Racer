@@ -1138,6 +1138,190 @@ merge markers in LDtk" idea was dropped for this).
 
 ---
 
+## 11. Touch UX audit — controls off-screen `[ ]`
+
+Reported: on phones some touch controls sit **off-screen** (unreachable) and
+some are hard to **see**. Audit screen-size behaviour across device classes
+and fix what breaks.
+
+### Measured suspects (`index.html` CSS)
+
+- `#tcTop` (top-left row) is a single non-wrapping flex row at `left:10px`:
+  6 car buttons (44 px) + E (56) + HAND (56) + II (44) + MOVE (48) + RESET
+  (44, edit mode only) = **516 px of buttons + 60 px of gaps ≈ 576 px**.
+  Portrait viewports are 375–430 px wide (iPhone 15 Pro 393×852, Pixel
+  ~412×915), so **HAND / II / MOVE land past the right edge and are
+  unreachable**. The `@media (max-height: 400px)` shrink (~490 px row in
+  edit mode) only fires on short *landscape* screens — portrait phones never
+  match it, so portrait keeps the full 576 px row.
+- No `env(safe-area-inset-*)` anywhere: `viewport-fit=cover` is set (§3) but
+  the notch / Dynamic Island and the home-indicator strip are not avoided —
+  `#tcStick` / `#tcRight` (`bottom:14px`) sit in the iPhone home-indicator
+  swipe zone, `#tcTop` (`top:8px`) sits under the notch in landscape.
+- Contrast: buttons are `rgba(26,20,16,0.55)` + a 1 px border — nearly
+  invisible over bright sand / plaza tiles.
+- MOVE edit mode *can* drag `#tcTop` buttons into view, but a player who
+  can't see the buttons never discovers MOVE.
+
+### Work
+
+1. **Measure first**: a Playwright screenshot matrix across device emulation
+   — iPhone SE (375×667), iPhone 15 Pro (393×852), iPhone 15 Pro Max
+   landscape (932×430), iPad mini portrait + landscape (744×1024 /
+   1024×744), and a 320 px-wide landscape — asserting every `[data-touch]`
+   control's bounding box lies inside the viewport (safe-area included) in
+   both orientations. That matrix becomes the regression test.
+2. **Fix the top row**: wrap it (`flex-wrap: wrap; max-width:
+   calc(100vw - 20px)`) or split into two rows (cars + RESET up top,
+   E / HAND / II / MOVE below); reorder so MOVE is never last; consider
+   collapsing the six car buttons into one cycle button on narrow screens.
+3. **Safe areas**: `calc(... + env(safe-area-inset-*))` on all three
+   clusters (top / bottom / left / right).
+4. **Contrast**: darker fill and/or stronger border + text-shadow; verify
+   against both sand and asphalt tiles.
+5. Re-check stick + right cluster vs. the home indicator and the
+   `max-height: 400px` landscape shrink after the changes.
+
+### Open questions
+
+- Wrap vs. two fixed rows? (Lean two rows — predictable thumb reach.)
+- Car-select cycle button on narrow screens?
+
+---
+
+## 12. Race-mode checkpoint pointer `[ ]`
+
+Race mode marks the next gate with a pulsing line + a gold minimap marker
+(§6.4), but at camera zoom 2 the line is frequently off-screen or hidden
+behind the car / HUD — drivers lose track of which gate is next, especially
+the corner gates. Add an on-screen pointer towards the next checkpoint.
+
+### Design
+
+- **What**: a red arrow (triangle) floating a fixed radius (~70 px world
+  distance) around each seat's car, pointing at that seat's next gate, with
+  a small distance readout. Hidden when the gate line is already fully
+  on-screen (the pulse marks it) or within ~120 px of the gate.
+- **Where**: `updateRaceFx` already resolves each seat's next gate from
+  `raceTrack` + `RACE_GATES` — reuse that lookup. One arrow sprite per seat
+  (split-screen: one per viewport), positioned in world space so the camera
+  carries it.
+- **Texture**: generated at boot on a canvas (red `#ff3b30` triangle, dark
+  outline) — no new asset file. Note: `js/textures.js` is under active WIP;
+  generate the texture in `main.js` or a small helper to avoid the claim
+  collision.
+- **MP**: gate order is server-authoritative and already synced (the `gate`
+  / `lap` state rows) — the pointer is pure client render, no protocol
+  change.
+- **Modes**: race only. Tag has no checkpoints; the fountain menu keeps its
+  own affordance.
+
+### Verification
+
+- Two-tab probe: arrow angle tracks the next gate (assert the rotation
+  matches the gate bearing within a few degrees while driving), hides near
+  / on the gate, reappears after passing through.
+- Split-screen: both seats get an arrow pointing at *their* next gate.
+
+---
+
+## 13. Car & ability sounds audit + remote-sound tests `[ ]`
+
+Double-check every car and every ability has a sound, and that sounds play
+**locally and on other clients** (two tabs / phone).
+
+### Current inventory (`js/audio.js`: `crash`, `blip`, `whoosh`, `finish`, engine voices)
+
+| Event | Local | Remote |
+|---|---|---|
+| Engine (per-car profile) | ✓ `setCar` / `startEngine` | — (engines are local-only, by design) |
+| Crash / bump | ✓ | ✓ `onNetCrash` → `DustAudio.crash(impact, {pan})` |
+| NITRO (Comet) | ✓ whoosh | ✗ silent remotely |
+| CHARGE (Boulder) | ✗ **no sound** | ✗ |
+| SILK RIDE (Mosey) | ✗ **no sound** | ✗ |
+| CANNON fire (Ridge) | ✗ **no fire sound** (shell only) | ✗ `onNetShot` is visual-only |
+| CANNON blast | ✓ (shooter-side `detonate`) | ✗ `onNetBlast` is visual-only |
+| GUST (Sparkle) | ✓ whoosh | ✗ silent remotely |
+| FLIGHT (Blaze) | ✓ whoosh | ✗ silent remotely |
+| Mode sounds (countdown / GO / tagged / results / finish) | ✓ | ✓ server-driven blips |
+
+### Work
+
+1. **Fill the gaps**: CHARGE (low rumble / grind), SILK RIDE (soft shimmer),
+   CANNON fire (sharp crack) + a fire sound on the remote shell; extend /
+   reuse `whoosh` for remote NITRO / GUST / FLIGHT playback.
+2. **Remote playback without protocol changes**: the `ab` flag is already in
+   the state sync (it drives cannon / tag immunity) — a client detects the
+   `ab` 0→1 transition on *other* cars and plays that ability's sound (the
+   same derive-from-synced-state pattern the GUST corridor uses). Cannon
+   fire plays on `onNetShot`; the blast plays on `onNetBlast` (panned by
+   distance like crashes).
+3. **Tests** (`tests/sound-probe.spec.js`):
+   - *Local*: instrument `DustAudio` in-page (wrap `whoosh` / `crash` /
+     `blip` / `finish` with call counters), fire each ability, assert the
+     expected counter increments; assert all six roster cars produce a
+     profile change via `setCar`.
+   - *Remote*: two pages; page A fires an ability / cannon → page B's
+     instrumented hooks must increment (shot + blast + `ab`-transition
+     sound).
+   - Harness note: headless pages need `DustAudio.unlock()` from a user
+     gesture — the probe clicks join first (existing probes do) and asserts
+     `DustAudio.ready` before counting.
+
+### Open questions
+
+- One shared sound per ability, or per-car variations (charged vs. tapped)?
+  (Lean shared.)
+- Distance attenuation for remote sounds — reuse the crash panning maths?
+
+---
+
+## 14. Dance mode — the fountain party `[ ]`
+
+A new fountain menu entry (**5 DANCE**): a global party mode. Disco music,
+one big strobe above the fountain, red emergency-style lights above every
+player, high turning speed, and everyone drives on dirt at max speed.
+
+### Design
+
+- **Activation**: `5 DANCE` on the fountain panel (touch relabel too);
+  `{t:'mode', action:'start', mode:'dance'}` from the fountain position only
+  (same position validation as race / tag). DANCE again (or STOP) ends it.
+  Simplest lifecycle: no staging / countdown / laps — the mode is an on/off
+  flag broadcast through the existing `mode` / `modeEnd` messages.
+- **Music**: `DustAudio.startMusic()` / `stopMusic()` — a procedural disco
+  loop (≈124 BPM: four-on-the-floor kick, off-beat hats, synth bass +
+  arpeggio, slight filter wobble on the beat). All clients start / stop on
+  the mode message; no sync needed since the mode is global. Stops on
+  `modeEnd`.
+- **Strobe**: one large additive-blend glow sprite above the fountain
+  (1600, 1200), pulsing / colour-cycling at the beat rate — pure client
+  render derived from mode state + a local clock.
+- **Player lights**: alternating red flash glow above each player car
+  (~4 Hz, police-style), drawn from the snapshot player list so it works for
+  remote players too. Per-seat in split-screen.
+- **Handling while active** (client-side, `updatePlayer`):
+  - turn-rate multiplier (e.g. steer ×2.5) — cars pivot like dance-floor
+    spins;
+  - "everyone drives on dirt at max speed": treat the terrain as dirt for
+    everyone (no sand drag penalty — mirror the `charging` exemption at
+    `cars.js:370/425`) and lift the top-speed cap to the car's maximum.
+- **Interactions**: abilities stay usable (F); race / tag must be STOPped
+  first (modes are exclusive); AI traffic is unaffected (patrols as usual);
+  fuel still burns and the pump still works (the errand brains are
+  untouched).
+
+### Open questions (need user input)
+
+- Solo allowed, or 2+ drivers like race / tag? (Lean solo-OK — it's a toy
+  mode.)
+- Auto-end after N minutes, or only manual STOP / DANCE toggle?
+- "Dirt at max speed" = no terrain penalty + max top speed (the interpretation
+  above), or literally force every car's handling onto the dirt profile?
+- Strobe colour: white pulse or colour-cycling disco?
+
+---
+
 ## Build order
 
 1. ~~**0.1 boost**~~ — done (verified: browser probes + user driving test)
@@ -1161,6 +1345,12 @@ merge markers in LDtk" idea was dropped for this).
 12. ~~**10 AI brains: lanes, corners, passing**~~ — done (Phase A
     lane-indexed following, Phase B LDtk road graph, Phase C derived merge
     yield + no-pass windows; all verified via parity + sim-ai)
+13. **11 touch UX audit** — measurement matrix first, then safe areas +
+    top-row wrap/reshape + contrast
+14. **12 checkpoint pointer** — red arrow towards the next race gate
+15. **13 sounds audit** — fill ability-sound gaps + remote-sound probe
+16. **14 dance mode** — fountain party mode (music / strobe / lights /
+    handling); resolve the open questions before starting
 
 ## Verification checklist (per feature)
 

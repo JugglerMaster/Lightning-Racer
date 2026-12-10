@@ -88,6 +88,30 @@
       text-decoration: underline dotted;
     }
     a.back:hover { color: #c8b48a; }
+    button#sendBtn {
+      display: block;
+      width: 100%;
+      margin-top: 10px;
+      padding: 8px 0;
+      background: #2a2214;
+      border: 1px solid #4a3d25;
+      border-radius: 4px;
+      color: #f0b060;
+      font: inherit;
+      font-size: 11px;
+      letter-spacing: 2px;
+      cursor: pointer;
+    }
+    button#sendBtn:hover { background: #3a2f1d; }
+    button#sendBtn:disabled { opacity: 0.5; cursor: default; }
+    #sendStatus {
+      margin-top: 8px;
+      font-size: 10px;
+      letter-spacing: 1px;
+      text-align: center;
+      color: #8a7a62;
+      min-height: 14px;
+    }
   </style>
 </head>
 <body>
@@ -100,6 +124,22 @@
   <div class="panel" id="stage">
     <canvas id="gl" width="240" height="180"></canvas>
     <div id="frames">frames: 0</div>
+  </div>
+
+  <div class="panel" id="devpanel">
+    <div class="row"><span class="k">UA</span><span class="v" id="dv-ua">…</span></div>
+    <div class="row"><span class="k">PLATFORM</span><span class="v" id="dv-platform">…</span></div>
+    <div class="row"><span class="k">TOUCH</span><span class="v" id="dv-touch">…</span></div>
+    <div class="row"><span class="k">CPU CORES</span><span class="v" id="dv-cores">…</span></div>
+    <div class="row"><span class="k">DEVICE MEM</span><span class="v" id="dv-mem">…</span></div>
+    <div class="row"><span class="k">DPR</span><span class="v" id="dv-dpr">…</span></div>
+    <div class="row"><span class="k">SCREEN</span><span class="v" id="dv-screen">…</span></div>
+    <div class="row"><span class="k">ORIENTATION</span><span class="v" id="dv-orient">…</span></div>
+    <div class="row"><span class="k">VIEWPORT</span><span class="v" id="dv-view">…</span></div>
+    <div class="row"><span class="k">VISUAL VIEWPORT</span><span class="v" id="dv-vv">…</span></div>
+    <div class="row"><span class="k">GL RENDERER</span><span class="v" id="dv-gl">…</span></div>
+    <button id="sendBtn" type="button">SEND REPORT TO SERVER</button>
+    <div id="sendStatus"></div>
   </div>
   <p class="hint" id="hint">The triangle should spin and the background should slowly change colour.<br>That means WebGL is alive and being composited.</p>
 
@@ -140,6 +180,7 @@
 
   var gl = gl2 || gl1;
   if (!gl) {
+    window.__glInfo = null;
     row('RENDER', 'no WebGL context', 'bad');
     flush();
     hint.innerHTML = 'WebGL is not available in this browser — the game would fall back to Canvas.<br>' +
@@ -163,6 +204,13 @@
   row('GLSL', param(gl.SHADING_LANGUAGE_VERSION));
   row('RENDERER', dbg ? param(dbg.UNMASKED_RENDERER_WEBGL) : param(gl.RENDERER));
   row('VENDOR', dbg ? param(dbg.UNMASKED_VENDOR_WEBGL) : param(gl.VENDOR));
+  // stashed for the device-report panel below (works even when the live
+  // canvas later fails to set up)
+  window.__glInfo = {
+    version: param(gl.VERSION),
+    renderer: dbg ? param(dbg.UNMASKED_RENDERER_WEBGL) : param(gl.RENDERER),
+    vendor: dbg ? param(dbg.UNMASKED_VENDOR_WEBGL) : param(gl.VENDOR),
+  };
   row('MAX TEXTURE', param(gl.MAX_TEXTURE_SIZE));
   row('MAX RENDERBUFFER', param(gl.MAX_RENDERBUFFER_SIZE));
   row('MAX VIEWPORT', param(gl.MAX_VIEWPORT_DIMS));
@@ -286,6 +334,93 @@
   row('LIVE RENDER', 'running', 'ok');
   flush();
   requestAnimationFrame(tick);
+})();
+</script>
+
+<script>
+(function () {
+  'use strict';
+  // Device report: everything a "it misbehaves on my phone/iPad" conversation
+  // needs — user agent, touch, cores, memory, screen, orientation, viewport
+  // (incl. visualViewport, the one that catches iOS pinch-zoom / keyboard
+  // layout surprises) and the GL renderer — in one tap. The server logs it
+  // to its console and webgl-reports.log, so a report sent from the device
+  // shows up on the machine running the server without copy-pasting.
+  var $ = function (id) { return document.getElementById(id); };
+  function num(v) { return v == null ? '—' : String(v); }
+
+  function fill() {
+    var nav = navigator;
+    $('dv-ua').textContent = nav.userAgent;
+    $('dv-platform').textContent = num(nav.platform);
+    $('dv-touch').textContent = (nav.maxTouchPoints || 0) + ' points' +
+      (('ontouchstart' in window) ? ' · ontouchstart' : '');
+    $('dv-cores').textContent = num(nav.hardwareConcurrency);
+    $('dv-mem').textContent = nav.deviceMemory
+      ? '~' + nav.deviceMemory + ' GB' : 'hidden';
+    $('dv-dpr').textContent = num(window.devicePixelRatio);
+    $('dv-screen').textContent = screen.width + '×' + screen.height +
+      ' (avail ' + screen.availWidth + '×' + screen.availHeight +
+      ', ' + screen.colorDepth + 'bit)';
+    $('dv-orient').textContent =
+      (window.screen && screen.orientation && screen.orientation.type) || '—';
+    $('dv-view').textContent = window.innerWidth + '×' + window.innerHeight;
+    var vv = window.visualViewport;
+    $('dv-vv').textContent = vv
+      ? vv.width.toFixed(0) + '×' + vv.height.toFixed(0) + ' @ ' + vv.scale.toFixed(2)
+      : 'unsupported';
+    var gi = window.__glInfo;
+    $('dv-gl').textContent = gi ? (gi.renderer + ' · ' + gi.vendor) : 'no WebGL';
+  }
+
+  function collect() {
+    var vv = window.visualViewport;
+    return {
+      t: new Date().toISOString(),
+      ua: navigator.userAgent,
+      platform: navigator.platform || null,
+      maxTouchPoints: navigator.maxTouchPoints || 0,
+      cores: navigator.hardwareConcurrency || null,
+      deviceMemory: navigator.deviceMemory || null,
+      dpr: window.devicePixelRatio,
+      screen: {
+        w: screen.width, h: screen.height,
+        availW: screen.availWidth, availH: screen.availHeight,
+        colorDepth: screen.colorDepth,
+        orientation: (window.screen && screen.orientation
+          && screen.orientation.type) || null,
+      },
+      viewport: { w: window.innerWidth, h: window.innerHeight },
+      visualViewport: vv ? { w: vv.width, h: vv.height, scale: vv.scale } : null,
+      gl: window.__glInfo || null,
+    };
+  }
+
+  fill();
+  window.addEventListener('resize', fill);
+
+  var btn = $('sendBtn');
+  var status = $('sendStatus');
+  btn.addEventListener('click', function () {
+    btn.disabled = true;
+    status.textContent = 'sending…';
+    status.className = '';
+    fetch('/webgl-report', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(collect()),
+    }).then(function (r) {
+      return r.json().then(function (j) { return { r: r, j: j }; });
+    }).then(function (o) {
+      status.textContent = o.j.ok
+        ? 'reported ' + o.j.logged + ' — see the server console / webgl-reports.log'
+        : 'server rejected: ' + (o.j.error || 'unknown');
+      status.className = o.j.ok ? 'ok' : 'bad';
+    }).catch(function (e) {
+      status.textContent = 'failed: ' + e.message;
+      status.className = 'bad';
+    }).then(function () { btn.disabled = false; });
+  });
 })();
 </script>
 </body>

@@ -18,6 +18,7 @@ import random
 import re
 import socket
 import time
+import traceback
 from contextlib import suppress
 from pathlib import Path
 
@@ -613,50 +614,74 @@ AI_WAYPOINTS = [(n["x"], n["y"]) for n in AI_GRAPH["nodes"]]
 print(f"[course] road graph: {AI_GRAPH_SOURCE}, "
       f"{len(AI_GRAPH['nodes'])} loop nodes")
 
-# Service errand (§6 parity with the offline traffic brain): the server AI has
-# no fuel, so the errand is repair-only — a wrecked car breaks off patrol,
-# drives to the mechanic bay, heals there and rejoins the loop in the traffic
-# direction. Without this, cannon damage is permanent and a shot-up car crawls
-# for the rest of the session. The bay / mouth / queue / exit route all come
-# from the road graph's 'repair' service node (Phase B), so a map without a
-# garage simply never triggers the errand (_MECH_STOP is None) and a map with
-# a differently-shaped errand road still routes correctly.
+# Service errands (§6 parity with the offline traffic brain): a car that runs
+# low on fuel or takes cannon damage breaks off patrol, drives to the gas pump
+# or the mechanic bay over the road graph, services there and rejoins the loop
+# in the traffic direction. Without the errands, cannon damage is permanent
+# and a shot-up car crawls for the rest of the session — and without fuel the
+# AI would simply never stop for gas the way the offline brain does. The stop
+# point / mouth / queue / exit route all come from the road graph's 'refuel'
+# and 'repair' service nodes (Phase B), so a map without a pump simply never
+# triggers the refuel errand, a map without a garage never triggers the
+# repair one, and a map with differently-shaped errand roads still routes
+# correctly.
 AI_SERVICE_DAMAGE = 0.30   # damage at which the car heads for the bay (client TRAF_DMG_TRIGGER)
-AI_SERVICE_RATE = 0.55     # damage healed per second in the bay (client TRAF_SERVICE_RATE)
+AI_SERVICE_RATE = 0.55     # fuel / damage per second in the bay (client TRAF_SERVICE_RATE)
+AI_FUEL_TRIGGER = 0.22     # fuel at which the car heads for the pump (client TRAF_FUEL_TRIGGER)
+# Per-second fuel burn, mirroring the drivable roster's fuelDrain values
+# (js/cars.js ROSTER — ai_comet -> car_comet); unknown car keys get the
+# client's trafficFuelDrain fallback.
+AI_FUEL_DRAIN = {
+    "ai_comet": 0.0070, "ai_boulder": 0.0085, "ai_mosey": 0.0042,
+    "ai_ridge": 0.0052, "ai_sparkle": 0.0065, "ai_blaze": 0.0058,
+}
+AI_FUEL_DRAIN_DEFAULT = 0.006
 
-_MECH_STOP = AI_GRAPH["serviceNode"]("repair")
-_MECH_EXIT = AI_GRAPH["exitRoute"](_MECH_STOP["name"]) if _MECH_STOP else None
-if _MECH_STOP and _MECH_EXIT is None:
-    # The bay's errand edge does not leave the patrol loop (validation allows
-    # it): the car could never rejoin after servicing. Treat the errand as
-    # unavailable rather than crashing the exit phase — a damaged car keeps
-    # its damage, which is the visible lesser evil.
-    _MECH_STOP = None
-if _MECH_STOP:
-    AI_MECH_BAY = (_MECH_STOP["x"], _MECH_STOP["y"])          # stop point in the bay
-    AI_MECH_MOUTH = (_MECH_EXIT["mouth"]["x"],                 # loop node at the
-                     _MECH_EXIT["mouth"]["y"])                 # driveway mouth
-    AI_MECH_EXIT_ROUTE = [(p["x"], p["y"]) for p in _MECH_EXIT["route"]]
-    # Patrol resumes one loop node past the exit route's rejoin point, in the
-    # traffic direction (the old hardcoded ring assumed the four-corner map).
-    AI_MECH_REJOIN_WP = (_MECH_EXIT["rejoinIdx"] + 1) % len(AI_GRAPH["nodes"])
-    # Queue stand-off: 130 px back along the ring segment that ends at the
-    # mouth, i.e. behind the mouth on the approach (traffic flows into the
-    # mouth along that segment) and clear of a bay exit's path — a queued car
-    # sitting IN the mouth gets shoved by every exiting car.
-    _mouth_i = AI_GRAPH["loopIdx"][_MECH_EXIT["route"][0]["name"]]
-    _prev = AI_GRAPH["nodes"][(_mouth_i - 1) % len(AI_GRAPH["nodes"])]
-    _qdx = AI_MECH_MOUTH[0] - _prev["x"]
-    _qdy = AI_MECH_MOUTH[1] - _prev["y"]
-    _qlen = math.hypot(_qdx, _qdy) or 1.0
-    AI_MECH_QUEUE = (AI_MECH_MOUTH[0] - _qdx / _qlen * 130.0,
-                     AI_MECH_MOUTH[1] - _qdy / _qlen * 130.0)
-else:
-    AI_MECH_BAY = None
-    AI_MECH_MOUTH = None
-    AI_MECH_QUEUE = None
-    AI_MECH_EXIT_ROUTE = []
-    AI_MECH_REJOIN_WP = 0
+
+def _service_geometry(goal: str):
+    """Stop point / mouth / queue / exit route for one service errand goal,
+    all derived from the road graph. None when the map has no node for the
+    goal, or when its errand edge does not leave the patrol loop (validation
+    allows it): the car then keeps its fuel / damage rather than stranding
+    itself in a dead-end driveway — the visible lesser evil."""
+    stop = AI_GRAPH["serviceNode"](goal)
+    if stop is None:
+        return None
+    exit_ = AI_GRAPH["exitRoute"](stop["name"])
+    if exit_ is None:
+        return None
+    mouth = exit_["mouth"]
+    return {
+        "name": stop["name"],
+        "bay": (stop["x"], stop["y"]),
+        "mouth": (mouth["x"], mouth["y"]),
+        # Queue stand-off: 130 px back along the ring segment that ends at the
+        # mouth, i.e. behind the mouth on the approach (traffic flows into the
+        # mouth along that segment) and clear of an exit's path — a queued car
+        # sitting IN the mouth gets shoved by every exiting car.
+        "queue": _queue_standoff(mouth),
+        "exitRoute": [(p["x"], p["y"]) for p in exit_["route"]],
+        # Patrol resumes one loop node past the exit route's rejoin point, in
+        # the traffic direction (the old hardcoded ring assumed the four-corner
+        # map).
+        "rejoinWp": (exit_["rejoinIdx"] + 1) % len(AI_GRAPH["nodes"]),
+    }
+
+
+def _queue_standoff(mouth):
+    prev = AI_GRAPH["nodes"][(AI_GRAPH["loopIdx"][mouth["name"]] - 1)
+                             % len(AI_GRAPH["nodes"])]
+    qdx = mouth["x"] - prev["x"]
+    qdy = mouth["y"] - prev["y"]
+    qlen = math.hypot(qdx, qdy) or 1.0
+    return (mouth["x"] - qdx / qlen * 130.0,
+            mouth["y"] - qdy / qlen * 130.0)
+
+
+AI_SERVICE = {
+    "repair": _service_geometry("repair"),
+    "refuel": _service_geometry("refuel"),
+}
 
 # Lane-indexed following (Phase A of the AI-brain work): cars hold a lateral
 # lane inside the 100 px ring band instead of stacking on the centerline.
@@ -692,19 +717,20 @@ AI_MERGE_MAX = 4.0        # s: bounded yield — the merge always eventually hap
 AI_MERGE_CRAWL = 0.12     # speed cap while yielding
 
 
-def _service_route(x: float, y: float):
-    """Loop route to the mechanic bay's mouth: a directed BFS over the road
+def _service_route(x: float, y: float, goal: str = "repair"):
+    """Loop route to a service stop's mouth: a directed BFS over the road
     graph (never against traffic) starting from the loop node AHEAD of (x, y)
     in the traffic direction — never one behind it, whose first leg would be a
-    U-turn fighting the road adhesion — up to but NOT including the bay itself
-    (the to_bay phase creeps the last leg in). Mirrors the client's
+    U-turn fighting the road adhesion — up to but NOT including the stop
+    itself (the to_bay phase creeps the last leg in). Mirrors the client's
     aiBuildRoute -> AI_GRAPH.route(); a car anywhere on the loop routes to the
     mouth without the old four-corner modular math."""
-    if not _MECH_STOP:
+    stop = AI_SERVICE.get(goal)
+    if not stop:
         return []
-    r = AI_GRAPH["route"](x, y, _MECH_STOP["name"])
+    r = AI_GRAPH["route"](x, y, stop["name"])
     pts = [(p["x"], p["y"]) for p in r["route"][:-1]]
-    return pts or [AI_MECH_MOUTH]
+    return pts or [stop["mouth"]]
 
 
 # Built-in spawn table. The traffic layer's AiSpawn entities override it when
@@ -932,6 +958,9 @@ class Game:
     def __init__(self):
         self.players: dict[str, Player] = {}
         self.ai = []
+        # set by start_background from create_app(dev=...): enables the
+        # {t:'aidev'} probe hook (see handle_aidev)
+        self.dev = False
         for definition in AI_DEFS:
             ai = dict(definition)
             ai.update({
@@ -951,8 +980,13 @@ class Game:
                 "spin_dir": 1,
                 "baseCruise": float(ai["cruise"]),
                 "damage": 0.0,
+                # errand fuel (§6 parity with trafficbrain.js): burns while
+                # the car is mobile, the pump tops it back up
+                "fuel": 1.0,
                 "hit_ready": 0.0,
-                # service errand state: None, or {"phase", "route", "i"}
+                # service errand state: None, or {"kind": "refuel"|
+                # "repair", "phase", "route", "i", ...} — driven by the
+                # errand block in update_ai
                 "service": None,
                 # Lane-indexed following (Phase A): preferred lateral lane,
                 # signed in the ring band's traffic frame (+ = right of
@@ -1066,6 +1100,7 @@ class Game:
                 "y": round(ai["y"], 1),
                 "heading": round(ai["heading"], 3),
                 "damage": round(ai["damage"], 2),
+                "fuel": round(ai["fuel"], 3),
             }
             for ai in self.ai
         ]
@@ -1255,6 +1290,38 @@ class Game:
         elif action == "restart":
             if self.mode is not None:
                 await self._restart_mode(now)
+
+    async def handle_aidev(self, player: Player, data):
+        """Dev-only probe hook (--dev): fast-forward the AI errand state
+        instead of waiting out the ~2 minute natural fuel burn.
+        {t:'aidev', fuel} sets every AI car's fuel (0..1) — below the 0.22
+        trigger that sends them all to the pump, and the ack echoes it back
+        with the pump location so a probe can watch the refuel errand end to
+        end. Rejected (with a clear error) unless the server runs with
+        --dev, so a probe against an unflagged server fails loudly instead
+        of silently hanging."""
+        if not self.dev:
+            await self.send(player.ws, {
+                "t": "error", "message": "aidev requires --dev",
+            })
+            return
+        if not player.joined or not isinstance(data, dict):
+            return
+        fuel = data.get("fuel")
+        if not isinstance(fuel, (int, float)) or isinstance(fuel, bool) \
+                or not (0.0 <= fuel <= 1.0):
+            await self.send(player.ws, {
+                "t": "error", "message": "aidev: fuel must be 0..1",
+            })
+            return
+        for ai in self.ai:
+            ai["fuel"] = float(fuel)
+        refuel = AI_SERVICE["refuel"]
+        await self.send(player.ws, {
+            "t": "aidev_ack",
+            "fuel": float(fuel),
+            "pump": list(refuel["bay"]) if refuel else None,
+        })
 
     async def handle_blast(self, player: Player, data):
         """Relay a cannon blast, sanity-clamped near the shooter, skipping them."""
@@ -1494,20 +1561,38 @@ class Game:
             if spinning:
                 ai["spin"] = max(0.0, ai["spin"] - dt)
                 ai["heading"] += ai["spin_dir"] * SPIN_RATE * dt
-            # ---- service errand (repair). Phases: to_mech (graph route to the
-            # driveway mouth) -> to_bay (creep in) -> dwell (heal in place) ->
-            # exit (crawl out over the graph's exit route and rejoin the loop
-            # in the traffic direction). The bay holds a single car at a time;
-            # others queue in the mouth. A map without a 'repair' service node
-            # never triggers the errand.
             svc = ai.get("service")
-            if svc is None and _MECH_STOP is not None \
-                    and ai["damage"] >= AI_SERVICE_DAMAGE:
-                ai["service"] = svc = {
-                    "phase": "to_mech",
-                    "route": _service_route(ai["x"], ai["y"]),
-                    "i": 0,
-                }
+            # ---- fuel burn: the engine drinks while the car is mobile
+            # (mirrors trafficbrain.js — a flat per-second drain per car key;
+            # a car dwelling at the pump / bay is excluded, it is being
+            # serviced). The trigger below sends the car to the pump at 0.22,
+            # so fuel <= 0 only happens on a map without a refuel node.
+            if svc is None or svc["phase"] != "dwell":
+                ai["fuel"] = max(0.0, ai["fuel"]
+                                 - AI_FUEL_DRAIN.get(ai["key"],
+                                                     AI_FUEL_DRAIN_DEFAULT) * dt)
+            # ---- service errand (refuel / repair). Phases: to_mech (graph
+            # route to the driveway mouth) -> to_bay (creep in) -> dwell
+            # (refuel / heal in place) -> exit (crawl out over the graph's
+            # exit route and rejoin the loop in the traffic direction). The
+            # stop holds a single car at a time; others queue in the mouth.
+            # An empty tank strands the car, so fuel wins the errand choice;
+            # damage is second (mirrors trafficbrain.js goal picking). A map
+            # without the matching service node never triggers that errand.
+            if svc is None:
+                kind = None
+                if ai["fuel"] < AI_FUEL_TRIGGER and AI_SERVICE["refuel"]:
+                    kind = "refuel"
+                elif ai["damage"] >= AI_SERVICE_DAMAGE and AI_SERVICE["repair"]:
+                    kind = "repair"
+                if kind is not None:
+                    ai["service"] = svc = {
+                        "kind": kind,
+                        "phase": "to_mech",
+                        "route": _service_route(ai["x"], ai["y"], kind),
+                        "i": 0,
+                    }
+            geom = AI_SERVICE[svc["kind"]] if svc is not None else None
             cap = 1.0        # service speed gate, folded into the target
             hold = False     # brake to a stop near the target (bay / queue)
             in_bay = False   # bay manoeuvring: no ring adhesion, tight caps
@@ -1520,8 +1605,9 @@ class Game:
                     d = math.hypot(dx, dy)
                     last = i == len(route) - 1
                     if last:
-                        # The bay takes one car at a time. Busy = another
-                        # service car OCCUPYING the driveway/bay: one in
+                        # The stop takes one car at a time. Busy = another
+                        # car on the SAME errand (pump and bay are separate
+                        # stops) OCCUPYING the driveway/bay: one in
                         # to_bay/dwell, one still exiting through it (within
                         # 260 of the bay), or any car physically inside the
                         # 130-px bay zone. Queued cars in to_mech never count
@@ -1533,16 +1619,17 @@ class Game:
                         # sees it — no pair ever enters the driveway together.
                         busy = any(
                             o is not ai and o.get("service") is not None
+                            and o["service"]["kind"] == svc["kind"]
                             and (o["service"]["phase"] in ("to_bay", "dwell")
                                  or (o["service"]["phase"] == "exit"
                                      and math.hypot(
-                                         o["x"] - AI_MECH_BAY[0],
-                                         o["y"] - AI_MECH_BAY[1]) < 260)
-                                 or math.hypot(o["x"] - AI_MECH_BAY[0],
-                                                o["y"] - AI_MECH_BAY[1]) < 130)
+                                         o["x"] - geom["bay"][0],
+                                         o["y"] - geom["bay"][1]) < 260)
+                                 or math.hypot(o["x"] - geom["bay"][0],
+                                                o["y"] - geom["bay"][1]) < 130)
                             for o in self.ai)
                         if busy and d > 140:
-                            tx, ty = AI_MECH_QUEUE
+                            tx, ty = geom["queue"]
                             dx, dy = tx - ai["x"], ty - ai["y"]
                             d = math.hypot(dx, dy)
                         if busy:
@@ -1559,12 +1646,12 @@ class Game:
                     in_bay = last
                 elif phase == "to_bay":
                     in_bay = True
-                    dx, dy = AI_MECH_BAY[0] - ai["x"], AI_MECH_BAY[1] - ai["y"]
+                    dx, dy = geom["bay"][0] - ai["x"], geom["bay"][1] - ai["y"]
                     d = math.hypot(dx, dy)
                     err = abs(wrap_angle(math.atan2(dx, -dy) - ai["heading"]))
                     if d < 34:
                         # Hard-stop target until actually standing still (a
-                        # crawl cap is not braking) — then heal in place.
+                        # crawl cap is not braking) — then refuel / heal.
                         if ai["speed"] <= 6:
                             svc["phase"] = "dwell"
                         cap = 0.0
@@ -1577,23 +1664,30 @@ class Game:
                 elif phase == "dwell":
                     in_bay = True
                     hold = True
-                    dx, dy = AI_MECH_BAY[0] - ai["x"], AI_MECH_BAY[1] - ai["y"]
+                    dx, dy = geom["bay"][0] - ai["x"], geom["bay"][1] - ai["y"]
                     if ai["speed"] <= 8:
-                        ai["damage"] = max(0.0, ai["damage"] - AI_SERVICE_RATE * dt)
-                        ai["cruise"] = max(45, ai["baseCruise"] * (1 - ai["damage"] * 0.35))
-                    if ai["damage"] <= 0.004:
-                        # Repaired. The bay is a dead end and the car faces
-                        # away from the ring, so rejoining is a crawling
-                        # U-turn out of the mouth, then the loop node that
-                        # continues the traffic flow from there (never the
-                        # nearest loop node: from a mouth that faces against
-                        # traffic that would send the car the wrong way
-                        # round). The exit route comes from the road graph —
-                        # mirrors the client's post-service exit.
-                        svc["phase"] = "exit"
-                        svc["route"] = AI_MECH_EXIT_ROUTE
-                        svc["i"] = 0
-                        svc["mergeT"] = 0.0
+                        if svc["kind"] == "refuel":
+                            ai["fuel"] = min(1.0, ai["fuel"]
+                                             + AI_SERVICE_RATE * dt)
+                            done = ai["fuel"] >= 0.999
+                        else:
+                            ai["damage"] = max(0.0, ai["damage"] - AI_SERVICE_RATE * dt)
+                            ai["cruise"] = max(45, ai["baseCruise"] * (1 - ai["damage"] * 0.35))
+                            done = ai["damage"] <= 0.004
+                        if done:
+                            # Serviced. The stop is a dead end and the car
+                            # faces away from the ring, so rejoining is a
+                            # crawling U-turn out of the mouth, then the loop
+                            # node that continues the traffic flow from there
+                            # (never the nearest loop node: from a mouth that
+                            # faces against traffic that would send the car
+                            # the wrong way round). The exit route comes from
+                            # the road graph — mirrors the client's
+                            # post-service exit.
+                            svc["phase"] = "exit"
+                            svc["route"] = geom["exitRoute"]
+                            svc["i"] = 0
+                            svc["mergeT"] = 0.0
                 else:  # exit
                     tx, ty = route[svc["i"]]
                     dx, dy = tx - ai["x"], ty - ai["y"]
@@ -1605,7 +1699,7 @@ class Game:
                             # Back on the ring past the mouth: resume the
                             # patrol one loop node past the exit route's
                             # rejoin point, in the traffic direction.
-                            ai["wp"] = AI_MECH_REJOIN_WP
+                            ai["wp"] = geom["rejoinWp"]
                             ai["service"] = None
                             svc = None
                     if svc is not None:
@@ -1620,15 +1714,15 @@ class Game:
                         # seconds: an endless hold would block the bay queue
                         # (one car per bay), and the loop traffic's own
                         # avoidance + second lane clear the creepers anyway.
-                        if math.hypot(ai["x"] - AI_MECH_MOUTH[0],
-                                      ai["y"] - AI_MECH_MOUTH[1]) < AI_MERGE_ZONE:
+                        if math.hypot(ai["x"] - geom["mouth"][0],
+                                      ai["y"] - geom["mouth"][1]) < AI_MERGE_ZONE:
                             svc["mergeT"] = svc.get("mergeT", 0.0) + dt
                             busy = any(
-                                math.hypot(o["x"] - AI_MECH_MOUTH[0],
-                                           o["y"] - AI_MECH_MOUTH[1]) < AI_MERGE_R
+                                math.hypot(o["x"] - geom["mouth"][0],
+                                           o["y"] - geom["mouth"][1]) < AI_MERGE_R
                                 for o in self.ai if o is not ai) or any(
-                                math.hypot(p.x - AI_MECH_MOUTH[0],
-                                           p.y - AI_MECH_MOUTH[1]) < AI_MERGE_R
+                                math.hypot(p.x - geom["mouth"][0],
+                                           p.y - geom["mouth"][1]) < AI_MERGE_R
                                 for p in players)
                             if busy and svc["mergeT"] < AI_MERGE_MAX:
                                 cap = AI_MERGE_CRAWL
@@ -2115,16 +2209,30 @@ class Game:
     # ------------------------------------------------------------- loop
 
     async def tick_loop(self):
+        # A single bad tick must never kill the loop: if the task died the
+        # server would keep accepting connections but stop sending snapshots,
+        # and every client would hang waiting for state that never arrives
+        # (seen as concurrent MP probe timeouts). Log throttled tracebacks
+        # and carry on.
+        last_err = None
+        err_count = 0
         while True:
             started = time.monotonic()
             now = started
-            self.update_ai(TICK_DT, now)
-            for crash in self.crash_queue:
-                await self.broadcast_crash(*crash)
-            self.crash_queue.clear()
-            await self.resolve_contacts(now)
-            await self.update_mode(now)
-            await self.broadcast()
+            try:
+                self.update_ai(TICK_DT, now)
+                for crash in self.crash_queue:
+                    await self.broadcast_crash(*crash)
+                self.crash_queue.clear()
+                await self.resolve_contacts(now)
+                await self.update_mode(now)
+                await self.broadcast()
+            except Exception:
+                err_count += 1
+                exc = traceback.format_exc()
+                if exc != last_err or err_count % 600 == 1:
+                    last_err = exc
+                    print(f"[tick] error (x{err_count}):\n{exc}", flush=True)
             elapsed = time.monotonic() - started
             await asyncio.sleep(max(0.001, TICK_DT - elapsed))
 
@@ -2148,6 +2256,34 @@ async def index(request):
 
 async def webgl_test(request):
     return web.FileResponse(BASE / "webgl-test.html")
+
+
+WEBGL_REPORT_LOG = BASE / "webgl-reports.log"
+
+
+async def webgl_report(request):
+    """Device / screen / viewport / WebGL stats relayed from the diagnostics
+    page (webgl-test.html) — the phone/iPad reporting path: the user opens
+    the page on the device, taps SEND, and reads the console + log here.
+    Body is capped and the line truncated so a malformed client can't bloat
+    the log."""
+    try:
+        data = await request.text()
+    except Exception:
+        return web.json_response({"ok": False, "error": "unreadable body"},
+                                 status=400)
+    if len(data) > 65536:
+        return web.json_response({"ok": False, "error": "report too large"},
+                                 status=413)
+    stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+    line = f"[webgl] {stamp} {request.remote}: {data.strip()[:2000]}\n"
+    print(line, end="", flush=True)
+    try:
+        with open(WEBGL_REPORT_LOG, "a", encoding="utf-8") as fh:
+            fh.write(line)
+    except OSError:
+        pass
+    return web.json_response({"ok": True, "logged": stamp})
 
 
 async def websocket_handler(request):
@@ -2205,6 +2341,8 @@ async def websocket_handler(request):
                         await game.handle_blast(player, data)
                     elif kind == "shot":
                         await game.handle_shot(player, data)
+                    elif kind == "aidev":
+                        await game.handle_aidev(player, data)
             elif message.type == WSMsgType.ERROR:
                 break
     except asyncio.TimeoutError:
@@ -2222,6 +2360,7 @@ async def websocket_handler(request):
 
 async def start_background(app):
     game = Game()
+    game.dev = bool(app.get("dev"))
     app["game"] = game
     app["tick_task"] = asyncio.create_task(game.tick_loop())
 
@@ -2234,10 +2373,12 @@ async def stop_background(app):
             await task
 
 
-def create_app():
+def create_app(dev: bool = False):
     app = web.Application(middlewares=[no_cache_js])
+    app["dev"] = dev
     app.router.add_get("/", index)
     app.router.add_get("/webgl-test.html", webgl_test)
+    app.router.add_post("/webgl-report", webgl_report)
     app.router.add_get("/ws", websocket_handler)
     app.router.add_static("/js/", BASE / "js")
     app.router.add_static("/assets/", BASE / "assets")
@@ -2261,17 +2402,22 @@ def main():
     parser = argparse.ArgumentParser(description="Dust Valley multiplayer server")
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=8000)
+    parser.add_argument("--dev", action="store_true",
+                        help="enable dev-only probe hooks (aidev message)")
     args = parser.parse_args()
 
     print("Dust Valley multiplayer", flush=True)
     print(f"  local: http://localhost:{args.port}", flush=True)
     print(f"  LAN:   http://{lan_ip()}:{args.port}", flush=True)
     print(f"  webgl test: http://localhost:{args.port}/webgl-test.html", flush=True)
+    print(f"  webgl reports: {WEBGL_REPORT_LOG.name} (+ console)", flush=True)
     print(f"  max players: {MAX_PLAYERS}", flush=True)
+    if args.dev:
+        print("  DEV MODE: aidev probe hook enabled", flush=True)
 
     try:
         web.run_app(
-            create_app(),
+            create_app(dev=args.dev),
             host=args.host,
             port=args.port,
             print=None,

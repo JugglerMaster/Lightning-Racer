@@ -9,3 +9,6 @@ playwright-report/
 
 # skap render output
 .skap/
+
+# server runtime logs (webgl device reports)
+webgl-reports.log

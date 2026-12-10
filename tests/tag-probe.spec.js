@@ -14,9 +14,10 @@
 //
 // IT is random.choice over EVERY joined player (server.py _start_tag), so
 // sibling probes sharing the server world could take the role — and then
-// this pair's cars could never swap it. The probe therefore waits for the
-// world to empty down to just its own two tabs before starting, and retries
-// the start (direct sendMode from the plaza) until IT lands on one of them.
+// this pair's cars could never swap it. The probe runs against a dedicated
+// server instance (below) so its world holds only its own two tabs, and
+// retries the start (direct sendMode from the plaza) until IT lands on one
+// of them.
 //
 // Covers PLAN §6's tag verification list end to end:
 //   - fountain menu start: key 2 selects TAG, a single E press fires it,
@@ -50,11 +51,28 @@
 // Headless Chromium keeps every page "visible" with rAF running (verified),
 // so both tabs simulate physics and sync state simultaneously.
 const { test, expect } = require('@playwright/test');
+const { startDedicatedServer, stopDedicatedServer } = require('./dedicated-server');
 
 test.setTimeout(120_000);
 
+// IT is random.choice over EVERY joined player, so the probe needs a world
+// where only its own two tabs exist — hence a private server instance; on the
+// shared suite server siblings legitimately hold slots and could take IT.
+// See tests/dedicated-server.js.
+const DEDICATED_PORT = 8232;
+let dedicated = null;
+
+test.beforeAll(async () => {
+  dedicated = await startDedicatedServer(DEDICATED_PORT);
+});
+
+test.afterAll(async () => {
+  stopDedicatedServer(dedicated);
+  dedicated = null;
+});
+
 async function joinGame(page, name) {
-  await page.goto('/');
+  await page.goto(dedicated.base + '/');
   await page.fill('#nameInput', name);
   await page.click('#joinBtn');
   await page.waitForFunction(
@@ -405,13 +423,15 @@ test('tag probe: menu start, banner, hit swap, no proximity tag, Boulder exempti
   }
 
   // the flag expires on its own; the overlap was pushed apart while `ab` was
-  // up, so bring the pair back together — the next collision lands the swap
+  // up, so bring the pair back together — the next collision lands the swap.
+  // Generous timeout: the window is dur:3 GAME seconds, and headless pages
+  // simulate at ~30-50% real time, so it takes 6-11 s of wall time to expire.
   await itTab2.waitForFunction(
     (want) => {
       const row = window.dustValley.scene.scenes[0].remotes.row(want);
       return !!(row && row.ab === 0);
     },
-    boulderId, { timeout: 6000 },
+    boulderId, { timeout: 20000 },
   );
   await placeCar(itTab2, 700, 1000);
   await placeCar(boulderTab, 718, 1000);
