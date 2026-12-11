@@ -1033,7 +1033,7 @@ SILK RIDE uses), so the server's push/bump relays can't undo the phase.
 
 ---
 
-## 10. AI brains: lanes, corners, passing `[ ]` — in progress
+## 10. AI brains: lanes, corners, passing `[x]`
 
 Reported symptom (2026-12-08, online play): the AI traffic **convoy-rides** —
 a fast car tails a slow one around the loop forever. Root cause: the brains
@@ -1453,12 +1453,13 @@ player, high turning speed, and everyone drives on dirt at max speed.
 
 ---
 
-## 15. Map creator — any map, from a link `[ ]`
+## 15. Map creator — any map, from a link `[x]`
 
 "Click a link to create a new map and that map goes into the map list."
-Phase 1 shipped: courses are listed in `assets/courses/courses.json`, the
-server runs one room per course, and the join form carries a map list.
-Two phases remain: the in-page grid editor, then publish validation.
+All three phases shipped: courses are listed in `assets/courses/courses.json`,
+the server runs one room per course, the join form carries a map list, the
+canvas editor publishes through strictly-validated `/api/publish` (the
+validation & safety rules landed with Phase 2 — see the overlap note below).
 
 ### Phase 1 — multi-course foundation ("works on any map") `[x]`
 
@@ -1597,7 +1598,7 @@ Two phases remain: the in-page grid editor, then publish validation.
   than the game itself needs. Publish rights are open (no auth) for now;
   admin-gating belongs to §16.
 
-### Phase 3 — validation & safety
+### Phase 3 — validation & safety (shipped with Phase 2)
 
 - Server refuses invalid publishes: missing ring bands, disconnected road
   graph, spawns off-road, world size outside limits — the same checks
@@ -1855,6 +1856,61 @@ what's missing is prevention.
 
 ---
 
+## 19. Best-lap times `[ ]`
+
+Races have gates, lap counts and a finish — but no clock per lap. Add lap
+timing with persisted best laps so a course (especially a second one, §0.2)
+has something to chase.
+
+### Design
+
+- **Timing authority: the server.** Gate crossings are already server-side
+  line-crossing tests (`p.gate` / `p.lap` / `p.last_gate_at`, `progress()`).
+  Add `p.lap_at` (timestamp the current lap began — set at race start for
+  lap 1, at each gate-0 crossing after). On a gate-0 crossing,
+  `lap_ms = now - p.lap_at` is the completed lap; reset `lap_at` for the
+  next one. No client timing, no sync drift.
+- **Records**: the room keeps a best lap **per car key** (the car is the
+  thing being raced, and reconnects change player ids — car keys don't).
+  When a lap beats the room record, broadcast
+  `{t:'bestlap', course, car, ms, name}` to everyone.
+- **Persistence (client)**: each seat saves records it hears to
+  localStorage (`dustValleyBestLaps`, keyed `<course>:<carKey>`) so times
+  survive server restarts and show in the join/pause screens. The server's
+  in-memory record wins while the room lives; the client shows
+  `max(server, local)`.
+- **In-race HUD**: during a race, each seat's mode strip grows a lap line —
+  `LAP 2/3 · 0:42.31 · BEST 0:39.87 (-2.44)` — current lap counting live
+  (client clock started from the race-start broadcast, fine for display;
+  the *record* is the server's number).
+- **Race results**: results rows gain the lap times (server sends them in
+  the results payload) and a `PB!` marker when a row set the record.
+- **Scope**: racers only — AI traffic, tag and dance carry no laps. Tag's
+  physical-hit rule and dance's on/off flag are untouched.
+
+### Open questions (need user input)
+
+- Record granularity: per car key (lean — simplest, reconnect-proof), or
+  per player name, or per course+car+seat?
+- Should offline (no server) free-roam laps count? Lean no — timing needs
+  gate-crossing arbitration, and solo time trial can come later if wanted.
+- Persist to the server (a records file next to `courses.json`) instead of
+  localStorage? Lean localStorage first; server-side records are a
+  multiplayer-ladder concern.
+
+### Build sketch
+
+1. `server.py`: `lap_at` on Player, lap-time compute on gate-0 crossing,
+   per-room bests + `bestlap` broadcast, lap times in the results payload.
+2. `js/net.js` + `js/main.js`: `bestlap` handling (localStorage + popup),
+   race-start lap clock.
+3. `js/hud.js`: lap line in the mode strip; results rows with times/PB.
+4. Tests: two-tab race probe phase — drive one lap each, assert lap times
+   land in results, beat-the-record broadcast fires, localStorage persists
+   across reload.
+
+---
+
 ## Build order
 
 1. ~~**0.1 boost**~~ — done (verified: browser probes + user driving test)
@@ -1886,8 +1942,8 @@ what's missing is prevention.
 16. ~~**14 dance mode**~~ — done (fountain party: solo-OK server flag, 5 DANCE
      entry + DANCE-again/STOP off switches, procedural disco loop, strobe +
      red roof lamps, sand/no-cap/×2.5-turn handling; dedicated :8237 probe)
-17. **15 map creator** — ~~Phase 1~~ done (registry + rooms + map list at
-    join — shipped, verified), then the grid editor, then publish validation
+17. ~~**15 map creator**~~ — done (registry + rooms + map list, canvas editor,
+    strictly-validated /api/publish; Phase 3 validation shipped with Phase 2)
 18. ~~**16 server admin tools**~~ — done (marshal dock: password lock, kick /
     teleport / refuel / repair / autopilot / click-to-teleport; dedicated
     :8240/:8241 probe)
@@ -1898,6 +1954,9 @@ what's missing is prevention.
 20. **18 touch fixes** — single CYCLE button replaces the six car buttons,
     tappable fountain items (§17), pinch-zoom prevention + recovery;
     lands with or just before §17 (shared touch prompt rework)
+21. **19 best-lap times** — server-timed laps, per-car room records +
+    client persistence, in-race lap line and results times/PB; resolve the
+    record-granularity questions before starting
 
 ## Verification checklist (per feature)
 
