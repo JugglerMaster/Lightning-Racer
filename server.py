@@ -2332,19 +2332,20 @@ class Game:
                 if ddx * fx + ddy * fy <= 0:
                     return
                 side = ddx * math.cos(ai["heading"]) + ddy * math.sin(ai["heading"])
-                if dist <= 85:
-                    avoid -= (1 if side >= 0 else -1) * (1 - dist / 85) * 0.7
+                if dist <= 60:
+                    avoid -= (1 if side >= 0 else -1) * (1 - dist / 60) * 0.5
                 if frame is None:
                     # Car-following (old rule, off-ring and service errands):
                     # match the leader's pace at a bumper-clearing gap. The
                     # old 0.45 + dist/120 floor let a fast car (Comet 175)
                     # sit 30 px off a slow one (Boulder 115) at 74% throttle
                     # — noses interleaved, and the pack rode the loop as one
-                    # clump for the rest of the session. (dist-24)/64 puts
-                    # that equilibrium ~66 px apart; the 0.35 floor still
-                    # lets a queued car creep up to a stopped leader instead
-                    # of freezing.
-                    slow = min(slow, clamp((dist - 24) / 64, 0.35, 1.0))
+                    # clump for the rest of the session. (dist-16)/48 puts
+                    # that equilibrium ~45 px apart — bumper-to-bumper
+                    # traffic, still clear of the 36 px box length; the 0.35
+                    # floor still lets a queued car creep up to a stopped
+                    # leader instead of freezing.
+                    slow = min(slow, clamp((dist - 16) / 48, 0.35, 1.0))
                     return
                 _, fcx, fcy, fdir_x, fdir_y, _ = frame
                 lat_o = (ox - fcx) * -fdir_y + (oy - fcy) * fdir_x
@@ -2362,7 +2363,7 @@ class Game:
                 # in my lane drags my speed. An adjacent-lane car I am passing
                 # (or that is passing me) must not slow me down.
                 if abs(lat_o - lat) < AI_LANE_DIFF:
-                    slow = min(slow, clamp((dist - 24) / 64, 0.35, 1.0))
+                    slow = min(slow, clamp((dist - 16) / 48, 0.35, 1.0))
 
             for player in players:
                 check(player.x, player.y, math.hypot(player.vx, player.vy))

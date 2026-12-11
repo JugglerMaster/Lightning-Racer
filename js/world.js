@@ -112,18 +112,21 @@ let INTERACT = {
 };
 
 let PARKED_CARS = [
-  // showroom outside the garage: all six drivable models on display, packed
-  // tight (40 px apart) in two clusters that flank the garage driveway — the
-  // 100 px corridor (x 1250..1350) and the repair queue spot (1300, 1610)
-  // must stay clear: AI cars queue there for service and exit onto the
-  // bottom road, and a solid row across it walls the driveway off. The
-  // outermost sprites sit flush with the band edges (1239+11 / 1361-11).
-  { x: 1159, y: 1600, rotation: 0, key: 'car_comet' },
-  { x: 1199, y: 1600, rotation: 0, key: 'car_boulder' },
-  { x: 1239, y: 1600, rotation: 0, key: 'car_mosey' },
-  { x: 1361, y: 1600, rotation: 0, key: 'car_ridge' },
-  { x: 1401, y: 1600, rotation: 0, key: 'car_sparkle' },
-  { x: 1441, y: 1600, rotation: 0, key: 'car_blaze' },
+  // showroom outside the garage: all six drivable models on display in two
+  // clusters that flank the garage driveway — the repair queue spot
+  // (1300, 1610) between Mosey and Ridge must stay clear: AI cars queue
+  // there for service and exit onto the bottom road, and a solid row across
+  // it walls the driveway off. Mosey (1223) and Ridge (1345) hold the queue
+  // gap and must not move; the outer ones sit 60 px apart so the floor
+  // labels below each car (name on the ground, swap number above) never
+  // collide — the widest, SPARKLE, is ~56 px at the 8 px HUD face.
+  // Mirrored by the cars layer in assets/courses/dust-valley.ldtk.
+  { x: 1083, y: 1584, rotation: 0, key: 'car_comet' },
+  { x: 1143, y: 1584, rotation: 0, key: 'car_boulder' },
+  { x: 1223, y: 1584, rotation: 0, key: 'car_mosey' },
+  { x: 1345, y: 1584, rotation: 0, key: 'car_ridge' },
+  { x: 1405, y: 1584, rotation: 0, key: 'car_sparkle' },
+  { x: 1465, y: 1584, rotation: 0, key: 'car_blaze' },
   { x: 1180, y: 850,  rotation: 0,    key: 'parked_car' },
   { x: 1420, y: 850,  rotation: 0,    key: 'parked_car' },
   { x: 960,  y: 1250, rotation: 1.57, key: 'parked_car' },

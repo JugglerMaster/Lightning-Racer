@@ -2409,13 +2409,13 @@
 							"defUid": 2005,
 							"__identifier": "ParkedCar",
 							"px": [
-								1143,
+								1083,
 								1584
 							],
-							"__worldX": 1143,
+							"__worldX": 1083,
 							"__worldY": 1584,
 							"__grid": [
-								71,
+								68,
 								99
 							],
 							"__pivot": [
@@ -2445,13 +2445,13 @@
 							"defUid": 2005,
 							"__identifier": "ParkedCar",
 							"px": [
-								1183,
+								1143,
 								1584
 							],
-							"__worldX": 1183,
+							"__worldX": 1143,
 							"__worldY": 1584,
 							"__grid": [
-								74,
+								71,
 								99
 							],
 							"__pivot": [
@@ -2553,13 +2553,13 @@
 							"defUid": 2005,
 							"__identifier": "ParkedCar",
 							"px": [
-								1385,
+								1405,
 								1584
 							],
-							"__worldX": 1385,
+							"__worldX": 1405,
 							"__worldY": 1584,
 							"__grid": [
-								87,
+								88,
 								99
 							],
 							"__pivot": [
@@ -2589,13 +2589,13 @@
 							"defUid": 2005,
 							"__identifier": "ParkedCar",
 							"px": [
-								1425,
+								1465,
 								1584
 							],
-							"__worldX": 1425,
+							"__worldX": 1465,
 							"__worldY": 1584,
 							"__grid": [
-								89,
+								92,
 								99
 							],
 							"__pivot": [

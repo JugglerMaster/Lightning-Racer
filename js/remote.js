@@ -448,6 +448,22 @@ function createRemoteManager(scene) {
     return [...ai.values()].map((a) => ({ x: a.x, y: a.y }));
   }
 
+  // Collision feed for the local client's own push-out in multiplayer: the
+  // server owns these positions, but the local car is authoritative for its
+  // own reported position, so collideCars pushes the local car out of these
+  // boxes instead of reporting a penetrating one (see cars.js collideCars)
+  function aiBoxes() {
+    return [...ai.values()].map((a) => ({
+      x: a.x, y: a.y, heading: a.heading, key: a.key,
+    }));
+  }
+
+  function playerBoxes() {
+    return [...players.values()].map((p) => ({
+      x: p.x, y: p.y, heading: p.heading, key: p.car,
+    }));
+  }
+
   // GUST sources (§7): every remote Sparkle with the ability window up —
   // cars.js updateGustWind derives the wind corridor from these, so the
   // push stays in sync without any relayed gust event
@@ -485,6 +501,8 @@ function createRemoteManager(scene) {
     playerList,
     row: (id) => (id ? latest.get(id) || null : null),
     aiDots,
+    aiBoxes,
+    playerBoxes,
     gustList,
     clear,
     get playerCount() { return players.size; },

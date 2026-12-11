@@ -449,11 +449,22 @@ function updatePlayer(scene, local, dt) {
   let fwd = player.vx * fx + player.vy * fy;
   let lat = player.vx * rx + player.vy * ry;
 
+  // BRAKE SLIDE (Mario Kart style): brake while turning at speed kicks the
+  // car into a slide — a lighter brake, a much tighter turning radius and
+  // softened lateral grip, so corners take a drifting line instead of a
+  // bogged-down one. Release either input and grip comes straight back.
+  const sliding = !charging && !flying && player.spin <= 0
+    && throttle < 0 && steer !== 0 && fwd > 40;
+  player.sliding = sliding;
+
   if (!noFuel && throttle > 0) {
     // a flyer launches at full acceleration — damage never touches the air
     fwd += accel * (flying ? 1 : 1 - dmg * 0.35) * dt;
   } else if (!noFuel && throttle < 0) {
-    if (fwd > 15) fwd -= car.accel * 1.6 * dt;
+    if (sliding) {
+      // slide brake: light enough that the corner keeps its speed
+      if (fwd > 15) fwd -= car.accel * 0.7 * dt;
+    } else if (fwd > 15) fwd -= car.accel * 1.6 * dt;
     else fwd -= car.accel * 0.55 * dt;
   }
 
@@ -479,9 +490,14 @@ function updatePlayer(scene, local, dt) {
     else if (fwd < 0) fwd = Math.min(0, fwd + pull);
   }
 
-  // lateral grip: low grip = slide — SILK RIDE keeps drifts alive: the
-  // lateral decay is softened to a crawl so drifting holds its speed
-  const gripUse = handbrake ? grip * 0.10 : grip;
+  // lateral grip: low grip = slide — the brake slide holds under half the
+  // grip so the car swings through the corner (still a visible slide — the
+  // handbrake drift is lighter still — but firmer than a quarter so the
+  // velocity vector realigns with the heading and the corner keeps its
+  // speed), and SILK RIDE keeps drifts alive: the lateral decay is softened
+  // to a crawl so drifting holds its speed
+  const gripUse = sliding ? grip * 0.45
+    : handbrake ? grip * 0.10 : grip;
   lat *= Math.exp(-gripUse * (silk ? 0.12 : 1) * dt);
 
   // Boulder spin-out (§6.6): while the victim is spinning its heading is
@@ -517,8 +533,11 @@ function updatePlayer(scene, local, dt) {
     player.lastSteer = steer;
     const charge = Phaser.Math.Clamp((player.steerHold - 0.25) / 0.75, 0, 1);
     // lerp from the dulled rate to 1.0 (never sharper than the old constant);
-    // SILK RIDE corners at the full turn rate — no speed dulling at all
-    const turnMul = silk ? 1 : speedDull + charge * (1 - speedDull);
+    // SILK RIDE corners at the full turn rate — no speed dulling at all.
+    // The brake slide multiplies turn authority: a tighter turning radius
+    // than steering alone can give at any speed — a boost, not a spin
+    const turnMul = (silk ? 1 : speedDull + charge * (1 - speedDull))
+      * (sliding ? 1.25 : 1);
     player.heading += steer * car.turn * sens * Math.min(1, speedAbs / 90) * turnMul * dir * dt;
   } else {
     player.steerHold = 0;
@@ -568,7 +587,7 @@ function updatePlayer(scene, local, dt) {
 
   player.speed = Math.hypot(player.vx, player.vy);
   player.terrain = terrain;
-  player.drifting = Math.abs(lat) > 38 || (handbrake && player.speed > 55);
+  player.drifting = Math.abs(lat) > 38 || (handbrake && player.speed > 55) || sliding;
   // GUST visuals (§7): pale lavender wind streaks fanning out ahead of
   // Sparkle for the 0.4 s surge window
   if (gusting && scene.gustStreaks) {
@@ -635,7 +654,7 @@ function carEffects(scene, player, car, terrain, handbrake, dt) {
   // a flying Blaze leaves no rubber on the ground (§9) — skids and sand dust
   // stay put while the car is airborne; boost flames and engine smoke carry on
   const airborne = player.flying;
-  const slipping = handbrake && speed > 55 && !airborne;
+  const slipping = (handbrake || player.sliding) && speed > 45 && !airborne;
 
   if (!airborne && (slipping || player.drifting)) {
     player.skidTimer -= dt;
@@ -1450,13 +1469,42 @@ function collideCars(scene, local) {
     }
   }
 
-  for (const ai of (scene.state.multiplayer ? [] : scene.traffic)) {
+  // Multiplayer: the server owns AI and remote-seat positions, but this
+  // client is also authoritative for its own car — and the server trusts
+  // whatever position it reports. Without a local push the player reports
+  // a penetrating position every tick and the server's half-push on the AI
+  // side never catches up (the player half of the correction is overwritten
+  // by the next report). Push the local car fully out of every remote box
+  // and kill the velocity component heading into it; the remote side is
+  // never moved locally (its next snapshot overwrites that, and the server
+  // is the collision authority there). A charging Boulder still plows:
+  // the server shoves the struck car, so no self-push fights it.
+  const remoteBoxes = scene.state.multiplayer && scene.remotes
+    ? [...scene.remotes.aiBoxes(), ...scene.remotes.playerBoxes()]
+    : [];
+  for (const ai of (scene.state.multiplayer ? remoteBoxes : scene.traffic)) {
+    const remote = scene.state.multiplayer;
     const aiCh = carHalf(ai.key);
     const mtv = obbMTV(
       { x: player.container.x, y: player.container.y, h: player.heading, hw: ch.hw, hl: ch.hl },
-      { x: ai.container.x, y: ai.container.y, h: ai.heading, hw: aiCh.hw, hl: aiCh.hl },
+      { x: remote ? ai.x : ai.container.x, y: remote ? ai.y : ai.container.y,
+        h: ai.heading, hw: aiCh.hw, hl: aiCh.hl },
     );
     if (!mtv) continue;
+    if (remote) {
+      if (boulderCharging) continue;
+      player.container.x += mtv.x;
+      player.container.y += mtv.y;
+      const len = Math.hypot(mtv.x, mtv.y);
+      const ux = mtv.x / len, uy = mtv.y / len;
+      const dot = player.vx * ux + player.vy * uy;
+      if (dot < 0) {
+        player.vx -= dot * ux;
+        player.vy -= dot * uy;
+      }
+      endCharge(scene, local, player);
+      continue;
+    }
     const rel = Math.hypot(player.vx - (ai.vx || 0), player.vy - (ai.vy || 0));
     if (boulderCharging) {
       // CHARGE plow-through (§6.6): Boulder bulldozes traffic — the struck
@@ -1794,17 +1842,18 @@ function updateTraffic(scene, traffic, locals, dt) {
       const fy = -Math.cos(ai.heading);
       if (ddx * fx + ddy * fy <= 0) return;
       const side = ddx * Math.cos(ai.heading) + ddy * Math.sin(ai.heading);
-      if (dist <= 85) {
-        avoid -= Math.sign(side || 1) * (1 - dist / 85) * 0.7;
+      if (dist <= 60) {
+        avoid -= Math.sign(side || 1) * (1 - dist / 60) * 0.5;
       }
       if (frame === null) {
         // Car-following (old rule, off-ring and service errands): match the
         // leader's pace at a bumper-clearing gap. The old 0.45 floor let a
         // fast car sit ~30 px off a slow one at 74% throttle — the pack rode
         // the loop as one stacked clump (seen in online play; the same math
-        // ran offline). (dist-24)/64 puts that equilibrium ~66 px apart; the
+        // ran offline). (dist-16)/48 puts that equilibrium ~45 px apart —
+        // bumper-to-bumper traffic, still clear of the 36 px box length; the
         // 0.35 floor still lets a queued car creep up to a stopped leader.
-        slow = Math.min(slow, Phaser.Math.Clamp((dist - 24) / 64, 0.35, 1));
+        slow = Math.min(slow, Phaser.Math.Clamp((dist - 16) / 48, 0.35, 1));
         return;
       }
       const lat_o = (ox - frame.cx) * -frame.dirY + (oy - frame.cy) * frame.dirX;
@@ -1821,7 +1870,7 @@ function updateTraffic(scene, traffic, locals, dt) {
       // lane drags my speed. An adjacent-lane car I am passing (or that is
       // passing me) must not slow me down.
       if (Math.abs(lat_o - lat) < AI_LANE_DIFF) {
-        slow = Math.min(slow, Phaser.Math.Clamp((dist - 24) / 64, 0.35, 1));
+        slow = Math.min(slow, Phaser.Math.Clamp((dist - 16) / 48, 0.35, 1));
       }
     };
 
@@ -1987,12 +2036,28 @@ function updateTraffic(scene, traffic, locals, dt) {
 
 function createParkedCars(scene) {
   const list = [];
+  // showroom labels: the swap banner no longer lists the cars, so each
+  // display car carries its own tag — the number floats above it and the
+  // name is painted on the ground below, both in the HUD pixel face
+  const numBy = new Map(ROSTER.map((c, i) => [c.key, i + 1]));
   for (const p of PARKED_CARS) {
     scene.add.ellipse(p.x + 2, p.y + 3, 24, 34, 0x000000, 0.16)
       .setDepth(3).setRotation(p.rotation || 0);
     const img = scene.add.image(p.x, p.y, p.key || 'parked_car').setDepth(4)
       .setScale(CAR_BASE_SCALE);
     img.setRotation(p.rotation || 0);
+    const n = numBy.get(p.key);
+    if (n) {
+      const car = ROSTER[n - 1];
+      scene.add.text(p.x, p.y - 32, String(n), {
+        fontFamily: 'RacerHud, monospace', fontSize: '10px', color: '#f0e2c0',
+        shadow: { offsetX: 2, offsetY: 2, color: '#1f1a14', blur: 0, stroke: true },
+      }).setOrigin(0.5).setDepth(5);
+      scene.add.text(p.x, p.y + 32, car.name.toUpperCase(), {
+        fontFamily: 'RacerHud, monospace', fontSize: '8px', color: '#ffe066',
+        shadow: { offsetX: 1, offsetY: 1, color: '#1f1a14', blur: 0, stroke: true },
+      }).setOrigin(0.5).setDepth(2);
+    }
     list.push({ x: p.x, y: p.y, sprite: img, key: p.key || 'parked_car', radius: 14 });
   }
   return list;

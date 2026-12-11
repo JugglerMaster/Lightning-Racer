@@ -21,9 +21,13 @@
 //
 // Geometry (verified against js/cars.js gustScaleAt):
 //   shooter (2000,1000) heading PI/2 -> forward (1,0) (east)
-//   victim  (2030,1008): rel (30,8), fwd 30 <= 175 and lat 8 <= 34 -> inside
-//   the corridor, scale 1 - 30/175 = 0.829. The push is purely forward (east):
-//   the victim slides down the lane with no lateral component.
+//   victim  (2050,1008): rel (50,8), fwd 50 <= 175 and lat 8 <= 34 -> inside
+//   the corridor, scale 1 - 50/175 = 0.714. The push is purely forward (east):
+//   the victim slides down the lane with no lateral component. The 50 px gap
+//   is deliberate: cars are 36 px long, so anything under 36 px puts the two
+//   boxes in contact and the client's car-on-car separation (the MP overlap
+//   fix) shoves the shooter out from under the victim — the "shooter never
+//   moves" assertion below measures the gust alone, not contact physics.
 //
 // Headless Chromium keeps every page "visible" with rAF running (verified),
 // so both tabs simulate physics simultaneously.
@@ -244,8 +248,8 @@ test('Sparkle gust probe: corridor push, immunities, surge, remote tint + cloud'
   await victim.evaluate(() => {
     const l = window.dustValley.scene.scenes[0].locals[0];
     const p = l.player;
-    p.container.x = 2030;
-    p.container.y = 1008; // 30 px ahead, 8 px to the right of the lane line
+    p.container.x = 2050;
+    p.container.y = 1008; // 50 px ahead (clear of the 36 px car length), 8 px right of the lane line
     p.heading = Math.PI / 2;
     p.vx = 0;
     p.vy = 0;

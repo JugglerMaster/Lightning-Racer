@@ -135,34 +135,84 @@ async function hudState(page) {
 // In-page guard: the instant a car stops being IT (right after a swap), shove
 // it 550 px east so the pair separates — otherwise two still drivers sitting
 // in contact would re-collide once the server's 1.5 s pair cooldown expires
-// and flip the role straight back. Gated on "was IT within the last 1.5 s",
-// so it can never fire on a car that merely watches a swap (the
-// mid-exemption Boulder runner included).
+// and flip the role straight back. Hooked on the 'tagged' relay directly: the
+// event fires synchronously when the swap message lands, and msg.from === myId
+// picks out exactly the car that LOST the role — so it can never fire on a car
+// that merely watches a swap (the mid-exemption Boulder runner included). The
+// earlier rAF-scan + "was IT within 1.5 s" window kept missing the shove under
+// suite load: a starved renderer either stalled past the window or never
+// scanned at all, leaving the pair sitting in the collision.
 async function installRoleEscape(page) {
   await page.evaluate(() => {
-    const st = { wasIt: 0 };
-    const scan = () => {
+    const hook = () => {
       const s = window.dustValley && window.dustValley.scene && window.dustValley.scene.scenes[0];
       const l = s && s.locals && s.locals[0];
       const myId = l && l.net && l.net.playerId;
-      if (s && myId) {
-        if (s.tagIt === myId) {
-          st.wasIt = performance.now();
-        } else if (
-          s.modeInfo && s.modeInfo.kind === 'tag' && s.tagIt &&
-          st.wasIt && performance.now() - st.wasIt < 1500
-        ) {
-          const p = l.player;
-          p.container.x += 550;
-          p.vx = 0;
-          p.vy = 0;
-          st.wasIt = 0; // fired once — don't keep shoving
-        }
+      if (!l || !l.net || !myId) {
+        // net isn't wired up yet — retry on a timer (never rAF: under suite
+        // load the renderer's frame loop can stall for seconds at a time)
+        setTimeout(hook, 100);
+        return;
       }
-      requestAnimationFrame(scan);
+      // After a shove, the test's own re-pair placeCar can revert the escape
+      // (the observed failure mode: placeCar landing 43 ms after the shove).
+      // x0 is the pre-shove position: while the test arms a re-shove
+      // (window.__escArm, set right before the phase-2 re-pair), any return
+      // within 60 px of x0 is that revert — nobody drives the car back to the
+      // collision — so re-shove it clear again.
+      const watch = (p, x0) => {
+        const t0 = performance.now();
+        const w = setInterval(() => {
+          if (window.__escArm && Math.abs(p.container.x - x0) < 60) {
+            p.container.x = x0 + 550;
+            p.vx = 0;
+            p.vy = 0;
+          }
+          if (performance.now() - t0 > 2500) clearInterval(w);
+        }, 20);
+      };
+      l.net.on('tagged', (msg) => {
+        if (!msg || msg.from !== myId) return;
+        // fire on EVERY swap this car loses: the seed IT is random, so the
+        // same tab can be the old IT in both phase 1 and phase 2 — a one-shot
+        // gate made the phase-2 shove depend on the seed
+        const p = l.player;
+        const x0 = p.container.x;
+        p.container.x += 550;
+        p.vx = 0;
+        p.vy = 0;
+        watch(p, x0);
+      });
     };
-    requestAnimationFrame(scan);
+    hook();
   });
+}
+
+// Popup log: the 'YOU ARE IT' checks read the HUD popup AFTER the swap banner
+// poll resolves, and the zone-label popup (updateProximity, 240 px radius) can
+// legitimately land in between — showHudPopup is last-wins with a 2.4 s fade
+// (js/hud.js). An observed run had 'DINER' overwrite 'YOU ARE IT' 2 ms later:
+// the Boulder's car chased the spinning IT proxy (its self-push against the
+// remote box runs every frame for a non-charge ability) into the label radius.
+// Hook the global popup entry point and keep a timestamped log instead — the
+// assertions then check the popup FIRED for the right tab (strict: it must
+// fire, and never on the wrong tab), not that no later popup replaced it.
+async function armPopupLog(page) {
+  await page.evaluate(() => {
+    window.__popupLog = [];
+    const orig = window.showHudPopup;
+    window.showHudPopup = (hud, msg) => {
+      if (window.__popupLog.length < 64) {
+        window.__popupLog.push({ msg: String(msg), t: Math.round(performance.now()) });
+      }
+      return orig(hud, msg);
+    };
+  });
+}
+
+// Every popup the tab has shown, oldest first: [{ msg, t }].
+async function popupLog(page) {
+  return page.evaluate(() => window.__popupLog || []);
 }
 
 test('tag probe: menu start, banner, hit swap, no proximity tag, Boulder exemption, clean stop', async ({ page, context }) => {
@@ -204,6 +254,10 @@ test('tag probe: menu start, banner, hit swap, no proximity tag, Boulder exempti
   // ---- role-escape guard on both tabs (see installRoleEscape) ----
   await installRoleEscape(page);
   await installRoleEscape(rival);
+
+  // ---- popup log on both tabs (see armPopupLog) ----
+  await armPopupLog(page);
+  await armPopupLog(rival);
 
   // ---- phase 0: start TAG through the fountain menu ----
   // Wait for world quiescence first: every tab counts as a remote on the
@@ -304,8 +358,8 @@ test('tag probe: menu start, banner, hit swap, no proximity tag, Boulder exempti
   // Park the pair 40 px apart on the west field — inside the OLD 60 px tag
   // radius but outside the car footprints (22 x 36 px boxes, 11 px wide for
   // Blaze). The old sustained-contact rule would have flipped the role here;
-  // contact rule would have flipped the role here; the hit-only rule must
-  // not, and with no round timer nothing forces a reset either.
+  // the hit-only rule must not, and with no round timer nothing forces a reset
+  // either.
   const start = await hudState(page);
   const itTab = start.tagIt === host.id ? page : rival;
   const runTab = start.tagIt === host.id ? rival : page;
@@ -319,7 +373,8 @@ test('tag probe: menu start, banner, hit swap, no proximity tag, Boulder exempti
   // well past the old 0.15 s contact window: proximity must not tag
   await page.waitForTimeout(1500);
   for (const p of [page, rival]) {
-    expect((await hudState(p)).tagIt, '40 px proximity does not tag').toBe(itId);
+    const st = await hudState(p);
+    expect(st.tagIt, '40 px proximity does not tag').toBe(itId);
   }
 
   // now bring the two cars together: 18 px apart overlaps the 22 px-wide
@@ -339,10 +394,18 @@ test('tag probe: menu start, banner, hit swap, no proximity tag, Boulder exempti
     );
   }
 
-  // the new IT gets the 'YOU ARE IT' popup; the old IT never does
+  // the new IT gets the 'YOU ARE IT' popup; the old IT never does. Checked
+  // against the popup log, not the live HUD text: showHudPopup is last-wins
+  // and a zone-label popup can legitimately overwrite the text between the
+  // swap and this read (see armPopupLog). 'YOU ARE IT' fires only from
+  // onNetTagged for the new IT, so the log is unambiguous.
   const after = await Promise.all([hudState(runTab), hudState(itTab)]);
-  expect(after[0].popup, 'the new IT is told').toBe('YOU ARE IT');
-  expect(after[1].popup, 'the old IT is not').not.toBe('YOU ARE IT');
+  const runLog = await popupLog(runTab);
+  const itLog = await popupLog(itTab);
+  expect(runLog.some((e) => e.msg === 'YOU ARE IT'),
+    'the new IT is told (popup log: ' + JSON.stringify(runLog) + ')').toBe(true);
+  expect(itLog.some((e) => e.msg === 'YOU ARE IT'),
+    'the old IT is not told (popup log: ' + JSON.stringify(itLog) + ')').toBe(false);
   expect(after[0].mapGasVisible, 'minimap stays hidden through the mode').toBe(false);
 
   // the banner carries no timer any more (§6.5)
@@ -433,6 +496,14 @@ test('tag probe: menu start, banner, hit swap, no proximity tag, Boulder exempti
     },
     boulderId, { timeout: 20000 },
   );
+  // Arm the guard's re-shove: if the swap landed before this re-pair (the
+  // push-apart during the ab window never fully separated the pair — the
+  // server only shoves the non-charging car a few px per tick), the re-park's
+  // placeCar would revert the escape shove. The guard re-shoves any return
+  // to the pre-shove x while armed. Only itTab2 arms: the OTHER tab was also
+  // shoved in phase 1 and the test legitimately re-parks it at 718 here as
+  // the Boulder — a blanket re-shove would drag the Boulder off the pair.
+  await itTab2.evaluate(() => { window.__escArm = true; });
   await placeCar(itTab2, 700, 1000);
   await placeCar(boulderTab, 718, 1000);
   for (const p of [itTab2, boulderTab]) {
@@ -445,8 +516,16 @@ test('tag probe: menu start, banner, hit swap, no proximity tag, Boulder exempti
       { id: boulderId, name: boulderName }, { timeout: 6000, polling: 50 },
     );
   }
-  const bState = await hudState(boulderTab);
-  expect(bState.popup, 'the Boulder takes the role').toBe('YOU ARE IT');
+  // Boulder-takes-the-role via the popup log (see armPopupLog): boulderTab
+  // never held the role before this swap, so its only 'YOU ARE IT' entry can
+  // be from the landing one. itTab2 was told in phase 1 and must not be told
+  // again when it loses the role here — exactly one entry, ever.
+  const bLog = await popupLog(boulderTab);
+  const iLog = await popupLog(itTab2);
+  expect(bLog.some((e) => e.msg === 'YOU ARE IT'),
+    'the Boulder takes the role (popup log: ' + JSON.stringify(bLog) + ')').toBe(true);
+  expect(iLog.filter((e) => e.msg === 'YOU ARE IT').length,
+    'the old IT is not re-told (popup log: ' + JSON.stringify(iLog) + ')').toBe(1);
 
   // no flip-back: the escaped car is far clear of the collision now
   await itTab2.waitForTimeout(600);

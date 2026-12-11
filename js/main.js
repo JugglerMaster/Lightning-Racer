@@ -686,13 +686,13 @@ function handleInteractions(scene, local, dt) {
     }
 
     if (!repairing) {
-      const roster = local.roster
-        .map((c, i) => (i === local.current ? '[' + (i + 1) + ' ' + c.name.toUpperCase() + ']' : (i + 1) + ' ' + c.name.toUpperCase()))
-        .join(' · ');
+      // one line: the car list moved onto the showroom floor (number above,
+      // name below each display car — see createParkedCars)
       const swapKeys = carKeys.map((a) => prettyKeyName(binds[a].code)).join(' / ');
-      hud.prompt = car.damage > 0.01
-        ? 'HOLD ' + interactName + ' — REPAIR\nPRESS ' + swapKeys + ' TO SWAP CARS\n' + roster
-        : 'PRESS ' + swapKeys + ' TO SWAP CARS\n' + roster;
+      const swapRange = carKeys.length === 6 && carKeys[0] === 'Digit1'
+        && carKeys[5] === 'Digit6' ? '1-6' : swapKeys;
+      hud.prompt = 'PRESS ' + swapRange + ' TO SWAP CARS - '
+        + interactName + ' TO REPAIR';
     }
     return;
   }
@@ -742,7 +742,7 @@ function updateProximity(scene, local) {
   }
   if (closest && closest.repair && !local.garageHintShown) {
     local.garageHintShown = true;
-    showHudPopup(hud, 'GARAGE — STOP, THEN PRESS 1-4 TO SWAP CARS');
+    showHudPopup(hud, 'PRESS 1-6 TO SWAP CARS - E TO REPAIR');
   }
 }
 
@@ -1645,9 +1645,14 @@ class DustValleyScene extends Phaser.Scene {
     if (Math.hypot(dx, dy) < 90) {
       player.container.x += dx * 0.7;
       player.container.y += dy * 0.7;
+      // velocity belongs to the same contact: a bump reported far from the
+      // car is stale (the server saw the contact before our latest state
+      // arrived) and adopting its velocity would resurrect a speed the car
+      // has since lost — e.g. an AI hit at the spawn grid handed back
+      // seconds later, after a teleport left the area.
+      if (typeof msg.vx === 'number') player.vx = msg.vx;
+      if (typeof msg.vy === 'number') player.vy = msg.vy;
     }
-    if (typeof msg.vx === 'number') player.vx = msg.vx;
-    if (typeof msg.vy === 'number') player.vy = msg.vy;
   }
 
   onNetHit(seat, msg) {
