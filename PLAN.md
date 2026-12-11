@@ -1678,6 +1678,107 @@ proper, authenticated command set.
 
 ---
 
+## 17. Fountain & shop selection rework — number-key activation `[ ]`
+
+Two coupled changes, requested together:
+
+1. **Fountain selection becomes number-key direct** — like the mechanic shop,
+   where pressing 1-6 swaps cars instantly with no confirm. No more moving a
+   selection cursor and pressing E to lock it in: at the plaza, the number
+   key *is* the selection and the activation.
+2. **Both service displays get the same visual upgrade** — the fountain's
+   readout moves onto the shop's HUD prompt footing (one crisp strip instead
+   of the big DOM panel), and the strip itself gets higher-quality, smaller
+   text on a proper background. The shop keeps its instant 1-6 swap behaviour
+   and inherits the new styling.
+
+### Current state (as of writing)
+
+- **Fountain** (`updateFountainMenu`, js/main.js): DOM panel `#fountainMenu`
+  (markup in index.html + sandbox.html, styles inline in index.html).
+  Arrow keys / 1-5 move `local.fmSel`; E (`interact`/`interactAlt`/AI
+  `aiCmd.interact`) confirms the selected item. A per-item hint line
+  (`PRESS E — RACE`, `NEED 2+ DRIVERS`, …) renders inside the panel; the
+  panel also drives `relabelTouchCars` and the `fmCooldown` reopen guard.
+- **Shop** (`handleInteractions`, js/main.js): parked car list lives on the
+  showroom floor (`createParkedCars` labels); the only screen furniture is
+  the bottom-centre `hud.promptText` line ("PRESS 1-6 TO SWAP CARS - E TO
+  REPAIR"). Pressing 1-6 swaps immediately — no cursor, no confirm.
+- **Prompt styling** (js/hud.js): `promptText` is one Phaser Text,
+  `rgba(26,20,16,0.72)` background, flat 5/2 padding, HUD_FONT at
+  `L.promptSize`. Serviceable but plain, and the fountain ignores it
+  entirely in favour of the DOM panel.
+
+### Design
+
+- **Direct activation** (`updateFountainMenu` rework): while the panel is
+  open, `car1..car5` presses fire the item immediately — RACE, TAG, STOP,
+  RESTART, DANCE — with *exactly today's per-item gating* (stopped ≤ 45,
+  `online ≥ 2` for race/tag, mode-state checks, solo-OK dance/stop rules).
+  `fmSel`, arrow navigation and the E confirm all go away; blocked presses
+  are drained and answer with the refusal hint + a low blip (same as today's
+  blocked-press drain). `fmCooldown`, the reopen guard and the menu-open
+  interact drain stay as they are.
+- **Shop-style display**: the DOM panel retires for keyboard play. The
+  fountain renders a **shared action strip** in the HUD — the same footing
+  the shop prompt uses — listing the items with their number keys, e.g.
+  `1 RACE · 2 TAG · 3 STOP · 4 RESTART · 5 DANCE`. Per-item state (ready /
+  blocked-and-why) shows in a second line or by dimming disabled items.
+  Implementation: a new per-seat HUD component in js/hud.js (one Text or a
+  small row of Text objects per item so disabled items can dim), positioned
+  with the existing prompt strip. The DOM panel markup/CSS stays **only** if
+  touch keeps it (see open questions); otherwise remove from both HTML files.
+- **Shared styling upgrade** ("improve both"): the strip becomes the new
+  standard for *all* service prompts — shop, pump, burger, fountain:
+  - smaller font than today's `promptSize`, tighter letter-spacing,
+    crisper rendering (the panel's monospace UI stack, not the gauge font);
+  - a real background: rounded dark plate (`rgba(26,20,16,0.92)` family),
+    hairline `#c8b48a`-class border, soft drop shadow — the fountain
+    panel's palette, now shared;
+  - one renderer so the shop line, the fountain strip and any future service
+    prompt can't drift apart.
+- **Split-screen**: the strip is per-seat (each HUD renders its own), so
+  both seats get their own number-key prompts with their own binds shown.
+- **AI autopilot**: kid-mode AI drives services purely by holding
+  `interact` (js/autopilot.js — no car keys). Direct activation needs an
+  equivalent — extend `aiCmd` with an action index (e.g.
+  `aiCmd.fmAction = 'race' | 'tag' | 'stop' | 'restart' | 'dance'`), and the
+  autopilot's fountain stop picks the action instead of pressing interact.
+  The shop's E-to-repair hold is unaffected.
+
+### Open questions (need user input)
+
+- **Touch**: touch has no number keys. Options: (a) keep the DOM panel for
+  touch only, with `.fm-item` made tappable (tap = activate, no E step);
+  (b) keep arrows + TAP cycling for touch. Lean (a) — one less flow to
+  maintain, and tapping a labelled item is the natural touch equivalent of
+  pressing its number.
+- **Item list rendering**: show all five items with blocked ones dimmed, or
+  only the currently-available ones? Lean all-five-dimmed — it doubles as
+  the key map and matches the panel's information density today.
+- **Arrow keys**: remove entirely (numbers only, per the request), or keep
+  as a secondary navigation that E still confirms for accessibility? Lean
+  remove.
+- **Shop scope**: shop keeps 1-6 instant swap + E-to-repair untouched, and
+  only inherits the new prompt styling? Or does the shop also move onto the
+  shared strip component? Lean styling-only for the shop.
+
+### Build sketch
+
+1. js/hud.js: shared action-strip renderer + restyled prompt background
+   (smaller, rounded plate, border, shadow).
+2. js/main.js: `updateFountainMenu` → number-key direct activation, gating
+   unchanged; refusal hints; retire `fmSel`/arrow/E path; autopilot
+   `fmAction` support; shop prompt switches to the shared renderer.
+3. index.html / sandbox.html: drop the panel markup (or gate it behind
+   touch per the open question); keep `#raceResults` as-is.
+4. Tests: race/tag/dance probes select items via number keys now (their
+   `selectItem` + interact helpers change); new fountain-selection probe —
+   direct activation per item, blocked-press refusals, strip renders per
+   seat; screenshot check of the new strip on both services.
+
+---
+
 ## Build order
 
 1. ~~**0.1 boost**~~ — done (verified: browser probes + user driving test)
@@ -1714,6 +1815,10 @@ proper, authenticated command set.
 18. ~~**16 server admin tools**~~ — done (marshal dock: password lock, kick /
     teleport / refuel / repair / autopilot / click-to-teleport; dedicated
     :8240/:8241 probe)
+19. **17 fountain & shop selection rework** — number-key direct activation
+    (no E confirm), shared shop-style HUD action strip, smaller crisper
+    text on a proper background for both services; resolve the open
+    questions (touch flow, dimmed-vs-hidden items, arrows) before starting
 
 ## Verification checklist (per feature)
 
