@@ -308,26 +308,72 @@ function buildWorld(scene) {
     scene.add.image(p.x, p.y, p.key).setDepth(2).setScale(1 / TEX_SCALE);
   }
 
-  // Mechanic forecourt: showroom pad, bay lines, tall GARAGE sign — all hung
-  // off the repair building, so a course without a garage draws none of it
-  // (dust-valley's forecourt is that building plus these offsets).
+  // Mechanic forecourt: sign posts + tall GARAGE sign hung off the repair
+  // building — a course without a garage draws none of it (dust-valley's
+  // forecourt is that building plus these offsets).
   const mech = BUILDINGS.find((b) => b.repair);
   if (mech) {
-    scene.add.rectangle(mech.x, mech.y + 102, 340, 100, 0x6b5540, 0.28).setDepth(-28.6);
     scene.add.rectangle(mech.x - 44, mech.y - 39, 4, 14, 0x3d2c22).setDepth(3);
     scene.add.rectangle(mech.x + 44, mech.y - 39, 4, 14, 0x3d2c22).setDepth(3);
     scene.add.image(mech.x, mech.y - 59, 'garage_sign').setDepth(3).setScale(1 / TEX_SCALE);
   }
 
-  // Showroom bays: parking stalls around the display cars — anything that
-  // isn't street-parked scenery. A course with no showroom draws no bays.
+  // Showroom lot: a poured pale-cement slab under the display cars, sized to
+  // their stalls plus a margin — course files may move the cars, the lot
+  // follows. The north edge snaps to the shop's south wall when the stalls
+  // sit close under it, so the lot reads as the shop's forecourt, and the
+  // driveway mouth melts into it (same pavement family; its edge lines stop
+  // at the slab instead of crossing it). Stall lines gain a back line at the
+  // nose end. A course with no showroom draws no lot.
   const display = PARKED_CARS.filter((c) => c.key !== 'parked_car');
   if (display.length) {
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    for (const car of display) {
+      x0 = Math.min(x0, car.x - 15); x1 = Math.max(x1, car.x + 15);
+      y0 = Math.min(y0, car.y - 24); y1 = Math.max(y1, car.y + 24);
+    }
+    let padY = Math.round(y0 - 18);
+    if (mech) {
+      const wall = mech.y + mech.h / 2; // building sprites are centre-based
+      if (padY < wall + 24) padY = Math.round(wall);
+    }
+    const padX = Math.round(x0 - 18);
+    const padW = Math.round(x1 - x0 + 36);
+    const padH = Math.round(y1 + 24 - padY);
+    scene.add.tileSprite(padX, padY, padW, padH, ROAD_SURFACES.pavement.tex)
+      .setOrigin(0, 0).setDepth(-28.6)
+      .setTileScale(1 / TEX_SCALE, 1 / TEX_SCALE)
+      .setTilePosition(padX, padY);
+    // slab rim, broken where a driveway runs through the south edge so the
+    // mouth stays clear
+    const rim = scene.add.graphics().setDepth(-28.59);
+    rim.lineStyle(2, 0x8d8a82, 0.6);
+    const south = padY + padH;
+    const drive = mech && DRIVEWAYS.find((d) =>
+      mech.x >= d.x && mech.x <= d.x + d.w && south >= d.y && padY <= d.y + d.h);
+    rim.lineBetween(padX, padY, padX + padW, padY);
+    if (drive) {
+      const dx0 = Math.max(padX, drive.x);
+      const dx1 = Math.min(padX + padW, drive.x + drive.w);
+      if (dx1 > dx0) {
+        rim.lineBetween(padX, south, dx0, south);
+        rim.lineBetween(dx1, south, padX + padW, south);
+      } else {
+        rim.lineBetween(padX, south, padX + padW, south);
+      }
+    } else {
+      rim.lineBetween(padX, south, padX + padW, south);
+    }
+    rim.lineBetween(padX, padY, padX, south);
+    rim.lineBetween(padX + padW, padY, padX + padW, south);
+    // stall markings: side lines + a back line at the nose end (the display
+    // cars face the shop, pulling in from the road side)
     const bays = scene.add.graphics().setDepth(-28.55);
-    bays.lineStyle(1, 0xd8b84a, 0.5);
+    bays.lineStyle(1, 0xd8b84a, 0.65);
     for (const car of display) {
       bays.lineBetween(car.x - 15, car.y - 24, car.x - 15, car.y + 24);
       bays.lineBetween(car.x + 15, car.y - 24, car.x + 15, car.y + 24);
+      bays.lineBetween(car.x - 15, car.y - 24, car.x + 15, car.y - 24);
     }
   }
 

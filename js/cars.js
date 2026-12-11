@@ -109,6 +109,19 @@ const CHARGE_GRACE = 0.2;
 const FLIGHT_SPEED_BONUS = 1.3;
 const FLIGHT_DRAG = 0.18;      // clean-air resistance (road rolling drag is 0.44)
 
+// HANDBRAKE DRIFT (user-requested 2026-12-11): the handbrake locks the rear
+// wheels — they lose grip and step out. A handbrake turn should read as a real
+// oversteer drift, not a clean carve with skid decals: the car pivots sharper
+// than its momentum can follow, so the rear swings out at a visible slip angle.
+// HANDBRAKE_SLIP is the target slip angle while the handbrake + steer are held
+// (radians); HANDBRAKE_SLIDE_RATE is how fast the rear steps out (1/s, the
+// time constant of the slide building). HANDBRAKE_TURN multiplies turn
+// authority while the handbrake is down. Release and normal grip straightens
+// the car back in line.
+const HANDBRAKE_SLIP = 0.5;        // ~29° target slip angle while drifting
+const HANDBRAKE_SLIDE_RATE = 5;    // s^-1 — the rear steps out in ~0.2 s
+const HANDBRAKE_TURN = 1.5;        // turn-authority multiplier, handbrake down
+
 // Lane-indexed following (Phase A of the AI-brain work) — mirrors the
 // server's AI_LANE_* constants in server.py and the lane logic in its
 // update_ai. Cars hold a lateral lane inside the 100 px ring band instead of
@@ -478,8 +491,10 @@ function updatePlayer(scene, local, dt) {
   }
 
   // rolling drag (harsher in sand, light drag on the handbrake so drifts
-  // carry) — a flyer cuts clean air instead of rolling resistance
-  let drag = flying ? FLIGHT_DRAG : handbrake ? 1.2 : terrain === 'sand' ? 1.0 : 0.44;
+  // carry) — a flyer cuts clean air instead of rolling resistance. The
+  // handbrake is lighter than sand (0.7 vs 1.0) so a drift keeps its speed
+  // instead of bogging down mid-corner
+  let drag = flying ? FLIGHT_DRAG : handbrake ? 0.7 : terrain === 'sand' ? 1.0 : 0.44;
   // coasting above ~10 MPH: the car glides instead of bogging down
   if (throttle === 0 && !handbrake && Math.abs(fwd) > 28.6) drag *= 0.4;
   if (noFuel) drag += 1.6;
@@ -521,6 +536,17 @@ function updatePlayer(scene, local, dt) {
   }
 
   const speedAbs = Math.abs(fwd);
+  // HANDBRAKE DRIFT: the rear wheels are locked, so a handbrake turn pivots the
+  // car faster than its momentum can follow — the rear steps out. Drive the
+  // lateral slide toward a target slip angle OPPOSITE the turn (the velocity
+  // lags the heading: oversteer, the rear swinging out) while it is held. The
+  // slide builds at HANDBRAKE_SLIDE_RATE and sits at ~HANDBRAKE_SLIP degrees;
+  // release the handbrake (or the wheel) and the grip decay above pulls it back
+  // in line. Forward motion only — a drift is a forward thing.
+  if (handbrake && steer !== 0 && !spinning && !flying && fwd > 30) {
+    const slipTarget = -steer * Math.abs(fwd) * Math.tan(HANDBRAKE_SLIP);
+    lat += (slipTarget - lat) * Math.min(1, HANDBRAKE_SLIDE_RATE * dt);
+  }
   if (speedAbs > 3 && !spinning) {
     const dir = fwd >= 0 ? 1 : -1;
     // the seat's steering-sensitivity slider (HANDLING panel) scales turn
@@ -545,9 +571,12 @@ function updatePlayer(scene, local, dt) {
     // SILK RIDE corners at the full turn rate — no speed dulling at all.
     // The brake slide multiplies turn authority: a tighter turning radius
     // than steering alone can give at any speed — a boost, not a spin.
-    // DANCE (§14) adds its own 2.5x on top: the floor is greased
+    // DANCE (§14) adds its own 2.5x on top: the floor is greased. The
+    // handbrake adds HANDBRAKE_TURN on top: locking the rear lets the nose
+    // pivot sharper than grip alone — the drift's rotation, not just its slide
     const turnMul = (silk ? 1 : speedDull + charge * (1 - speedDull))
       * (sliding ? 1.25 : 1)
+      * (handbrake ? HANDBRAKE_TURN : 1)
       * (dancing ? 2.5 : 1);
     player.heading += steer * car.turn * sens * Math.min(1, speedAbs / 90) * turnMul * dir * dt;
   } else {
@@ -1544,10 +1573,17 @@ function collideCars(scene, local) {
     if (!mtv) continue;
     if (remote) {
       if (boulderCharging) continue;
-      player.container.x += mtv.x;
-      player.container.y += mtv.y;
+      // mtv pushes the AI box out of the player box (the server's
+      // resolve_contacts uses the same convention: server.py negates it to
+      // escape). The old code added mtv directly — shoving the local car
+      // DEEPER into every remote box it touched; the server pushed half the
+      // depth back and the client shoved the full depth in again each tick,
+      // so the car rode on top of the AI jittering. Flip it: escape along
+      // -mtv, fully out of the box.
       const len = Math.hypot(mtv.x, mtv.y);
-      const ux = mtv.x / len, uy = mtv.y / len;
+      const ux = -mtv.x / len, uy = -mtv.y / len;
+      player.container.x += ux * len;
+      player.container.y += uy * len;
       const dot = player.vx * ux + player.vy * uy;
       if (dot < 0) {
         player.vx -= dot * ux;
@@ -1570,6 +1606,25 @@ function collideCars(scene, local) {
       player.container.y -= mtv.y * 0.5;
       ai.container.x += mtv.x * 0.5;
       ai.container.y += mtv.y * 0.5;
+      // Position alone doesn't separate a sustained contact: with the
+      // throttle held the nose re-penetrates every frame faster than the
+      // half-push resolves it, and the two cars lock together (seen pressed
+      // side-on off the racing line). Kill the player's velocity component
+      // heading INTO the AI — a 1.3x cancel, the same bounce the parked cars
+      // and the fountain use — and kick the struck car away along the
+      // collision normal through its kx/ky knock field (ai.vx/vy are
+      // rebuilt from heading+speed each frame, so the impulse has to ride
+      // the decaying knock channels instead).
+      const ul = Math.hypot(mtv.x, mtv.y);
+      const pux = -mtv.x / ul, puy = -mtv.y / ul;
+      const dot = player.vx * pux + player.vy * puy;
+      if (dot < 0) {
+        player.vx -= dot * pux * 1.3;
+        player.vy -= dot * puy * 1.3;
+      }
+      const kick = Math.min(140, rel * 0.6);
+      ai.kx = (ai.kx || 0) + (mtv.x / ul) * kick;
+      ai.ky = (ai.ky || 0) + (mtv.y / ul) * kick;
       endCharge(scene, local, player);
       if (rel > 80) {
         crash(scene, local, player, rel,
