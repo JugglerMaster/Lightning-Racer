@@ -1,8 +1,8 @@
 # Dust Valley
 
 A top-down browser racing game set in a desert town. Drive a custom roster of
-four cars, patrol the dirt loop, set race/tag modes through a plaza, and play
-with up to 10 drivers online — or offline on one PC with 1+ seats.
+six cars, patrol the dirt loop, set race/tag/dance modes through a plaza, and
+play with up to 10 drivers online — or offline on one PC with 1+ seats.
 
 Built with **Phaser 3.90.0** (loaded from a CDN) plus a small Python server
 that owns the multiplayer sync and AI traffic. No build step, no npm, no
@@ -52,17 +52,18 @@ own car and static collisions locally.
   too.
 - **In-game** — free-roam desert with AI traffic, buildings (gas pump, mechanic
   shop, burger dog), race/tag modes at the fountain plaza.
-- **Fountain plaza menu** — park near the fountain at the plaza (speed <= 45, 2+ online
-  drivers). While open, keys 1-4 (or the relabelled touch 1-4 buttons) select
-  **RACE** (6 gates, 3 laps), **TAG**, **STOP** (end the run) or **RESTART**;
-  hold the interact key (E) for 5 seconds to activate the selected item.
-  While the menu is open the selectors are disabled, the hint shows the
-  reason you cannot activate — e.g. NEED 2+ DRIVERS, STOP AT THE PLAZA,
-  MODE ALREADY RUNNING, or NO MODE RUNNING.
+- **Fountain plaza menu** — park near the fountain at the plaza (speed <= 45).
+  The number keys are the menu: while it is open, pressing **1**…**5** fires
+  **RACE** (6 gates, 3 laps), **TAG**, **STOP** (end the run), **RESTART** or
+  **DANCE** directly — no cursor, no confirm. The HUD shows one strip entry
+  per item with its key, blocked ones dimmed; a blocked press answers with the
+  reason (NEED 2+ DRIVERS, STOP AT THE PLAZA, MODE ALREADY RUNNING, NO MODE
+  RUNNING). RACE/TAG need 2+ online drivers; DANCE works solo. On touch the
+  same items are tappable in the on-screen panel.
 - **Race results** — shown after race/tag runs.
 - **Pause** — RESUME / CONTROLS / EXIT TO MENU.
 - **Touch mode** — analog drive stick + boost/ability/handbrake/interact +
-  top row (car select 1–4, pause, move-reposition, RESET).
+  top row (CYCLE car, pause, move-reposition, RESET).
 
 ### Controls (default bindings)
 
@@ -80,7 +81,7 @@ per panel). Storage key `dustValleyBinds`.
 | Interact | `E` | `F` |
 | Interact (alt) | `Numpad0` | `R` |
 | Car ability | `F` | `G` |
-| Car 1–4 | `1`–`4` (both seats) | `1`–`4` |
+| Car 1–6 | `1`–`6` (both seats) | `1`–`6` |
 | Mute sound | `M` (both seats) | `M` |
 
 The controls panel also shows a steering-sensitivity slider (per-seat, saved
@@ -105,9 +106,11 @@ Touch layout (per-pointerId multi-touch, buttons and analog stick):
 - Bottom-left **analog stick** for throttle/steering (`steerX` / `throttleY`
   axes, passed through the same `DustKeys` polling abstraction as keyboard).
 - Right side **F** (ability) and **BOOST** buttons.
-- Top row: car select 1–4, interact (E), handbrake, pause, **MOVE**
-  (tap to reposition the layout — persisted as `dustValleyTouchLayout`),
-  **RESET**.
+- Top row: **CYCLE** (tap to advance to the next car in the roster — the
+  button shows the car you are driving; like the 1–6 keys, swapping only
+  works parked at the mechanic shop, speed <= 45), interact (E), handbrake,
+  pause, **MOVE** (tap to reposition the layout — persisted as
+  `dustValleyTouchLayout`), **RESET**.
 
 One phone = one seat (Seat 0). Force the overlay on any device with
 `?touch=1`. In a portrait viewport the game area is letterboxed with the touch overlay laid out below it.
@@ -131,9 +134,9 @@ fails the suite on drift):
 
 Abilities fire via the seat's ability bind (`F` seat 0, `G` seat 1),
 or via the touch ability button - not via the car-select keys (`1`-`6`),
-which are car-select buttons outside the fountain menu and act as
-fountain-menu selectors while it is open. Most modes are also reachable
-via the fountain plaza menu.
+which swap cars outside the fountain menu and directly activate the
+matching fountain item while the menu is open. Most modes are also
+reachable via the fountain plaza menu.
 
 ### Other mechanics
 

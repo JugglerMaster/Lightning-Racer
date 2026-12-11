@@ -129,9 +129,11 @@ test('checkpoint pointer: arrow tracks the next gate, hides near it, returns aft
     );
   }
 
-  // ---- start RACE through the fountain menu (default sel 0 = race) ----
+  // ---- start RACE through the fountain menu (key 1 = race) ----
   // The server gates mode requests on being parked at the plaza: teleport
-  // first and let the position sync land before pressing E.
+  // first and let the position sync land. §17: the menu must be open before
+  // the press (a press that arrives early is drained as stale), and the
+  // number key is the activation itself — no E confirm.
   await placeCar(page, 1600, 1200);
   await placeCar(rival, 1620, 1220);
   await page.waitForTimeout(300);
@@ -140,8 +142,8 @@ test('checkpoint pointer: arrow tracks the next gate, hides near it, returns aft
     null, { timeout: 5000 },
   );
   await page.evaluate(() => {
-    DustKeys.setVirtual(0, 'interact', true);
-    DustKeys.setVirtual(0, 'interact', false);
+    DustKeys.setVirtual(0, 'car1', true);
+    DustKeys.setVirtual(0, 'car1', false);
   });
   // stage (cars drive to grid slots) + 3-step countdown; generous timeout
   await page.waitForFunction(

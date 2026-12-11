@@ -18,6 +18,11 @@
       -webkit-tap-highlight-color: transparent;
     }
     html.touch-mode canvas { touch-action: none; }
+    /* §18B: `manipulation` is the one gesture class iOS Safari still honors on
+       elements that claim it — it kills double-tap-zoom on the HUD strip while
+       leaving the pinch-prevention hooks in js/touch.js (gesture* + multi-touch
+       guards) to cover everything else. */
+    html.touch-mode #touchUI { touch-action: manipulation; }
     /* js/touch.js anchors this box to window.visualViewport (left/top/width/
        height inline) so the controls sit in the part of the screen the user
        actually sees — iOS Safari zooms (visualViewport.scale < 1) and shows
@@ -97,6 +102,12 @@
     #tcTop button[data-touch="interact"],
     #tcTop button[data-touch="handbrake"] { width: 56px; }
     #tcTop button[data-touch="move"] { width: 48px; }
+    /* §18: the CYCLE button doubles as the current-car readout, so it's wider
+       than the icon buttons — long names clip with an ellipsis, never wrap */
+    #tcTop button[data-touch="cycle"] {
+      width: auto; min-width: 76px; max-width: 120px; padding: 0 10px;
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
     #tcReset { display: none; width: 56px; }
     /* edit mode: dashed outlines mark draggable icons, RESET appears */
     #touchUI.editing #tcReset { display: block; }
@@ -140,6 +151,7 @@
       #tcTop button[data-touch="interact"],
       #tcTop button[data-touch="handbrake"] { width: 48px; }
       #tcTop button[data-touch="move"] { width: 40px; }
+      #tcTop button[data-touch="cycle"] { min-width: 64px; max-width: 96px; }
       #tcReset { width: 48px; }
       #tcStick {
         width: 96px; height: 96px;
@@ -688,11 +700,15 @@
       font-size: 10px; letter-spacing: 3px; text-align: center;
       color: #f0b060; margin-bottom: 9px;
     }
+    /* touch-only panel (§17): items are tap-to-activate — no selection
+       cursor, no E confirm; :active is the tap feedback */
     #fountainMenu .fm-item {
       display: flex; align-items: center; gap: 9px;
       padding: 4px 7px;
       font-size: 11px; letter-spacing: 1px;
       color: #a89070;
+      pointer-events: auto;
+      cursor: pointer;
     }
     #fountainMenu .fm-item .fm-key {
       width: 17px; height: 17px;
@@ -701,14 +717,9 @@
       border: 1px solid #6d4b37;
       color: #c8b48a;
     }
-    #fountainMenu .fm-item.sel {
+    #fountainMenu .fm-item:active {
       color: #f5dfa0;
       background: rgba(240, 176, 96, 0.16);
-    }
-    #fountainMenu .fm-item.sel .fm-key {
-      background: #f0b060;
-      border-color: #f0b060;
-      color: #1a1410;
     }
     #fountainMenu .fm-hint {
       margin-top: 12px;
@@ -890,12 +901,10 @@
   <div id="touchUI">
     <div id="tcTop">
       <div class="tcRow">
-        <button type="button" data-touch="car1">1</button>
-        <button type="button" data-touch="car2">2</button>
-        <button type="button" data-touch="car3">3</button>
-        <button type="button" data-touch="car4">4</button>
-        <button type="button" data-touch="car5">5</button>
-        <button type="button" data-touch="car6">6</button>
+        <!-- §18: one CYCLE button replaces the six car buttons — each tap
+             advances to the next car (wrapping); the label reads out the car
+             this seat is driving (js/touch.js syncCycleLabel) -->
+        <button type="button" data-touch="cycle" id="tcCycle">CYCLE</button>
         <button type="button" data-touch="reset" id="tcReset">RESET</button>
       </div>
       <div class="tcRow">

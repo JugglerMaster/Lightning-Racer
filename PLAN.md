@@ -1679,7 +1679,7 @@ proper, authenticated command set.
 
 ---
 
-## 17. Fountain & shop selection rework — number-key activation `[ ]`
+## 17. Fountain & shop selection rework — number-key activation `[x]`
 
 Two coupled changes, requested together:
 
@@ -1753,15 +1753,13 @@ Two coupled changes, requested together:
   items (tap = activate directly, no E step), and the six car buttons are
   replaced by a single cycle button — see §18. The keyboard number-key
   activation is unchanged.
-- **Item list rendering**: show all five items with blocked ones dimmed, or
-  only the currently-available ones? Lean all-five-dimmed — it doubles as
-  the key map and matches the panel's information density today.
-- **Arrow keys**: remove entirely (numbers only, per the request), or keep
-  as a secondary navigation that E still confirms for accessibility? Lean
-  remove.
-- **Shop scope**: shop keeps 1-6 instant swap + E-to-repair untouched, and
-  only inherits the new prompt styling? Or does the shop also move onto the
-  shared strip component? Lean styling-only for the shop.
+- ~~**Item list rendering**~~ — **resolved 2026-12-11 (user)**: all five
+  items always shown, blocked ones dimmed — the strip doubles as the key map.
+- ~~**Arrow keys**~~ — **resolved 2026-12-11 (user)**: removed entirely;
+  numbers only, no E confirm anywhere at the fountain.
+- ~~**Shop scope**~~ — **resolved 2026-12-11 (user)**: shop keeps 1-6 instant
+  swap + E-to-repair untouched and only inherits the new prompt styling
+  (shared strip renderer + plate), as leaned.
 
 ### Build sketch
 
@@ -1779,7 +1777,7 @@ Two coupled changes, requested together:
 
 ---
 
-## 18. Touch fixes — car-switch toggle + zoom lock `[ ]`
+## 18. Touch fixes — car-switch toggle + zoom lock `[x]`
 
 Two touch problems reported by the user (2026-12-11), both from driving on
 a phone:

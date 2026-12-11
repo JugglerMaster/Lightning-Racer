@@ -24,6 +24,18 @@ const US = 1 / UI;
 // per layout px, so glyphs land sharp instead of fuzzy magnified
 // (PLAN §15 / RESOLUTION-PLAN.md).
 const HUD_FONT = 'RacerHud, monospace';
+// Service prompts (§17) use the DOM furniture's monospace UI stack — the
+// join panel / fountain panel / vvp strip family — instead of the gauge
+// pixel font: crisper at the smaller service-prompt size and consistent
+// with the panels the prompts sit under.
+const UI_FONT = "ui-monospace, 'Cascadia Mono', Consolas, monospace";
+// Service-plate palette (§17): the fountain panel's plate, shared by every
+// service prompt — rounded dark plate, hairline border, soft shadow.
+const PLATE_FILL = 0x1a1410;   // rgba(26,20,16,0.92)
+const PLATE_BORDER = 0xc8b48a;
+const PLATE_SHADOW = 0x0d0a07;
+const STRIP_READY = '#f5dfa0';
+const STRIP_DIM = '#8a7a62';
 // Text shadow: keeps every glyph legible over sand / sky / night tints.
 const HUD_SHADOW = { color: '#14100a', blur: 0, offsetX: 1, offsetY: 1 };
 // dark chip behind the bottom-left label column so small glyphs stay
@@ -98,14 +110,14 @@ function createHud(scene, seat, twoPlayer) {
         gaugeCx: 44, gaugeCy: 330, gaugeR: 34,
         speedY: 326, speedSize: 12, mphY: 341, mphSize: 6,
         barX: 88, barW: 200, pctSize: 6,
-        promptX: 160, promptSize: 9,
+        promptX: 160, promptSize: 8,
         popupX: 160, popupSize: 10,
       }
     : {
         gaugeCx: 58, gaugeCy: 328, gaugeR: 42,
         speedY: 324, speedSize: 14, mphY: 343, mphSize: 7,
         barX: 112, barW: 150, pctSize: 6,
-        promptX: 320, promptSize: 10,
+        promptX: 320, promptSize: 8,
         popupX: 320, popupSize: 12,
       };
   if (touch) {
@@ -151,10 +163,60 @@ function createHud(scene, seat, twoPlayer) {
     fontFamily: HUD_FONT, fontSize: L.mphSize + 'px', color: '#c8b48a', align: 'center', shadow: HUD_SHADOW,
   }).setOrigin(0.5).setScrollFactor(0).setDepth(101).setScale(US);
 
+  // Service prompt line (§17): restyled onto the shared plate — UI monospace
+  // stack at the smaller service size, no inline background; the rounded dark
+  // plate is drawn behind it on gfx (see updateHud) so prompt and strip share
+  // one renderer.
   hud.promptText = scene.add.text(OX + L.promptX, OY + 376, '', {
-    fontFamily: HUD_FONT, fontSize: L.promptSize + 'px', color: '#f0e2c0', align: 'center', shadow: HUD_SHADOW,
-    backgroundColor: 'rgba(26,20,16,0.72)', padding: { x: 5, y: 2 },
+    fontFamily: UI_FONT, fontSize: L.promptSize + 'px', color: '#f0e2c0', align: 'center', shadow: HUD_SHADOW,
   }).setOrigin(0.5).setScrollFactor(0).setDepth(120).setScale(US);
+
+  // ---- service action strip (§17): the fountain's number-key menu lives on
+  // the same footing as the shop prompt — one crisp line of per-item Texts,
+  // blocked items dimmed instead of vanishing (the strip doubles as the key
+  // map). setServiceStrip(null) hides it; main.js drives it from the fountain
+  // menu and nothing else (for now). ----
+  hud.stripTexts = [];
+  hud.stripState = null; // entries or null — probes read this
+  const mkStripText = () => scene.add.text(OX + L.promptX, OY + 376, '', {
+    fontFamily: UI_FONT, fontSize: L.promptSize + 'px', color: STRIP_READY, shadow: HUD_SHADOW,
+  }).setOrigin(0, 0.5).setScrollFactor(0).setDepth(120).setScale(US).setVisible(false);
+  hud.setServiceStrip = (entries) => {
+    hud.stripState = entries && entries.length ? entries : null;
+    if (!hud.stripState) {
+      for (const t of hud.stripTexts) t.setVisible(false);
+      return;
+    }
+    while (hud.stripTexts.length < hud.stripState.length) {
+      const t = mkStripText();
+      hud.stripTexts.push(t);
+      hud.objects.push(t);
+    }
+    // t.width / t.height are the raw texture sizes — the UI-scaled font makes
+    // them UI x layout units — so every span here scales back by US to lay
+    // out in the same layout space gfx draws the plate in
+    const GAP = 5;
+    let total = 0;
+    for (let i = 0; i < hud.stripState.length; i++) {
+      const t = hud.stripTexts[i];
+      const entry = hud.stripState[i];
+      if (t.__txt !== entry.text) { t.__txt = entry.text; t.setText(entry.text); }
+      t.setVisible(true);
+      const col = entry.ready ? STRIP_READY : STRIP_DIM;
+      if (t.__col !== col) { t.__col = col; t.setColor(col); }
+      total += t.width * US;
+    }
+    total += GAP * (hud.stripState.length - 1);
+    let x = L.promptX - total / 2;
+    for (let i = 0; i < hud.stripState.length; i++) {
+      const t = hud.stripTexts[i];
+      t.setPosition(OX + x, OY + 376);
+      x += t.width * US + GAP;
+    }
+    for (let i = hud.stripState.length; i < hud.stripTexts.length; i++) {
+      hud.stripTexts[i].setVisible(false);
+    }
+  };
 
   // touch: pushed below the top-left button row instead of the top-center
   hud.popupText = scene.add.text(OX + L.popupX, OY + (touch ? 64 : 26), '', {
@@ -248,6 +310,11 @@ function createHud(scene, seat, twoPlayer) {
 
 function setHudVisible(hud, visible) {
   for (const o of hud.objects) o.setVisible(visible);
+  // strip entries own their own visibility: un-hiding everything must not
+  // resurrect a strip the fountain menu already closed
+  if (hud.stripTexts && !hud.stripState) {
+    for (const t of hud.stripTexts) t.setVisible(false);
+  }
 }
 
 function showHudPopup(hud, msg) {
@@ -570,6 +637,39 @@ function updateHud(hud, local, traffic, dt, remotes, netInfo) {
 
   hud.promptText.setText(hud.prompt || '');
   hud.promptText.setVisible(!!hud.prompt);
+
+  // ---- service plate (§17): one renderer behind every service prompt — the
+  // shop/pump/burger/tow line and the fountain strip share the same rounded
+  // dark plate with a hairline border and a soft drop shadow, so the two can
+  // never drift apart. Drawn on gfx (depth 100), under the depth-120 text. ----
+  const stripOn = !!(hud.stripState && hud.stripState.length);
+  if (hud.prompt || stripOn) {
+    let pcx, pw, ph;
+    if (hud.prompt) {
+      pcx = L.promptX;
+      pw = hud.promptText.width * US + 16;
+      ph = hud.promptText.height * US + 8;
+    } else {
+      let lo = Infinity, hi = -Infinity, th = 0;
+      for (const t of hud.stripTexts) {
+        if (!t.visible) continue;
+        const x0 = t.x - hud.ox;
+        lo = Math.min(lo, x0);
+        hi = Math.max(hi, x0 + t.width * US);
+        th = Math.max(th, t.height * US);
+      }
+      pcx = (lo + hi) / 2;
+      pw = hi - lo + 16;
+      ph = th + 8;
+    }
+    const px = pcx - pw / 2, py = 376 - ph / 2;
+    g.fillStyle(PLATE_SHADOW, 0.5);
+    g.fillRoundedRect(px + 2, py + 3, pw, ph, 5);
+    g.fillStyle(PLATE_FILL, 0.92);
+    g.fillRoundedRect(px, py, pw, ph, 5);
+    g.lineStyle(1, PLATE_BORDER, 0.9);
+    g.strokeRoundedRect(px + 0.5, py + 0.5, pw - 1, ph - 1, 4.5);
+  }
 
   if (hud.onlineText) {
     if (netInfo) {

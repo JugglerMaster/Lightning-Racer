@@ -34,6 +34,7 @@ const DustTouch = (() => {
   let layout = loadLayout();
   let editing = false;
   let drag = null; // { el, id, sx, sy, ox, oy, moved }
+  let zoomWarned = false; // pinch-zoom slip-through told the player once
 
   function uiEl() {
     return document.getElementById('touchUI');
@@ -202,7 +203,58 @@ const DustTouch = (() => {
   function onViewportChange() {
     syncViewport();
     reclampLayout();
+    // zoom slipped through prevention (accessibility zoom, exotic builds):
+    // there is no public API to reset iOS zoom, so heal immediately instead
+    // of waiting for the rAF pass, and tell the player what happened
+    const vv = window.visualViewport;
+    if (vv && vv.scale > 1.05) {
+      healOverflow();
+      if (!zoomWarned) {
+        zoomWarned = true;
+        hint('PINCH-ZOOM BLOCKED — CONTROLS REALIGNED');
+      }
+    }
     scheduleHeal();
+  }
+
+  // ---- pinch-zoom prevention (§18B): the viewport meta's maximum-scale /
+  // user-scalable=no has been ignored by iOS Safari since iOS 10 and Android
+  // Chrome force-zooms anyway; touch-action: none (set on html/body in
+  // touch-mode) blocks pan and scroll but not the browser's pinch gesture on
+  // every build. Block the gesture itself, before it applies:
+  //   - WebKit's gesture* events fire before the zoom is applied — cancel them;
+  //   - multi-finger touches are never game input (one finger per control,
+  //     and the stick/buttons track their own pointers), so a second finger
+  //     landing is a zoom attempt — cancel its touch events;
+  //   - two quick taps in the same spot are a double-tap-zoom attempt — the
+  //     second tap's default is cancelled (touch-action: manipulation already
+  //     removes most of it; this catches builds that ignore that too).
+  // Pointer events are untouched by all of this (they fire before touchstart
+  // and aren't cancelled by it), so single-finger controls keep working. ----
+
+  function bindZoomPrevention() {
+    for (const name of ['gesturestart', 'gesturechange', 'gestureend']) {
+      document.addEventListener(name, (e) => e.preventDefault());
+    }
+    const multi = (e) => { if (e.touches.length > 1) e.preventDefault(); };
+    document.addEventListener('touchstart', multi, { passive: false });
+    document.addEventListener('touchmove', multi, { passive: false });
+    let lastTapT = 0, lastTapX = 0, lastTapY = 0;
+    document.addEventListener('touchend', (e) => {
+      const t = e.changedTouches && e.changedTouches[0];
+      if (!t) { lastTapT = 0; return; }
+      const now = performance.now();
+      const dbl = now - lastTapT < 350
+        && Math.abs(t.clientX - lastTapX) < 30 && Math.abs(t.clientY - lastTapY) < 30;
+      if (dbl) {
+        e.preventDefault();
+        lastTapT = 0;
+      } else {
+        lastTapT = now;
+        lastTapX = t.clientX;
+        lastTapY = t.clientY;
+      }
+    }, { passive: false });
   }
 
   // ---- drag-to-move (edit mode) ----
@@ -365,6 +417,76 @@ const DustTouch = (() => {
     el.addEventListener('lostpointercapture', release);
   }
 
+  // ---- CYCLE: one button replaces the six car buttons (§18). Each tap
+  // advances to the next car in the roster (wrapping) through the same
+  // switchCar path the number keys use — same shop gating (parked at the
+  // mechanic, speed <= 45), same popup / net setCar / engine sound. The label
+  // reads out the car this seat is driving, so the tap target doubles as the
+  // roster readout; keyboard swaps keep it honest via main.js. ----
+
+  function cycleTap() {
+    const s = scene();
+    if (!s || !s.locals || joinVisible()) return;
+    const local = s.locals[SEAT];
+    if (!local || !local.roster || !local.roster.length || !local.player) return;
+    const player = local.player;
+    const speed = player.speed || 0;
+    const mech = typeof INTERACT !== 'undefined' && INTERACT.mechanic;
+    const nearMech = !!mech
+      && Math.hypot(player.container.x - mech.x, player.container.y - mech.y) < mech.r;
+    if (!nearMech || speed > 45) {
+      // same refusal the keyboard path gives: the shop gate is the shop gate
+      hint(nearMech ? 'STOP AT THE SHOP' : 'SWAP CARS AT THE MECHANIC SHOP');
+      return;
+    }
+    const next = (local.current + 1) % local.roster.length;
+    if (!window.switchCar || !switchCar(s, local, next)) return;
+    if (local.net) local.net.setCar(local.roster[next].key);
+    if (s.showPopup) s.showPopup('NOW DRIVING ' + local.roster[next].name.toUpperCase(), SEAT);
+    syncCycleLabel();
+  }
+
+  // keep the CYCLE readout in sync with the car this seat drives
+  function syncCycleLabel() {
+    const ui = uiEl();
+    if (!ui) return;
+    const btn = ui.querySelector('[data-touch="cycle"]');
+    if (!btn) return;
+    const s = scene();
+    const local = s && s.locals ? s.locals[SEAT] : null;
+    const car = local && local.roster ? local.roster[local.current] : null;
+    btn.textContent = car ? car.name.toUpperCase() : 'CYCLE';
+  }
+
+  function bindCycle(el) {
+    let downId = null;
+    el.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      if (editing) { startDrag(el, e); return; }
+      try { el.setPointerCapture(e.pointerId); } catch (err) { /* synthetic events */ }
+      downId = e.pointerId;
+      el.classList.add('on');
+    });
+    const release = (e) => {
+      if (drag && drag.el === el) { endDrag(e); return; }
+      el.classList.remove('on');
+      if (e.pointerId !== downId) return;
+      downId = null;
+      // fires on press-and-release over the button, not on landing: a stray
+      // thumb that slides across the row shouldn't swap the car
+      cycleTap();
+    };
+    const cancel = (e) => {
+      if (drag && drag.el === el) { endDrag(e); return; }
+      el.classList.remove('on');
+      downId = null;
+    };
+    el.addEventListener('pointerup', release);
+    el.addEventListener('pointercancel', cancel);
+    // capture lost without an up (browser took the pointer back): no tap
+    el.addEventListener('lostpointercapture', cancel);
+  }
+
   // ---- MOVE / DONE: tap outside edit mode to enter, tap (no drag) inside to
   // leave; dragging it moves it like any other icon ----
 
@@ -449,6 +571,9 @@ const DustTouch = (() => {
     syncViewport();
     reclampLayout();
     scheduleHeal();
+    // the CYCLE readout follows the seat's current car (§18) — re-sync when
+    // the controls appear (join / rejoin can change the roster pick)
+    syncCycleLabel();
     // iOS settles toolbar / zoom state a beat after the join panel hides —
     // re-check once more on a delay
     setTimeout(scheduleHeal, 400);
@@ -472,11 +597,13 @@ const DustTouch = (() => {
       const action = el.getAttribute('data-touch');
       if (action === 'stick') bindStick(el);
       else if (action === 'pause') bindTap(el, action);
+      else if (action === 'cycle') bindCycle(el);
       else if (action === 'move') bindMove(el);
       else if (action === 'reset') bindReset(el);
       else bindHold(el, action);
       el.addEventListener('pointermove', moveDrag);
     }
+    bindZoomPrevention();
     applyLayout();
     syncViewport();
     scheduleHeal();
@@ -507,7 +634,7 @@ const DustTouch = (() => {
   }
 
   return {
-    enabled, refresh, clearAll,
+    enabled, refresh, clearAll, syncCycleLabel,
     isEditing: () => editing,
     layout: () => layout,
   };

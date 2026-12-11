@@ -395,34 +395,37 @@ function buildWorld(scene) {
 
 const FM_LABELS = ['RACE', 'TAG', 'STOP', 'RESTART', 'DANCE'];
 
-// the touch overlay's 1-6 buttons double as menu selectors while the panel
-// is open — relabel them so the mapping is obvious on a phone. The fountain
-// menu keeps 1-5 mode selectors (DANCE joined in §14); the sixth button goes
-// inert (blank) while the panel is open and its presses are drained in
-// updateFountainMenu
-function relabelTouchCars(open) {
-  if (!document.documentElement.classList.contains('touch-mode')) return;
-  const labels = open ? ['RACE', 'TAG', 'STOP', 'RST', 'DNC', ''] : ['1', '2', '3', '4', '5', '6'];
-  for (let i = 0; i < 6; i++) {
-    const el = document.querySelector('[data-touch="car' + (i + 1) + '"]');
-    if (el) el.textContent = labels[i];
+// Touch interface for the fountain (§17/§18): the DOM panel is the touch
+// player's menu — items are tap-to-activate, a tap fires the item through the
+// same gating as the number keys (no selection cursor, no E confirm). The
+// panel stays hidden for keyboard play, which gets the shared HUD strip
+// instead; binding is idempotent so the first render wires it up once.
+function bindFountainPanel(scene, el) {
+  if (el.dataset.fmBound) return;
+  el.dataset.fmBound = '1';
+  const items = el.querySelectorAll('.fm-item');
+  for (let i = 0; i < items.length; i++) {
+    items[i].addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      const local = scene.locals.find((l) => l.fmOpen);
+      if (local) fireFountainItem(scene, local, i, scene.huds[local.seat]);
+    });
   }
 }
 
-// one shared DOM panel: it mirrors the first seat whose menu is open
+// one shared DOM panel, touch only: it mirrors the first seat whose menu is
+// open and shows the latest refusal hint
 function renderFountainMenu(scene) {
   const el = document.getElementById('fountainMenu');
   if (!el) return;
-  const local = scene.locals.find((l) => l.fmOpen);
+  bindFountainPanel(scene, el);
+  const touchMode = document.documentElement.classList.contains('touch-mode');
+  const local = touchMode ? scene.locals.find((l) => l.fmOpen) : null;
   if (!local) {
     el.classList.add('hidden');
     return;
   }
   el.classList.remove('hidden');
-  const items = el.querySelectorAll('.fm-item');
-  for (let i = 0; i < items.length; i++) {
-    items[i].classList.toggle('sel', i === local.fmSel);
-  }
   const hint = el.querySelector('.fm-hint');
   if (hint && hint.textContent !== local.fmHint) hint.textContent = local.fmHint;
 }
@@ -430,7 +433,8 @@ function renderFountainMenu(scene) {
 function closeFountainMenu(scene, local) {
   if (!local.fmOpen) return;
   local.fmOpen = false;
-  relabelTouchCars(false);
+  const hud = scene.huds[local.seat];
+  if (hud) hud.setServiceStrip(null);
   renderFountainMenu(scene);
 }
 
@@ -544,6 +548,65 @@ function renderRaceResults(scene) {
   el.classList.remove('hidden');
 }
 
+// Fountain item gating (§17) — the one source of truth for the number-key
+// presses, the touch panel taps, the autopilot's aiCmd.fmAction and the HUD
+// strip dimming. Returns { ready, action, kind } when the item can fire, or
+// { hint } with the refusal reason when it can't. Gating is exactly what the
+// selection-menu era had: stopped <= 45, online >= 2 for race/tag/restart,
+// mode-state checks, and the solo-OK stop/dance rules (§14).
+function fountainItemState(scene, local, i, stopped, online, modeActive, dancing) {
+  if (i === 2) {
+    // STOP ends whatever is running — and unlike starting a mode it never
+    // needed a second driver: a solo dancer must always be able to call the
+    // party off (§14), so it sits ahead of the online gate
+    if (!stopped) return { hint: 'STOP AT THE PLAZA' };
+    if (!modeActive) return { hint: 'NO MODE RUNNING' };
+    return { ready: true, action: 'stop', kind: null };
+  }
+  if (i === 4) {
+    // DANCE (§14) is the one mode that works solo — the party needs no second
+    // driver — and pressing DANCE again ends it
+    if (!stopped) return { hint: 'STOP AT THE PLAZA' };
+    if (modeActive && !dancing) return { hint: 'MODE ALREADY RUNNING' };
+    return { ready: true, action: dancing ? 'stop' : 'start', kind: 'dance' };
+  }
+  if (online < 2) return { hint: 'NEED 2+ DRIVERS' };
+  if (!stopped) return { hint: 'STOP AT THE PLAZA' };
+  if (i <= 1 && modeActive) return { hint: 'MODE ALREADY RUNNING' };
+  if (i >= 2 && !modeActive) return { hint: 'NO MODE RUNNING' };
+  if (i === 3) return { ready: true, action: 'restart', kind: null };
+  return { ready: true, action: 'start', kind: i === 0 ? 'race' : 'tag' };
+}
+
+// One activation path for every caller: number keys (keyboard), panel taps
+// (touch) and the autopilot's aiCmd.fmAction. The number key IS the selection
+// and the activation (§17) — no cursor, no E confirm. Blocked presses are
+// refused with the reason + a low blip and never queue up.
+function fireFountainItem(scene, local, i, hud) {
+  const speed = local.player.speed || 0;
+  const stopped = speed <= 45;
+  const online = local.net && local.net.joined ? local.net.online : 0;
+  const modeActive = !!scene.modeInfo;
+  const dancing = modeActive && scene.modeInfo.kind === 'dance';
+  const st = fountainItemState(scene, local, i, stopped, online, modeActive, dancing);
+  if (!st.ready) {
+    local.fmHint = st.hint;
+    if (window.DustAudio) DustAudio.blip(240, { level: 0.12, duration: 0.09 });
+    if (hud) showHudPopup(hud, st.hint);
+    renderFountainMenu(scene);
+    return false;
+  }
+  local.fmOpen = false;
+  local.fmCooldown = 2;
+  local.fmHint = ''; // a fired item leaves no stale refusal behind
+  if (hud) hud.setServiceStrip(null);
+  renderFountainMenu(scene);
+  const net = local.net;
+  if (net) net.sendMode(st.action, st.kind);
+  if (window.DustAudio) DustAudio.blip(880, { level: 0.3, duration: 0.2 });
+  return true;
+}
+
 function updateFountainMenu(scene, local, dt, speed, hud) {
   const inp = local.input;
 
@@ -555,102 +618,58 @@ function updateFountainMenu(scene, local, dt, speed, hud) {
       return;
     }
     local.fmOpen = true;
+    local.fmHint = '';
     // drain any interact press that landed before the panel opened — a driver
-    // who walks up already holding E must not fire the selected item the
-    // instant the menu appears
+    // who walks up already holding E must not fire an item the instant the
+    // menu appears (E no longer activates anything at all, §17)
     inp.pressed('interact');
     inp.pressed('interactAlt');
-    relabelTouchCars(true);
   }
 
-  // keys 1-5 select menu items — the shop's press-drain is skipped while the
-  // menu is open, so these presses arrive here
-  const carKeys = ['car1', 'car2', 'car3', 'car4', 'car5'];
-  for (let i = 0; i < carKeys.length; i++) {
-    if (inp.pressed(carKeys[i]) && local.fmSel !== i) {
-      local.fmSel = i;
-      if (window.DustAudio) DustAudio.blip(560 + i * 70, { level: 0.14, duration: 0.05 });
-    }
-  }
-  // the sixth key isn't a menu selector — drain it so the press can't leak
-  // out and swap cars the moment the menu closes
-  inp.pressed('car6');
-
-  const binds = DustKeys.bindsFor(local.seat);
-  const interactName = prettyKeyName(binds.interact.code);
   const stopped = speed <= 45;
   const online = local.net && local.net.joined ? local.net.online : 0;
   const modeActive = !!scene.modeInfo;
-  const sel = local.fmSel;
-
-  let hint;
-  let canActivate = false;
   const dancing = modeActive && scene.modeInfo.kind === 'dance';
-  if (sel === 2) {
-    // STOP ends whatever is running — and unlike starting a mode it never
-    // needed a second driver: a solo dancer must always be able to call the
-    // party off (§14), so it sits ahead of the online gate
-    if (!stopped) {
-      hint = 'STOP AT THE PLAZA';
-    } else if (!modeActive) {
-      hint = 'NO MODE RUNNING';
-    } else {
-      hint = 'PRESS ' + interactName + ' — STOP';
-      canActivate = true;
-    }
-  } else if (sel === 4) {
-    // DANCE (§14) is the one mode that works solo — the party needs no second
-    // driver — and pressing DANCE again ends it
-    if (!stopped) {
-      hint = 'STOP AT THE PLAZA';
-    } else if (modeActive && !dancing) {
-      hint = 'MODE ALREADY RUNNING';
-    } else {
-      hint = 'PRESS ' + interactName + (dancing ? ' — END DANCE' : ' — DANCE');
-      canActivate = true;
-    }
-  } else if (online < 2) {
-    // MP-only: a solo driver at the fountain gets the refusal, not a mode
-    hint = 'NEED 2+ DRIVERS';
-  } else if (!stopped) {
-    hint = 'STOP AT THE PLAZA';
-  } else if (sel <= 1 && modeActive) {
-    hint = 'MODE ALREADY RUNNING';
-  } else if (sel >= 2 && !modeActive) {
-    hint = 'NO MODE RUNNING';
-  } else {
-    hint = 'PRESS ' + interactName + ' — ' + FM_LABELS[sel];
-    canActivate = true;
+
+  // autopilot hook: the AI driver picks the action itself instead of holding
+  // interact (js/autopilot.js writes aiCmd.fmAction when it stops here)
+  if (local.aiCmd && local.aiCmd.fmAction && local.fmOpen) {
+    const idx = FM_LABELS.indexOf(String(local.aiCmd.fmAction).toUpperCase());
+    local.aiCmd.fmAction = null;
+    if (idx >= 0) fireFountainItem(scene, local, idx, hud);
   }
 
-  // §6.2: a fresh interact press activates the selected item — no hold.
-  // The press is drained even when activation is blocked (solo driver, moving,
-  // mode already running) so a blocked press can't queue up and fire later.
-  const pInteract = inp.pressed('interact');
-  const pAlt = inp.pressed('interactAlt');
-  if ((pInteract || pAlt || !!(local.aiCmd && local.aiCmd.interact)) && canActivate) {
-    local.fmOpen = false;
-    local.fmCooldown = 2;
-    relabelTouchCars(false);
-    renderFountainMenu(scene);
-    const net = local.net;
-    if (net) {
-      // sel 4 (DANCE) doubles as the off switch: pressing it while the party
-      // is up sends stop, same as the STOP entry (§14)
-      const action = sel === 2 ? 'stop'
-        : sel === 3 ? 'restart'
-          : sel === 4 ? (dancing ? 'stop' : 'start') : 'start';
-      net.sendMode(
-        action,
-        sel === 0 ? 'race' : sel === 1 ? 'tag' : sel === 4 ? 'dance' : null
-      );
-    }
-    if (window.DustAudio) DustAudio.blip(880, { level: 0.3, duration: 0.2 });
+  // keys 1-5 fire items directly (§17): the press is the selection and the
+  // activation. Every press is drained even after one fired — a second key in
+  // the same frame must not leak its press into the queue and fire when the
+  // menu next opens. The sixth key isn't a menu item: drain it so it can't
+  // leak out and swap cars the moment the menu closes
+  for (let i = 0; i < 5; i++) {
+    const p = inp.pressed('car' + (i + 1));
+    if (p && local.fmOpen) fireFountainItem(scene, local, i, hud);
+  }
+  inp.pressed('car6');
+  if (!local.fmOpen) return;
+
+  // keyboard footing (§17): the strip is this seat's menu — every item listed
+  // with its own number key, blocked ones dimmed, doubling as the key map.
+  // Touch players get the tappable DOM panel instead (renderFountainMenu),
+  // where number keys mean nothing
+  if (document.documentElement.classList.contains('touch-mode')) {
+    hud.setServiceStrip(null);
     return;
   }
-
-  local.fmHint = hint;
-  renderFountainMenu(scene);
+  const binds = DustKeys.bindsFor(local.seat);
+  const entries = [];
+  for (let i = 0; i < 5; i++) {
+    if (i > 0) entries.push({ text: ' · ', ready: false });
+    const st = fountainItemState(scene, local, i, stopped, online, modeActive, dancing);
+    entries.push({
+      text: prettyKeyName(binds['car' + (i + 1)].code) + ' ' + FM_LABELS[i],
+      ready: !!st.ready,
+    });
+  }
+  hud.setServiceStrip(entries);
 }
 
 function handleInteractions(scene, local, dt) {
@@ -756,18 +775,27 @@ function handleInteractions(scene, local, dt) {
           if (scene.showPopup) {
             scene.showPopup('NOW DRIVING ' + local.roster[i].name.toUpperCase(), local.seat);
           }
+          // keep the touch CYCLE readout honest when a keyboard swap moves
+          // the car (§18: the button shows the car this seat is driving)
+          if (window.DustTouch && DustTouch.syncCycleLabel) DustTouch.syncCycleLabel();
         }
       }
     }
 
     if (!repairing) {
       // one line: the car list moved onto the showroom floor (number above,
-      // name below each display car — see createParkedCars)
-      const swapKeys = carKeys.map((a) => prettyKeyName(binds[a].code)).join(' / ');
-      const swapRange = carKeys.length === 6 && carKeys[0] === 'Digit1'
-        && carKeys[5] === 'Digit6' ? '1-6' : swapKeys;
-      hud.prompt = 'PRESS ' + swapRange + ' TO SWAP CARS - '
-        + interactName + ' TO REPAIR';
+      // name below each display car — see createParkedCars). Touch swaps with
+      // the CYCLE button instead of 1-6 (§18) — the prompt names it, and the
+      // button itself reads out the car this seat is driving.
+      if (document.documentElement.classList.contains('touch-mode')) {
+        hud.prompt = 'TAP CYCLE TO SWAP CARS - ' + interactName + ' TO REPAIR';
+      } else {
+        const swapKeys = carKeys.map((a) => prettyKeyName(binds[a].code)).join(' / ');
+        const swapRange = carKeys.length === 6 && carKeys[0] === 'Digit1'
+          && carKeys[5] === 'Digit6' ? '1-6' : swapKeys;
+        hud.prompt = 'PRESS ' + swapRange + ' TO SWAP CARS - '
+          + interactName + ' TO REPAIR';
+      }
     }
     return;
   }
@@ -817,7 +845,10 @@ function updateProximity(scene, local) {
   }
   if (closest && closest.repair && !local.garageHintShown) {
     local.garageHintShown = true;
-    showHudPopup(hud, 'PRESS 1-6 TO SWAP CARS - E TO REPAIR');
+    // touch swaps with the CYCLE button, not number keys (§18)
+    showHudPopup(hud, document.documentElement.classList.contains('touch-mode')
+      ? 'TAP CYCLE TO SWAP CARS - E TO REPAIR'
+      : 'PRESS 1-6 TO SWAP CARS - E TO REPAIR');
   }
 }
 

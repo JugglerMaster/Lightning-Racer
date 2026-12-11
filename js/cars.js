@@ -174,10 +174,10 @@ function createLocal(scene, seat) {
     player: null,
     input: null,
     net: null,
-    // fountain plaza menu (§6.2): open flag, selected slot, rendered hint,
-    // and a short reopen cooldown after a successful activation (the server
-    // takes a beat to answer)
-    fmOpen: false, fmSel: 0, fmHint: '', fmCooldown: 0,
+    // fountain plaza menu (§6.2/§17): open flag, rendered hint (last
+    // refusal reason), and a short reopen cooldown after a successful
+    // activation (the server takes a beat to answer)
+    fmOpen: false, fmHint: '', fmCooldown: 0,
     // race staging (§6.3): the AI convoy driver holds this seat's pedals
     staging: false, stageTarget: null, stageIndex: 0, stageStuck: 0,
   };

@@ -121,13 +121,26 @@ async function placeCar(page, x, y) {
   }, { x, y });
 }
 
-// select menu item idx (0-based; DANCE is 4 / key 5) and wait for the hint
-async function selectItem(page, idx) {
+// Fire fountain item idx (0-based; DANCE is 4 / key 5) with its number key —
+// §17: the press is the selection and the activation, no E confirm. Returns
+// the seat's fmHint: a blocked press leaves the refusal reason there, a fired
+// item closes the menu (hint stays '').
+async function fireItem(page, idx) {
   await tap(page, 'car' + (idx + 1));
   await page.waitForTimeout(150);
   return page.evaluate(
-    (i) => window.dustValley.scene.scenes[0].locals[0].fmHint, idx,
+    () => window.dustValley.scene.scenes[0].locals[0].fmHint,
   );
+}
+
+// The HUD service strip (§17): one entry per menu item, each carrying its own
+// number key, blocked items dimmed (ready: false); ' · ' separators between.
+async function readStrip(page) {
+  return page.evaluate(() => {
+    const s = window.dustValley.scene.scenes[0];
+    const st = s.huds[0].stripState;
+    return st ? st.map((e) => ({ text: e.text, ready: e.ready })) : null;
+  });
 }
 
 // snapshot of everything the probe asserts about the party state
@@ -142,12 +155,6 @@ async function partyState(page) {
       music: window.DustAudio ? window.DustAudio.musicPlaying : null,
       strobe: s.danceGlow ? s.danceGlow.visible : null,
       lamp: !!(s.locals[0] && s.locals[0].danceLight),
-      menuItems: document.querySelectorAll('#fountainMenu .fm-item').length,
-      menuLabel: (() => {
-        const items = document.querySelectorAll('#fountainMenu .fm-item');
-        const last = items[items.length - 1];
-        return last ? last.textContent.trim() : null;
-      })(),
     };
   });
 }
@@ -245,19 +252,24 @@ test('dance probe: solo menu start, banner, music, strobe, sand handling, DANCE-
   expect(before.strobe, 'fountain strobe dark before the probe starts').toBe(false);
 
   // ---- phase 1: start DANCE through the fountain menu, solo ----
-  // the panel must exist with the fifth entry before anything is selected
+  // the menu is the HUD strip now (§17): five entries with their number keys,
+  // blocked ones dimmed instead of vanishing
   await parkAtFountain(page);
-  expect(before.menuItems, 'menu carries 5 entries (RACE/TAG/STOP/RESTART/DANCE)').toBe(5);
-  expect(before.menuLabel, 'the fifth entry is DANCE').toContain('DANCE');
+  const strip = await readStrip(page);
+  expect(strip, 'the strip is the fountain menu').not.toBeNull();
+  const entries = strip.filter((e) => e.text !== ' · ');
+  expect(entries.length, 'menu carries 5 entries (RACE/TAG/STOP/RESTART/DANCE)').toBe(5);
+  expect(entries[0].text, 'first entry carries its number key').toBe('1 RACE');
+  expect(entries[4].text, 'the fifth entry is DANCE').toContain('DANCE');
+  // solo at the plaza: only DANCE is ready — the NEED 2+ DRIVERS refusal never
+  // fires for the party (§14), and STOP has no mode to end
+  expect(entries[4].ready, 'solo driver may start DANCE').toBe(true);
+  expect(entries[0].ready, 'RACE needs 2+ drivers').toBe(false);
+  expect(entries[2].ready, 'STOP needs a running mode').toBe(false);
 
-  // select DANCE (key 5): solo at the plaza gets the activate hint — the
-  // NEED 2+ DRIVERS refusal never fires for the party (§14)
-  const hint = await selectItem(page, 4);
-  expect(hint).toMatch(/DANCE/);
-  expect(hint, 'solo driver may activate DANCE').not.toMatch(/NEED 2\+/);
-
-  // one E press fires it; the server broadcasts the mode flag
-  await tap(page, 'interact');
+  // the number key IS the activation — DANCE (key 5) fires it directly;
+  // the server broadcasts the mode flag
+  await fireItem(page, 4);
   await page.waitForFunction(
     () => {
       const s = window.dustValley.scene.scenes[0];
@@ -294,15 +306,12 @@ test('dance probe: solo menu start, banner, music, strobe, sand handling, DANCE-
 
   // ---- phase 3: DANCE-again ends the party ----
   // the car is still parked on the plaza? No — it drove off. Walk it back
-  // and press the DANCE entry a second time: the menu maps sel 4 while
-  // dancing to stop, same as the STOP entry.
+  // and press the DANCE key a second time: while the party is up, DANCE maps
+  // to stop, same as the STOP entry.
   await parkAtFountain(page);
-  // sel persisted at 4 (DANCE); the hint now offers to end the party
-  const offHint = await page.evaluate(
-    () => window.dustValley.scene.scenes[0].locals[0].fmHint,
-  );
-  expect(offHint, 'DANCE again offers to end the party').toMatch(/END DANCE/);
-  await tap(page, 'interact');
+  const offStrip = (await readStrip(page)).filter((e) => e.text !== ' · ');
+  expect(offStrip[4].ready, 'DANCE again offers to end the party').toBe(true);
+  await fireItem(page, 4);
   await page.waitForFunction(
     () => window.dustValley.scene.scenes[0].modeInfo === null,
     null, { timeout: 10000 },
@@ -329,8 +338,7 @@ test('dance probe: solo menu start, banner, music, strobe, sand handling, DANCE-
 
   // ---- phase 5: restart through the menu, then stop with the STOP entry ----
   await parkAtFountain(page);
-  await selectItem(page, 4);
-  await tap(page, 'interact');
+  await fireItem(page, 4);
   await page.waitForFunction(
     () => {
       const s = window.dustValley.scene.scenes[0];
@@ -342,8 +350,7 @@ test('dance probe: solo menu start, banner, music, strobe, sand handling, DANCE-
 
   // STOP entry (key 3) — the other legal off switch
   await parkAtFountain(page);
-  await selectItem(page, 2);
-  await tap(page, 'interact');
+  await fireItem(page, 2);
   await page.waitForFunction(
     () => window.dustValley.scene.scenes[0].modeInfo === null,
     null, { timeout: 10000 },

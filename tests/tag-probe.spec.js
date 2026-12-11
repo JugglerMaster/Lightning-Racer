@@ -270,25 +270,20 @@ test('tag probe: menu start, banner, hit swap, no proximity tag, Boulder exempti
     );
   }
   // The server gates mode requests on being parked at the plaza (130 px):
-  // teleport first and let the position sync land before selecting + pressing.
+  // teleport first and let the position sync land before pressing.
   await placeCar(page, 1600, 1200);
   await page.waitForTimeout(300);
-  // key 2 selects TAG in the open menu (fmSel 0 -> 1)
-  await page.evaluate(() => {
-    DustKeys.setVirtual(0, 'car2', true);
-    DustKeys.setVirtual(0, 'car2', false);
-  });
-  await page.waitForTimeout(150);
-  // A single E press activates the item (§6.2 — no hold any more). The panel
-  // must be open first: a press that lands before it opens is drained as a
-  // stale one, so wait for fmOpen, then tap.
+  // The menu must be open before the press lands: §17 makes the number key
+  // the activation itself (no selection cursor, no E confirm), and a press
+  // that arrives before the menu opens is drained as stale.
   await page.waitForFunction(
     () => window.dustValley.scene.scenes[0].locals[0].fmOpen,
     null, { timeout: 5000 },
   );
+  // key 2 fires TAG
   await page.evaluate(() => {
-    DustKeys.setVirtual(0, 'interact', true);
-    DustKeys.setVirtual(0, 'interact', false);
+    DustKeys.setVirtual(0, 'car2', true);
+    DustKeys.setVirtual(0, 'car2', false);
   });
   await page.waitForFunction(
     () => {
