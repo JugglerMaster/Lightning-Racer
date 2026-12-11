@@ -45,7 +45,7 @@ const ROSTER = [
     maxSpeed: 310, accel: 250, grip: 8.0, turn: 2.9,
     fuelDrain: 0.0052, damageMult: 0.80, sandSpeed: 0.95, sandGrip: 0.95,
     // CANNON (§6.6): fast projectile, 240 px range or first car hit,
-    // 5x-size shell with a 350 px blast and ~0.22 damage + knockback
+    // 5x-size shell with a compact 40 px blast and ~0.22 damage + knockback
     ability: { kind: 'cannon', letter: 'C', cd: 6, name: 'CANNON' },
   },
   {
@@ -71,6 +71,24 @@ const ROSTER = [
   },
 ];
 
+// Car footprints (half-extents, world px): every car bakes to a 22 x 36
+// grid; Blaze alone is half-width 11 x 36 (js/car-sprites.js header).
+// Collision boxes are the sprite footprint itself — oriented along
+// heading, nose and tail meeting bumper to bumper. The old radius-14
+// circle let the 36 px cars' noses and tails poke 4 px past the contact
+// point, and gave the 11 px-wide Blaze a hitbox 2.5x too wide for object
+// collisions. Mirrored by CAR_HW/CAR_HL + _obb_mtv in server.py.
+const CAR_HALF = {
+  car_blaze: { hw: 5.5, hl: 18 },
+};
+const CAR_HALF_DEFAULT = { hw: 11, hl: 18 };
+
+// Traffic / server car keys arrive ai_*-prefixed; normalise onto car_*.
+function carHalf(key) {
+  const k = key && key.indexOf('ai_') === 0 ? 'car_' + key.slice(3) : key;
+  return CAR_HALF[k] || CAR_HALF_DEFAULT;
+}
+
 // Boulder spin-out (§6.6): a car struck while Boulder's CHARGE is up loses
 // steering and whips around for SPIN_TIME seconds at SPIN_RATE rad/s. The
 // struck car's heading is forced by the spin (velocity is recomposed along the
@@ -83,6 +101,13 @@ const SPIN_RATE = 11;
 // by timeout or by solid contact — during which crash damage is suppressed,
 // so the collision that ended the burst doesn't land on top of the plow
 const CHARGE_GRACE = 0.2;
+
+// FLIGHT (§9, Blaze): the arc has to read as a real escape — a flyer cuts
+// clean air (no rolling drag), takes no terrain or damage tax, and outruns
+// road driving by 30% (user-locked 2026-12-10: flight must feel meaningfully
+// faster than the road, not just immune to it)
+const FLIGHT_SPEED_BONUS = 1.3;
+const FLIGHT_DRAG = 0.18;      // clean-air resistance (road rolling drag is 0.44)
 
 // Lane-indexed following (Phase A of the AI-brain work) — mirrors the
 // server's AI_LANE_* constants in server.py and the lane logic in its
@@ -386,9 +411,9 @@ function updatePlayer(scene, local, dt) {
   // the last 10% of the damage bar costs an extra 20% of top speed
   const critical = Phaser.Math.Clamp((dmg - 0.9) / 0.1, 0, 1);
   maxSpeed *= 1 - critical * 0.20;
-  // FLIGHT (§9, Blaze): airborne Blaze runs at full throttle — terrain and
-  // damage never touch its top speed while the arc is up
-  if (flying) maxSpeed = car.maxSpeed;
+  // FLIGHT (§9, Blaze): the sky is clean air — terrain and damage never touch
+  // a flyer's top speed, and the 30% bonus makes the arc a real escape
+  if (flying) maxSpeed = car.maxSpeed * FLIGHT_SPEED_BONUS;
   // CHARGE: 200% of the (already modified) top speed, with a matching accel
   // kick so the burst reaches it well inside the 1 s window
   if (charging) {
@@ -425,14 +450,16 @@ function updatePlayer(scene, local, dt) {
   let lat = player.vx * rx + player.vy * ry;
 
   if (!noFuel && throttle > 0) {
-    fwd += accel * (1 - dmg * 0.35) * dt;
+    // a flyer launches at full acceleration — damage never touches the air
+    fwd += accel * (flying ? 1 : 1 - dmg * 0.35) * dt;
   } else if (!noFuel && throttle < 0) {
     if (fwd > 15) fwd -= car.accel * 1.6 * dt;
     else fwd -= car.accel * 0.55 * dt;
   }
 
-  // rolling drag (harsher in sand, light drag on the handbrake so drifts carry)
-  let drag = handbrake ? 1.2 : terrain === 'sand' ? 1.0 : 0.44;
+  // rolling drag (harsher in sand, light drag on the handbrake so drifts
+  // carry) — a flyer cuts clean air instead of rolling resistance
+  let drag = flying ? FLIGHT_DRAG : handbrake ? 1.2 : terrain === 'sand' ? 1.0 : 0.44;
   // coasting above ~10 MPH: the car glides instead of bogging down
   if (throttle === 0 && !handbrake && Math.abs(fwd) > 28.6) drag *= 0.4;
   if (noFuel) drag += 1.6;
@@ -443,7 +470,8 @@ function updatePlayer(scene, local, dt) {
 
   // engine braking while coasting: below ~10 MPH the car slows quickly
   // and eases to a full stop in about a second instead of creeping along
-  if (throttle === 0 && Math.abs(fwd) < 28.6) {
+  // (a flyer glides on clean air instead)
+  if (throttle === 0 && !flying && Math.abs(fwd) < 28.6) {
     const t = 1 - Math.abs(fwd) / 28.6;
     fwd *= Math.exp(-(0.5 + 2.5 * t) * dt);
     const pull = 16 * t * dt;
@@ -942,9 +970,13 @@ function resolveFlightLanding(scene, local, player) {
 
 // CANNON — Ridge's projectile: 600 px/s, 240 px range or first car hit. The
 // shell is 5x the old size; its hitbox is the shell itself (shell radius +
-// car radius, 34 px) so it bursts the moment it visibly reaches a car, and
-// the blast area stays 350 px (§6.6).
+// car radius, 34 px) so it bursts the moment it visibly reaches a car. The
+// blast is a compact cannon-sized pop (§6.6 rework): only cars whose centre
+// is within BLAST_R of the burst point take damage — the shell detonates
+// within 34 px of whatever it struck, so the hit always lands, but nothing
+// further out is touched.
 const SHELL_R = 20;
+const BLAST_R = 40;     // explosion radius ≈ the shell's own footprint
 
 function spawnProjectile(scene, local, player, fx, fy) {
   const sx = player.container.x + fx * 20;
@@ -1054,12 +1086,30 @@ function updateProjectiles(scene, dt) {
   }
 }
 
+// The shell's explosion visual (§6.6): a hot flash ring plus a spark and
+// fire burst at the impact point. The shooter calls it at detonate time and
+// every other client calls it on the relayed blast (onNetBlast), so all of
+// them see the same pop where the ball actually burst.
+function blastBurstFx(scene, x, y) {
+  if (scene.blastBurst) scene.blastBurst.emitParticleAt(x, y, 28);
+  if (scene.flames) scene.flames.emitParticleAt(x, y, 12);
+  const flash = scene.add.circle(x, y, 12, 0xffd24a, 0.85).setDepth(9);
+  scene.tweens.add({
+    targets: flash,
+    scale: 3.4,
+    alpha: 0,
+    duration: 240,
+    ease: 'Cubic.easeOut',
+    onComplete: () => flash.destroy(),
+  });
+}
+
 // The shell burst: particles now, and a relay to the server so every client
 // (shooter included) applies damage/knockback to its own car — damage stays
 // client-owned, the server only carries the event. The relay goes out on the
 // firing seat's own net client (scene has no net of its own).
 function detonate(scene, x, y, owner) {
-  if (scene.blastBurst) scene.blastBurst.emitParticleAt(x, y, 20);
+  blastBurstFx(scene, x, y);
   // §13: the burst's deep boom — the shooter hears it here; every other
   // client hears it on the relayed 'blast' (onNetBlast)
   if (window.DustAudio && DustAudio.boom) DustAudio.boom();
@@ -1076,10 +1126,11 @@ function detonate(scene, x, y, owner) {
 }
 
 // A relayed blast landed: damage + knockback for every local seat inside
-// ~350 px (5x the old 70, §6.6). A charging Boulder is immune (only solid
-// contact stops the burst); Comet's nitro i-frames block it too; Mosey (silk)
-// takes the damage but never the knockback. Offline AI traffic in range is
-// hit directly as well.
+// BLAST_R — the compact, cannon-sized pop (§6.6 rework): the burst only hurts
+// what the ball actually touched, not a huge area. A charging Boulder is
+// immune (only solid contact stops the burst); Comet's nitro i-frames block
+// it too; Mosey (silk) takes the damage but never the knockback. Offline AI
+// traffic in range is hit directly as well.
 function applyBlast(scene, x, y, byId, ownerLocal) {
   for (const local of scene.locals) {
     const p = local.player;
@@ -1087,7 +1138,7 @@ function applyBlast(scene, x, y, byId, ownerLocal) {
     if (local === ownerLocal) continue; // shooter, offline (no net ids)
     if (byId && local.net && local.net.playerId === byId) continue; // shooter
     const d = Math.hypot(p.container.x - x, p.container.y - y);
-    if (d > 350 + p.radius) continue;
+    if (d > BLAST_R) continue;
     const active = p.abilityActive > 0;
     const kind = car.ability ? car.ability.kind : null;
     // cannon can't touch a charging Boulder, Comet's nitro i-frames block it
@@ -1114,7 +1165,7 @@ function applyBlast(scene, x, y, byId, ownerLocal) {
   if (!scene.state.multiplayer) {
     for (const t of scene.traffic) {
       const d = Math.hypot(t.container.x - x, t.container.y - y);
-      if (d > 350 + 14) continue;
+      if (d > BLAST_R) continue;
       t.damage = Math.min(1, t.damage + 0.22);
       t.cruise = Math.max(45, t.baseCruise * (1 - t.damage * 0.35));
       if (d > 1) {
@@ -1232,24 +1283,68 @@ function updateGustWind(scene, dt) {
   }
 }
 
+// ---- oriented-box collision (the sprite footprint is the hitbox) ----
+// A car's nose points along its heading (the sprite is portrait, nose at
+// -y before rotation): right = (cos h, sin h), forward = (sin h, -cos h).
+// Boxes are { x, y, h, hw, hl }; a building uses h = 0, which reads as an
+// axis-aligned box with half-extents (w/2, h/2).
+
+// Projection radius of a box onto an arbitrary axis.
+function obbProjRadius(h, hw, hl, ax, ay) {
+  const s = Math.sin(h), c = Math.cos(h);
+  return Math.abs(c * ax + s * ay) * hw + Math.abs(s * ax - c * ay) * hl;
+}
+
+// SAT minimum-translation vector: the least-penetration push that moves
+// box b out of box a, or null when the boxes are clear. Mirrored by
+// _obb_mtv in server.py — the online authority runs the same geometry.
+function obbMTV(a, b) {
+  const axes = [
+    [Math.cos(a.h), Math.sin(a.h)],
+    [Math.sin(a.h), -Math.cos(a.h)],
+    [Math.cos(b.h), Math.sin(b.h)],
+    [Math.sin(b.h), -Math.cos(b.h)],
+  ];
+  const dx = b.x - a.x, dy = b.y - a.y;
+  let best = null;
+  for (const [ax, ay] of axes) {
+    const depth = obbProjRadius(a.h, a.hw, a.hl, ax, ay)
+      + obbProjRadius(b.h, b.hw, b.hl, ax, ay)
+      - Math.abs(dx * ax + dy * ay);
+    if (depth <= 0) return null;
+    if (!best || depth < best.depth) best = { ax, ay, depth };
+  }
+  const s = (dx * best.ax + dy * best.ay) < 0 ? -1 : 1;
+  return { x: best.ax * best.depth * s, y: best.ay * best.depth * s };
+}
+
+// Closest point on box a to (px, py) — the circle-vs-box test (the
+// fountain basin) and a handy contact point for crash sparks.
+function obbClosest(a, px, py) {
+  const s = Math.sin(a.h), c = Math.cos(a.h);
+  const rx = px - a.x, ry = py - a.y;
+  const lu = Phaser.Math.Clamp(rx * c + ry * s, -a.hw, a.hw);
+  const lv = Phaser.Math.Clamp(rx * s - ry * c, -a.hl, a.hl);
+  return { x: a.x + c * lu + s * lv, y: a.y + s * lu - c * lv };
+}
+
 function collideBuildings(scene, local, player) {
   // SILK RIDE / staging ghosts phase straight through buildings
   if (player.phase) return;
   const noKnock = isInvulnerable(local, player);
+  const ch = carHalf(local.roster[local.current].key);
   for (const b of BUILDINGS) {
-    const left = b.x - b.w / 2;
-    const top = b.y - b.h / 2;
-    const nx = Phaser.Math.Clamp(player.container.x, left, left + b.w);
-    const ny = Phaser.Math.Clamp(player.container.y, top, top + b.h);
-    let dx = player.container.x - nx;
-    let dy = player.container.y - ny;
-    let d = Math.hypot(dx, dy);
-    if (d >= player.radius) continue;
-    if (d === 0) { dx = 0; dy = -1; d = 1; }
-    const ux = dx / d, uy = dy / d;
-    const push = player.radius - d;
-    player.container.x += ux * push;
-    player.container.y += uy * push;
+    // the building is an axis-aligned box, the car an oriented box riding
+    // its heading — the boxes meet face to face, no circle slack
+    const mtv = obbMTV(
+      { x: b.x, y: b.y, h: 0, hw: b.w / 2, hl: b.h / 2 },
+      { x: player.container.x, y: player.container.y, h: player.heading, hw: ch.hw, hl: ch.hl },
+    );
+    if (!mtv) continue;
+    player.container.x += mtv.x;
+    player.container.y += mtv.y;
+    const len = Math.hypot(mtv.x, mtv.y);
+    const ux = mtv.x / len, uy = mtv.y / len;
     const impact = Math.hypot(player.vx, player.vy);
     const dot = player.vx * ux + player.vy * uy;
     // nitro i-frames: the car is pushed out of the wall but keeps its speed —
@@ -1259,7 +1354,10 @@ function collideBuildings(scene, local, player) {
       player.vy -= dot * uy * 1.3;
     }
     endCharge(scene, local, player);
-    if (impact > 90) crash(scene, local, player, impact * 0.9, nx, ny);
+    if (impact > 90) {
+      crash(scene, local, player, impact * 0.9,
+        player.container.x - ux * len * 0.5, player.container.y - uy * len * 0.5);
+    }
   }
 }
 
@@ -1268,14 +1366,43 @@ function collideBuildings(scene, local, player) {
 function collideFountain(scene, local, player) {
   if (player.phase) return;
   const noKnock = isInvulnerable(local, player);
-  const dx = player.container.x - FOUNTAIN.x;
-  const dy = player.container.y - FOUNTAIN.y;
+  const ch = carHalf(local.roster[local.current].key);
+  const pbox = {
+    x: player.container.x, y: player.container.y,
+    h: player.heading, hw: ch.hw, hl: ch.hl,
+  };
+  // circle basin vs the oriented car box: the closest point on the car to
+  // the basin centre is the contact — push the car straight out along that
+  // line so the box just clears the rim
+  const near = obbClosest(pbox, FOUNTAIN.x, FOUNTAIN.y);
+  const dx = near.x - FOUNTAIN.x, dy = near.y - FOUNTAIN.y;
   const d = Math.hypot(dx, dy);
-  const rr = FOUNTAIN.r + player.radius;
-  if (d >= rr || d === 0) return;
-  const ux = dx / d, uy = dy / d;
-  player.container.x = FOUNTAIN.x + ux * rr;
-  player.container.y = FOUNTAIN.y + uy * rr;
+  if (d >= FOUNTAIN.r) return;
+  let ux, uy;
+  if (d > 0) {
+    ux = dx / d; uy = dy / d;
+    player.container.x += ux * (FOUNTAIN.r - d);
+    player.container.y += uy * (FOUNTAIN.r - d);
+  } else {
+    // the basin centre sits inside the car: escape along the shallower of
+    // the two box axes instead of an arbitrary radial
+    const s = Math.sin(player.heading), c = Math.cos(player.heading);
+    const rx = FOUNTAIN.x - pbox.x, ry = FOUNTAIN.y - pbox.y;
+    const pu = rx * c + ry * s, pv = rx * s - ry * c;
+    const eu = ch.hw + FOUNTAIN.r - Math.abs(pu);
+    const ev = ch.hl + FOUNTAIN.r - Math.abs(pv);
+    if (eu <= ev) {
+      const sg = pu >= 0 ? 1 : -1;
+      ux = -c * sg; uy = -s * sg;
+      player.container.x += ux * eu;
+      player.container.y += uy * eu;
+    } else {
+      const sg = pv >= 0 ? 1 : -1;
+      ux = -s * sg; uy = c * sg;
+      player.container.x += ux * ev;
+      player.container.y += uy * ev;
+    }
+  }
   const dot = player.vx * ux + player.vy * uy;
   if (dot < 0 && !noKnock) {
     player.vx -= dot * ux * 1.3;
@@ -1295,48 +1422,61 @@ function collideCars(scene, local) {
   const myCar = local.roster[local.current];
   const boulderCharging = player.abilityActive > 0 && myCar.ability
     && myCar.ability.kind === 'charge';
+  const ch = carHalf(myCar.key);
 
   for (const p of scene.parked) {
-    const dx = player.container.x - p.x;
-    const dy = player.container.y - p.y;
-    const d = Math.hypot(dx, dy);
-    const rr = player.radius + p.radius;
-    if (d >= rr || d === 0) continue;
-    const ux = dx / d, uy = dy / d;
-    player.container.x += ux * (rr - d);
-    player.container.y += uy * (rr - d);
+    // parked cars carry their own rotation and key: the box rides both, so
+    // a car parked end-on meets noses, side-on meets fenders, and a parked
+    // Blaze stays the narrow half-width car it is
+    const pCh = carHalf(p.key);
+    const mtv = obbMTV(
+      { x: p.x, y: p.y, h: p.rotation || 0, hw: pCh.hw, hl: pCh.hl },
+      { x: player.container.x, y: player.container.y, h: player.heading, hw: ch.hw, hl: ch.hl },
+    );
+    if (!mtv) continue;
+    player.container.x += mtv.x;
+    player.container.y += mtv.y;
+    const len = Math.hypot(mtv.x, mtv.y);
+    const ux = mtv.x / len, uy = mtv.y / len;
     const dot = player.vx * ux + player.vy * uy;
     if (dot < 0) {
       player.vx -= dot * ux * 1.3;
       player.vy -= dot * uy * 1.3;
     }
     endCharge(scene, local, player);
-    if (pSpeed > 100) crash(scene, local, player, pSpeed, p.x + ux * p.radius, p.y + uy * p.radius);
+    if (pSpeed > 100) {
+      crash(scene, local, player, pSpeed,
+        player.container.x - ux * len * 0.5, player.container.y - uy * len * 0.5);
+    }
   }
 
   for (const ai of (scene.state.multiplayer ? [] : scene.traffic)) {
-    const dx = player.container.x - ai.container.x;
-    const dy = player.container.y - ai.container.y;
-    const d = Math.hypot(dx, dy);
-    const rr = player.radius + 14;
-    if (d >= rr || d === 0) continue;
-    const ux = dx / d, uy = dy / d;
-    const push = (rr - d) / 2;
+    const aiCh = carHalf(ai.key);
+    const mtv = obbMTV(
+      { x: player.container.x, y: player.container.y, h: player.heading, hw: ch.hw, hl: ch.hl },
+      { x: ai.container.x, y: ai.container.y, h: ai.heading, hw: aiCh.hw, hl: aiCh.hl },
+    );
+    if (!mtv) continue;
     const rel = Math.hypot(player.vx - (ai.vx || 0), player.vy - (ai.vy || 0));
     if (boulderCharging) {
       // CHARGE plow-through (§6.6): Boulder bulldozes traffic — the struck
       // car is shoved fully aside and spun, but Boulder keeps his line: no
       // push, no endCharge, no crash damage
-      ai.container.x -= ux * 2 * push;
-      ai.container.y -= uy * 2 * push;
+      ai.container.x += mtv.x;
+      ai.container.y += mtv.y;
       applySpin(ai, player.container.x, player.container.y);
     } else {
-      player.container.x += ux * push;
-      player.container.y += uy * push;
-      ai.container.x -= ux * push;
-      ai.container.y -= uy * push;
+      // equal masses: each car gives half the penetration back
+      player.container.x -= mtv.x * 0.5;
+      player.container.y -= mtv.y * 0.5;
+      ai.container.x += mtv.x * 0.5;
+      ai.container.y += mtv.y * 0.5;
       endCharge(scene, local, player);
-      if (rel > 80) crash(scene, local, player, rel, ai.container.x + ux * 14, ai.container.y + uy * 14);
+      if (rel > 80) {
+        crash(scene, local, player, rel,
+          (player.container.x + ai.container.x) / 2,
+          (player.container.y + ai.container.y) / 2);
+      }
     }
     if (ai.crashCooldown <= 0 && rel > 60) {
       ai.crashCooldown = 0.6;
@@ -1357,13 +1497,16 @@ function collideLocals(scene, locals) {
   const b = locals[1].player;
   // silk riders and staging ghosts phase through the other seat's car too
   if (a.phase || b.phase) return;
-  const dx = b.container.x - a.container.x;
-  const dy = b.container.y - a.container.y;
-  const d = Math.hypot(dx, dy);
-  const rr = a.radius + b.radius;
-  if (d >= rr || d === 0) return;
-  const ux = dx / d, uy = dy / d;
-  const push = (rr - d) / 2;
+  const aCh0 = carHalf(locals[0].roster[locals[0].current].key);
+  const bCh0 = carHalf(locals[1].roster[locals[1].current].key);
+  const mtv = obbMTV(
+    { x: a.container.x, y: a.container.y, h: a.heading, hw: aCh0.hw, hl: aCh0.hl },
+    { x: b.container.x, y: b.container.y, h: b.heading, hw: bCh0.hw, hl: bCh0.hl },
+  );
+  if (!mtv) return;
+  const len = Math.hypot(mtv.x, mtv.y);
+  const ux = mtv.x / len, uy = mtv.y / len;
+  const push = len / 2;
   // capture the charge state before endCharge clears it (§6.6 spin-out)
   const carA = locals[0].roster[locals[0].current];
   const carB = locals[1].roster[locals[1].current];
@@ -1396,8 +1539,8 @@ function collideLocals(scene, locals) {
 
   const rel = Math.hypot(a.vx - b.vx, a.vy - b.vy);
   if (rel > 80) {
-    const ix = a.container.x + ux * a.radius;
-    const iy = a.container.y + uy * a.radius;
+    const ix = (a.container.x + b.container.x) / 2;
+    const iy = (a.container.y + b.container.y) / 2;
     // the charger is plowed through, not crashed into — only the struck
     // seat takes the hit
     if (!aCharging) crash(scene, locals[0], a, rel, ix, iy);
@@ -1824,8 +1967,11 @@ function updateTraffic(scene, traffic, locals, dt) {
               });
             }
           }
+          // damage BOTH cars whenever the pair gate passed (at least one
+          // ready) — the server's exact rule (server.py update_ai). The old
+          // per-car skip made offline AI accumulate damage slower than the
+          // server would, so the two sims drifted apart
           for (const hit of [a, b]) {
-            if (hit.crashCooldown > 0) continue;
             hit.crashCooldown = 0.8;
             hit.damage = Math.min(1, hit.damage + Math.min(0.2, rel / 2600));
             hit.cruise = Math.max(45, hit.baseCruise * (1 - hit.damage * 0.35));
@@ -1847,7 +1993,7 @@ function createParkedCars(scene) {
     const img = scene.add.image(p.x, p.y, p.key || 'parked_car').setDepth(4)
       .setScale(CAR_BASE_SCALE);
     img.setRotation(p.rotation || 0);
-    list.push({ x: p.x, y: p.y, sprite: img, radius: 14 });
+    list.push({ x: p.x, y: p.y, sprite: img, key: p.key || 'parked_car', radius: 14 });
   }
   return list;
 }

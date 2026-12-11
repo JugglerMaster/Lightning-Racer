@@ -15,10 +15,15 @@
 // once the job is done. Out of fuel anywhere except at the pump it calls the
 // tow truck (the game's own free tow) and refuels when it lands — including
 // from mid-service-errand, which the old refuel/repair exclusion used to
-// deadlock. In kid mode, stuck detection backs the car out and re-plans if it
-// wanders off the route or pins itself on the approach to a service stop; in
-// assist mode the player is responsible for their own driving, so that
-// recovery stays off.
+// deadlock. Both modes dodge buildings, the parked row, local traffic and
+// (online) the server's player/AI proxies, and commit to a side lane to pass
+// a slower vehicle closing on in their lane. In kid mode, stuck detection
+// backs the car out and re-plans if it wanders off the route or pins itself
+// on the approach to a service stop — including a full back-out when it is
+// wedged in a tight spot (the garage's showroom gap: a U-turn in 100 px
+// wedges a fast car against the parked row, seen 2026-12-10); in assist
+// mode the player is responsible for their own driving, so that recovery
+// stays off (the post-service back-out still runs — it is part of the stop).
 //
 // Steering gain is divided by the seat's steering-sensitivity setting so the
 // tuning slider changes human feel without making the AI a bad driver.
@@ -29,11 +34,13 @@
 // post-service exit all come from it — no node names or edge lists are
 // hardcoded here, so a future map with a different topology needs no changes.
 // Service stop points: the graph's service node for the goal, falling back
-// to the interact point when a map has no such node.
+// to the interact point when a map has no such node — or null when the map
+// carries neither (a course without a pump simply has no refuel stop).
 function aiServiceStop(mode) {
   const node = AI_GRAPH.serviceNode(mode);
   if (node) return { x: node.x, y: node.y };
-  return mode === 'refuel' ? INTERACT.gas : INTERACT.mechanic;
+  const spot = mode === 'refuel' ? INTERACT.gas : INTERACT.mechanic;
+  return spot ? { x: spot.x, y: spot.y } : null;
 }
 
 const AI_FUEL_TRIGGER = 0.22;   // head to the pump below this fuel
@@ -69,15 +76,25 @@ function aiFreshState(local) {
     wpTime: 0,
     goal: null,
     stuck: 0,
+    stuckN: 0,
     reverse: 0,
     towFrom: null,
     towWait: 0,
+    // backing out of a tight spot (post-service U-turn or a wedged stuck):
+    // seconds left of the straight reverse + where we started from
+    backout: 0,
+    backoutFrom: null,
+    // committed lane pass: steer bias + seconds it stays armed
+    passDir: 0,
+    passT: 0,
   };
 }
 
 // Pursuit controller: steer toward a point, with a little lookahead blending
 // into the next waypoint so junctions are taken smoothly. Returns a command.
-function aiDrive(local, tx, ty, dist, speedCap) {
+// tightCap is the tight-spot crawl limit (near the parked row) — the
+// turning circle is the limit there, not the throttle.
+function aiDrive(local, tx, ty, dist, speedCap, tightCap = 999) {
   const p = local.player;
   const sens = window.DustHandling ? DustHandling.steer(local.seat) : 1;
   const gain = 2.6 / Math.max(0.3, sens);
@@ -88,7 +105,7 @@ function aiDrive(local, tx, ty, dist, speedCap) {
   const car = local.roster[local.current];
   const maxSp = car.maxSpeed * (1 - car.damage * 0.3);
   const corner = Phaser.Math.Clamp(1 - Math.abs(err) * 1.15, 0.25, 0.85);
-  const target = Math.min(speedCap, maxSp * corner);
+  const target = Math.min(speedCap, tightCap, maxSp * corner);
 
   const speed = p.speed || 0;
   let throttle;
@@ -116,6 +133,9 @@ function aiAvoid(scene, local, cmd, aim, aimGuard = 150) {
   let push = 0;
   let brake = false;
   let brakeHard = false;
+  // every obstacle considered this frame, collected once: the dodge scan
+  // below walks it, and the lane-pass lead detection does too
+  const obs = [];
 
   const consider = (ox, oy, rad, ovx, ovy) => {
     const ddx = ox - px, ddy = oy - py;
@@ -151,11 +171,62 @@ function aiAvoid(scene, local, cmd, aim, aimGuard = 150) {
     // closest point on the AABB — corners included
     const nx = Phaser.Math.Clamp(px, b.x - b.w / 2, b.x + b.w / 2);
     const ny = Phaser.Math.Clamp(py, b.y - b.h / 2, b.y + b.h / 2);
-    consider(nx, ny, 4, 0, 0);
+    obs.push({ x: nx, y: ny, r: 4, vx: 0, vy: 0, veh: false });
   }
-  for (const pc of scene.parked || []) consider(pc.x, pc.y, pc.radius || 16, 0, 0);
+  for (const pc of scene.parked || []) {
+    obs.push({ x: pc.x, y: pc.y, r: pc.radius || 16, vx: 0, vy: 0, veh: false });
+  }
   const traffic = scene.traffic && !scene.state.multiplayer ? scene.traffic : [];
-  for (const t of traffic) consider(t.container.x, t.container.y, 14, t.vx, t.vy);
+  for (const t of traffic) {
+    obs.push({
+      x: t.container.x, y: t.container.y, r: 14, vx: t.vx, vy: t.vy, veh: true,
+    });
+  }
+  // Online, the local traffic list is empty and every other car on the road
+  // arrives through the remote manager — its player/AI proxies are scanned
+  // too, or the AI would drive straight through them. Self never proxies
+  // itself in (remote.js keeps local seat ids out), so no id-skip needed.
+  if (scene.remotes) {
+    for (const rp of scene.remotes.playerList()) {
+      obs.push({ x: rp.x, y: rp.y, r: 14, vx: 0, vy: 0, veh: true });
+    }
+    for (const ra of scene.remotes.aiDots()) {
+      obs.push({ x: ra.x, y: ra.y, r: 14, vx: 0, vy: 0, veh: true });
+    }
+  }
+  for (const o of obs) consider(o.x, o.y, o.r, o.vx, o.vy);
+
+  // Lane passing: a slower vehicle in our lane that we're closing on gets a
+  // committed move to the clearer side lane. The per-obstacle push alone
+  // oscillates around a dead-ahead lead (its dodge direction flips with the
+  // steering intent) and never finishes the move, so update() holds a
+  // directional bias while the lead stays in the corridor.
+  let lead = false, leadD = Infinity;
+  for (const o of obs) {
+    if (!o.veh) continue;
+    const ddx = o.x - px, ddy = o.y - py;
+    const ahead = ddx * fx + ddy * fy;
+    if (ahead < 8 || ahead > 190) continue;
+    const side = ddx * rx + ddy * ry;
+    if (Math.abs(side) > 34) continue; // not in our lane
+    if (fwdSpeed - (o.vx * fx + o.vy * fy) < 18) continue; // not closing
+    if (ahead < leadD) { leadD = ahead; lead = true; }
+  }
+  if (lead) {
+    // pick the side with the most room: count obstacles crowding each flank
+    let lRoom = 0, rRoom = 0;
+    for (const o of obs) {
+      const ddx = o.x - px, ddy = o.y - py;
+      const ahead = ddx * fx + ddy * fy;
+      if (ahead < 0 || ahead > 170) continue;
+      const side = ddx * rx + ddy * ry;
+      if (Math.abs(side) > 95) continue;
+      if (side < -22) lRoom++;
+      else if (side > 22) rRoom++;
+    }
+    local.ai.passDir = lRoom <= rRoom ? -1 : 1;
+    local.ai.passT = 0.5;
+  }
 
   return { push, brake, brakeHard };
 }
@@ -179,14 +250,25 @@ const DustAutopilot = {
     // but the player keeps gas, brakes, handbrake and boost
     const assist = !!(window.DustHandling && DustHandling.assist(local.seat));
 
-    const dGas = aiDist(x, y, INTERACT.gas.x, INTERACT.gas.y);
-    const dMech = aiDist(x, y, INTERACT.mechanic.x, INTERACT.mechanic.y);
+    // services are optional per course: a missing pump / shop reads as
+    // Infinity so its errand never triggers instead of crashing the loop
+    const dGas = INTERACT.gas ? aiDist(x, y, INTERACT.gas.x, INTERACT.gas.y) : Infinity;
+    const dMech = INTERACT.mechanic ? aiDist(x, y, INTERACT.mechanic.x, INTERACT.mechanic.y) : Infinity;
 
     // distance to this mode's service stop point (null unless mid-errand);
     // used to gate avoidance / stuck recovery on the approach leg
     const stopNode = ai.mode === 'refuel' || ai.mode === 'repair'
       ? aiServiceStop(ai.mode) : null;
     const stopDist = stopNode ? aiDist(x, y, stopNode.x, stopNode.y) : 0;
+
+    // tight-spot crawl cap: within 150 px of the parked row (the garage's
+    // showroom gap) the turning circle is the limit, not the throttle — a
+    // fast car wedges itself U-turning inside a 100 px gap (seen 2026-12-10:
+    // a freshly repaired car stuck in the showroom row, burning fuel at 40%)
+    let tightCap = 999;
+    for (const pc of scene.parked || []) {
+      if (aiDist(x, y, pc.x, pc.y) < 150) { tightCap = 55; break; }
+    }
 
     // ---- out of fuel: call the tow, unless we're already at the pump.
     // The old gate skipped refuel/repair mode entirely, which deadlocked a
@@ -204,7 +286,10 @@ const DustAutopilot = {
           ai.mode = 'refuel';
           ai.towFrom = null;
         }
-      } else if (ai.mode !== 'tow') {
+      } else if (ai.mode !== 'tow' && INTERACT.gas) {
+        // the tow is the game's (main.js teleports the car to the pump), so
+        // it only exists on a course that carries a pump — without one the
+        // dry car stays put instead of waiting for a tow that never comes
         ai.mode = 'tow';
         ai.towFrom = { x, y };
         ai.towWait = 0;
@@ -243,7 +328,25 @@ const DustAutopilot = {
     }
 
     let cmd;
-    switch (ai.mode) {
+    if (ai.backout > 0) {
+      // backing out of a tight spot (a post-service U-turn or a wedged
+      // stuck): straight, slow, no steer — the way in is the clear side and
+      // the obstacle we must not touch is directly ahead. player.speed is a
+      // magnitude, so the reverse cap reads the signed forward component.
+      ai.backout -= dt;
+      ai.passT = 0;
+      const fx0 = Math.sin(p.heading), fy0 = -Math.cos(p.heading);
+      const fwd = p.vx * fx0 + p.vy * fy0;
+      cmd = {
+        throttle: fwd > -70 ? -1 : 0,
+        steer: 0, handbrake: false, interact: false,
+      };
+      if (ai.backout <= 0 || (ai.backoutFrom &&
+          aiDist(x, y, ai.backoutFrom.x, ai.backoutFrom.y) > 170)) {
+        ai.backout = 0;
+        ai.backoutFrom = null;
+      }
+    } else switch (ai.mode) {
       case 'tow': {
         // coast to a stop and hold interact; the game's tow teleports us to
         // the pump, which we detect as a big position jump
@@ -270,6 +373,14 @@ const DustAutopilot = {
       case 'refuel':
       case 'repair': {
         const stop = aiServiceStop(ai.mode);
+        if (!stop) {
+          // no service for this errand on this course — fall back to patrol
+          ai.mode = 'patrol';
+          ai.route = null;
+          ai.goal = null;
+          cmd = { throttle: 0, steer: 0, handbrake: false, interact: false };
+          break;
+        }
         const done = ai.mode === 'refuel' ? car.fuel >= 0.999 : car.damage <= 0.004;
         if (done) {
           ai.mode = 'patrol';
@@ -279,6 +390,18 @@ const DustAutopilot = {
           // against traffic)
           ai.ringIdx = AI_GRAPH.nearestIdx(x, y);
           ai.route = null;
+          // The garage exception: the stop sits inside the showroom gap
+          // between parked cars, so facing INTO it means the next loop node
+          // is behind — and a U-turn inside a 100 px gap wedges the car
+          // against the parked row (confirmed 2026-12-10: freshly repaired,
+          // stuck in the gap, fuel draining at 40%). Back straight out past
+          // the row first; out in the open let patrol steer the turn.
+          const node0 = AI_GRAPH.nodes[ai.ringIdx % AI_GRAPH.nodes.length];
+          const wantA = Math.atan2(node0.x - x, -(node0.y - y));
+          if (tightCap < 999 && Math.abs(aiWrap(wantA - p.heading)) > 1.9) {
+            ai.backout = 2.8;
+            ai.backoutFrom = { x, y };
+          }
           cmd = { throttle: 0, steer: 0, handbrake: false, interact: false };
           break;
         }
@@ -293,7 +416,7 @@ const DustAutopilot = {
         } else {
           // graduated cap: cruise in, then slow — never overshoot into a wall
           const cap = d > 200 ? 110 : d > 110 ? 60 : 24;
-          cmd = aiDrive(local, stop.x, stop.y, d, cap);
+          cmd = aiDrive(local, stop.x, stop.y, d, cap, tightCap);
           if (d < 60 && speed < 8) cmd.interact = true;
         }
         break;
@@ -306,7 +429,7 @@ const DustAutopilot = {
         if (d < AI_ARRIVE) {
           ai.ringIdx = (ai.ringIdx + 1) % loop.length;
         }
-        cmd = aiDrive(local, node.x, node.y, d, 999);
+        cmd = aiDrive(local, node.x, node.y, d, 999, tightCap);
         break;
       }
 
@@ -365,7 +488,7 @@ const DustAutopilot = {
           }
         }
         const cap = wp.slow && d < 150 ? 85 : 999;
-        cmd = aiDrive(local, tx, ty, d, cap);
+        cmd = aiDrive(local, tx, ty, d, cap, tightCap);
         break;
       }
     }
@@ -377,9 +500,12 @@ const DustAutopilot = {
     // tight aim guard, or the AI pins itself against the showroom row beside
     // the garage instead of steering around.
     let avoided = false;
+    const backing = ai.backout > 0;
     const mobile = ai.mode === 'patrol'
       || (ai.mode === 'transit' && ai.route && ai.wp < ai.route.length);
-    if (cmd && (mobile || (stopNode && stopDist >= 60))) {
+    // backing out is a deliberate straight maneuver — avoidance push and
+    // braking would fight the reverse
+    if (cmd && !backing && (mobile || (stopNode && stopDist >= 60))) {
       const aim = mobile
         ? (ai.mode === 'patrol'
             ? AI_GRAPH.nodes[ai.ringIdx % AI_GRAPH.nodes.length]
@@ -395,11 +521,20 @@ const DustAutopilot = {
       }
     }
 
+    // Committed lane pass (armed by aiAvoid when a slower lead is closing
+    // in our lane): hold the chosen side until the corridor clears or the
+    // timer runs out — the per-frame push alone oscillates around a
+    // dead-ahead lead and never completes the move
+    if (cmd && ai.passT > 0 && ai.backout <= 0) {
+      ai.passT -= dt;
+      cmd.steer = Phaser.Math.Clamp(cmd.steer + ai.passDir * 0.5, -1, 1);
+    }
+
     // ---- stuck recovery (kid mode only — in assist mode the player is
     // responsible for their own driving). Covers patrol, transit and the
     // approach leg of a service errand; the last 60px before the stop point
     // is a deliberate creep (or an interact hold), so no recovery there.
-    if (!assist && cmd && (ai.mode === 'patrol' || ai.mode === 'transit'
+    if (!assist && !backing && cmd && (ai.mode === 'patrol' || ai.mode === 'transit'
         || (stopNode && stopDist >= 60))) {
       if (avoided) ai.stuck = 0; // braking for an obstacle isn't being stuck
       if (ai.reverse > 0) {
@@ -422,10 +557,14 @@ const DustAutopilot = {
         }
       } else {
         if (speed < 20) ai.stuck += dt;
-        else ai.stuck = 0;
+        else { ai.stuck = 0; ai.stuckN = 0; }
         if (ai.stuck > 0.8) {
           ai.stuck = 0;
-          ai.reverse = 0.6;
+          // Escalating reverses: a quick nudge first; repeated failures
+          // (wedged on something) get longer pulls so the car actually
+          // clears what it is leaning on instead of vibrating in place
+          ai.stuckN = Math.min(ai.stuckN + 1, 4);
+          ai.reverse = 0.55 + ai.stuckN * 0.25;
         }
       }
     }
@@ -438,7 +577,8 @@ const DustAutopilot = {
     // commands replace the keyboard's. Boost stays out of the AI's hands in
     // both modes (kid mode suppresses it in updatePlayer; assist hands it
     // back the moment the errand ends).
-    const serviceRun = assist && (ai.mode === 'refuel' || ai.mode === 'repair' || ai.mode === 'tow');
+    const serviceRun = assist && (ai.backout > 0 || ai.mode === 'refuel'
+      || ai.mode === 'repair' || ai.mode === 'tow');
     local.aiFull = !assist || serviceRun;
     if (assist && cmd && !serviceRun) {
       cmd = {

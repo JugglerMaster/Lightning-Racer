@@ -27,7 +27,7 @@
 //   - hit swap: cars driven into each other (server-side overlap
 //     resolution) trade IT; the new IT gets the 'YOU ARE IT' popup
 //   - no proximity tag: cars parked 40 px apart — inside the OLD 60 px tag
-//     radius but outside the 28 px collision diameter — do NOT swap
+//     radius but outside the 22 x 36 px car footprints — do NOT swap
 //   - Boulder exemption: a car_boulder runner with `ab` up rams IT without
 //     being tagged; the swap lands on the next collision after the flag
 //     drops
@@ -126,7 +126,7 @@ async function hudState(page) {
       tagIt: s.tagIt,
       tagText: hud.tagText.text,
       tagVisible: hud.tagText.visible,
-      mapGasVisible: hud.mapGasText ? hud.mapGasText.visible : null,
+      mapGasVisible: hud.mapLabels && hud.mapLabels.length ? hud.mapLabels[0].visible : null,
       popup: hud.popupText.text,
     };
   });
@@ -302,7 +302,8 @@ test('tag probe: menu start, banner, hit swap, no proximity tag, Boulder exempti
 
   // ---- phase 1: proximity alone does nothing, a real hit swaps IT ----
   // Park the pair 40 px apart on the west field — inside the OLD 60 px tag
-  // radius but outside the 28 px collision diameter. The old sustained-
+  // radius but outside the car footprints (22 x 36 px boxes, 11 px wide for
+  // Blaze). The old sustained-contact rule would have flipped the role here;
   // contact rule would have flipped the role here; the hit-only rule must
   // not, and with no round timer nothing forces a reset either.
   const start = await hudState(page);
@@ -321,9 +322,8 @@ test('tag probe: menu start, banner, hit swap, no proximity tag, Boulder exempti
     expect((await hudState(p)).tagIt, '40 px proximity does not tag').toBe(itId);
   }
 
-  // now bring the two cars together: 18 px apart is a real overlap
-  // (< PLAYER_RR 28), resolve_contacts records the hit and _tick_tag
-  // arbitrates the swap
+  // now bring the two cars together: 18 px apart overlaps the 22 px-wide
+  // boxes, resolve_contacts records the hit and _tick_tag arbitrates the swap
   await placeCar(runTab, 718, 1000);
 
   // the swap lands on both tabs; wait for the banner to catch up too

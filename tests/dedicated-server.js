@@ -32,8 +32,11 @@ async function isDustValley(port) {
 }
 
 // Returns { base, proc }. proc is null when an existing healthy server already
-// answered on the port; callers must only kill a non-null proc.
-async function startDedicatedServer(port) {
+// answered on the port; callers must only kill a non-null proc. `env` is an
+// optional extra environment for a freshly spawned server (e.g. the admin
+// probe's ADMIN_PASSWORD) — an orphan on the port keeps whatever env it was
+// born with, so probes that depend on env pick a port nobody else owns.
+async function startDedicatedServer(port, env) {
   if (await isDustValley(port)) {
     return { base: `http://127.0.0.1:${port}`, proc: null };
   }
@@ -41,6 +44,7 @@ async function startDedicatedServer(port) {
     cwd: ROOT,
     stdio: 'ignore',
     windowsHide: true,
+    env: Object.assign({}, process.env, env || {}),
   });
   // swallow spawn/exit errors — the readiness poll below reports failures
   proc.on('error', () => {});

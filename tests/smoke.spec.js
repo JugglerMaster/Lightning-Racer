@@ -64,7 +64,8 @@ test('boots, joins and exposes the course geometry', async ({ page }) => {
   expect(world.finish).toEqual({ x: 1384, y: 350, w: 32, h: 100, cellW: 16, cellH: 20 });
   expect(world.bands).toBe(11);
   expect(world.props).toBe(24);
-  expect(world.cars).toBe(8);
+  // 6 showroom models on the garage pad + 4 street-parked scenery
+  expect(world.cars).toBe(10);
   expect(world.buildings).toBe(8);
   // The patrol loop is DERIVED from the course file's roadgraph layer (the
   // lexicographically-smallest through node first, clockwise): BC, BL, ML,

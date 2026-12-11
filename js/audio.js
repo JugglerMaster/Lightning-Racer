@@ -125,7 +125,7 @@ const DustAudio = (() => {
   let muted = false;
   let volumeLevel = 1;
   let engineWanted = false;
-  let lastCrashAt = -1;
+  const lastCrashAt = new Map(); // car key -> last crash time (per-car limiter)
 
   const clamp = (value, low, high) => (value < low ? low : value > high ? high : value);
 
@@ -664,17 +664,20 @@ const DustAudio = (() => {
     if (!audio || audio.state !== 'running') return;
 
     const now = audio.currentTime;
-    if (now - lastCrashAt < 0.06) return;
 
     const options = opts || {};
     const requested = normalizeKey(options.carKey);
     const fallback = carKeys[0] || 'car_comet';
     const key = requested && PROFILES[requested] ? requested : fallback;
+    // per-car limiter: one car's crashes can't machine-gun, but distinct
+    // cars crashing in the same window (a pileup) each get their own sound —
+    // a single global stamp muted every crash but the first
+    if (now - (lastCrashAt.get(key) ?? -1) < 0.06) return;
     const profile = PROFILES[key] || PROFILES.car_comet;
     const strength = clamp((Number(impact) || 120) / 320, 0.18, 1.15);
     const volume = clamp(options.volume == null ? 1 : Number(options.volume), 0, 1);
     if (volume <= 0.01) return;
-    lastCrashAt = now;
+    lastCrashAt.set(key, now);
 
     const pan = clamp(Number(options.pan) || 0, -1, 1);
     const out = audio.createGain();

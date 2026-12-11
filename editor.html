@@ -60,6 +60,10 @@
     #palette hr { border: 0; border-top: 1px solid var(--line); margin: 6px 0; }
     #palette .opt { display: flex; gap: 4px; align-items: center; font-size: 12px; }
     #palette .opt select { width: 100%; font-size: 12px; padding: 2px 4px; }
+    #palette .optcol { display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+    #palette .optcol select, #palette .optcol input[type="text"],
+    #palette .optcol input[type="number"] { width: 100%; font-size: 12px; padding: 2px 4px; }
+    #palette .optrow { display: flex; gap: 6px; flex-wrap: wrap; font-size: 11px; }
     #canvasWrap { flex: 1; position: relative; min-width: 0; }
     #cv { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: crosshair; }
     #cv.panning { cursor: grabbing; }
@@ -111,6 +115,8 @@
     </div>
     <div class="group">
       <button id="newBtn" type="button">New</button>
+      <button id="importBtn" type="button" title="open a .ldtk course file from disk">Open .ldtk…</button>
+      <input id="importFile" type="file" accept=".ldtk,.json,application/json" hidden>
       <select id="loadSelect" title="load a registered map (edits fork it — publish under a new id)">
         <option value="">load map…</option>
       </select>
@@ -129,7 +135,12 @@
       <button class="tool" data-tool="spawn" type="button">Spawn <small>(T)</small></button>
       <button class="tool" data-tool="service" type="button">Service <small>(S)</small></button>
       <button class="tool" data-tool="fountain" type="button">Fountain <small>(F)</small></button>
+      <button class="tool" data-tool="building" type="button">Building <small>(H)</small></button>
+      <button class="tool" data-tool="prop" type="button">Prop <small>(P)</small></button>
+      <button class="tool" data-tool="car" type="button">Parked Car <small>(C)</small></button>
       <button class="tool" data-tool="delete" type="button">Delete <small>(X)</small></button>
+      <button id="renumberBtn" type="button" style="font-size:12px;padding:2px 4px;"
+        title="fix duplicate gate indices by renumbering them 0..N-1">Renumber gates</button>
       <hr>
       <div class="opt" id="bandOpts" style="display:none;">
         <select id="bandName">
@@ -157,6 +168,25 @@
       <div class="opt" id="throughOpt" style="display:none;">
         <label><input id="edgeThrough" type="checkbox" checked> loop edge</label>
       </div>
+      <div class="optcol" id="buildingOpts" style="display:none;">
+        <select id="buildingKind" title="building texture"></select>
+        <input id="buildingLabel" type="text" placeholder="label (optional)">
+        <div class="optrow">
+          <label><input id="buildingRefuel" type="checkbox"> refuel</label>
+          <label><input id="buildingRepair" type="checkbox"> repair</label>
+          <label><input id="buildingFood" type="checkbox"> food</label>
+        </div>
+      </div>
+      <div class="opt" id="propOpts" style="display:none;">
+        <select id="propKind">
+          <option value="cactus">cactus</option>
+          <option value="rock">rock</option>
+        </select>
+      </div>
+      <div class="optcol" id="carOpts" style="display:none;">
+        <select id="carKind" title="parked-car texture"></select>
+        <input id="carRotation" type="number" step="0.05" value="0" title="rotation (radians)">
+      </div>
       <hr>
       <label class="opt"><input id="snapChk" type="checkbox" checked> snap 10 px</label>
       <label class="opt"><input id="labelsChk" type="checkbox" checked> labels</label>
@@ -179,7 +209,7 @@
   <footer id="status">
     <span id="coord">–</span>
     <span id="zoomLabel">100%</span>
-    <span id="hint">middle-drag or space-drag to pan &middot; wheel to zoom</span>
+    <span id="hint">click to select &amp; edit &middot; drag to move &middot; handles resize &middot; Del removes &middot; Ctrl+Z undo &middot; space/middle-drag pan &middot; wheel zoom</span>
     <span class="msg" id="msg"></span>
   </footer>
 

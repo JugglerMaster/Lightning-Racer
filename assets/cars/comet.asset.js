@@ -64,10 +64,12 @@ export default function build({ body, number = true }) {
   both(0.36, 0.63, -1.62, -1.44, 0.44, 0.47, TAIL);
   parts.push(...mirrors());
 
-  // Racer stance: slim low fronts, wide rear slicks, track pushed out so the
-  // grey axle shafts read in the gap between the body rim and the tyres.
-  const stance = { x: 0.96, front: { r: 0.25, w: 0.12 }, rear: { r: 0.29, w: 0.18 } };
-  parts.push(...axles(0.99, -0.54, stance));
+  // Kit-standard rubber (user request 2026-12-10): the old racer stance rode
+  // at Blaze-front size (r 0.25 pushed out to x 0.96) and read small against
+  // the body. The shared carkit tyre at the shared track sits flush with the
+  // 22 px rim, so the bake stops squashing the body sideways and the grey axle
+  // shafts still peek out in the track gap.
+  parts.push(...axles(0.99, -0.54));
 
   const root = new THREE.Group();
   root.name = 'comet';
@@ -75,7 +77,7 @@ export default function build({ body, number = true }) {
   const shell = new THREE.Mesh(merge(parts), mat);
   shell.name = 'shell';
   root.add(shell);
-  for (const g of wheels(mat, 0.99, -0.54, stance)) root.add(g);
+  for (const g of wheels(mat, 0.99, -0.54)) root.add(g);
   return root;
 }
 

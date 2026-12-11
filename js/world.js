@@ -65,12 +65,12 @@ function roadBands() {
 
 // Race course gates (§6.4): the existing dirt loop, clockwise, 6 gates.
 let RACE_GATES = [
-  { x: 1400, y: 400 },  // G0 finish / start
-  { x: 2950, y: 400 },
-  { x: 2950, y: 1800 },
-  { x: 1600, y: 1800 },
-  { x: 350,  y: 1800 },
-  { x: 350,  y: 400 },
+  { x: 1400, y: 400, kind: 'finish' },  // G0 finish / start
+  { x: 2950, y: 400, kind: 'checkpoint' },
+  { x: 2950, y: 1800, kind: 'checkpoint' },
+  { x: 1600, y: 1800, kind: 'checkpoint' },
+  { x: 350,  y: 1800, kind: 'checkpoint' },
+  { x: 350,  y: 400, kind: 'checkpoint' },
 ];
 
 // Course markings (§6.4): each gate is drawn as a straight marking across the
@@ -112,11 +112,18 @@ let INTERACT = {
 };
 
 let PARKED_CARS = [
-  // showroom row outside the garage: all four drivable models on display
-  { x: 1148, y: 1600, rotation: 0, key: 'car_comet' },
-  { x: 1216, y: 1600, rotation: 0, key: 'car_boulder' },
-  { x: 1384, y: 1600, rotation: 0, key: 'car_mosey' },
-  { x: 1452, y: 1600, rotation: 0, key: 'car_ridge' },
+  // showroom outside the garage: all six drivable models on display, packed
+  // tight (40 px apart) in two clusters that flank the garage driveway — the
+  // 100 px corridor (x 1250..1350) and the repair queue spot (1300, 1610)
+  // must stay clear: AI cars queue there for service and exit onto the
+  // bottom road, and a solid row across it walls the driveway off. The
+  // outermost sprites sit flush with the band edges (1239+11 / 1361-11).
+  { x: 1159, y: 1600, rotation: 0, key: 'car_comet' },
+  { x: 1199, y: 1600, rotation: 0, key: 'car_boulder' },
+  { x: 1239, y: 1600, rotation: 0, key: 'car_mosey' },
+  { x: 1361, y: 1600, rotation: 0, key: 'car_ridge' },
+  { x: 1401, y: 1600, rotation: 0, key: 'car_sparkle' },
+  { x: 1441, y: 1600, rotation: 0, key: 'car_blaze' },
   { x: 1180, y: 850,  rotation: 0,    key: 'parked_car' },
   { x: 1420, y: 850,  rotation: 0,    key: 'parked_car' },
   { x: 960,  y: 1250, rotation: 1.57, key: 'parked_car' },
@@ -291,7 +298,9 @@ function applyCourse(c) {
   DRIVEWAYS = c.bands.filter((b) => b.band === 'driveway').map(toBand);
   FOUNTAIN_ROAD = c.bands.filter((b) => b.band === 'fountain').map(toBand);
 
-  RACE_GATES = c.gates.map((g) => ({ x: g.x, y: g.y }));
+  // kind rides along so screen-space renderers (the minimap's gate ticks)
+  // can tell the finish line from a checkpoint on any course
+  RACE_GATES = c.gates.map((g) => ({ x: g.x, y: g.y, kind: g.kind || 'checkpoint' }));
   GATE_LINES = c.gates.map(gateLineFor);
   const finish = c.gates.find((g) => g.kind === 'finish');
   if (finish) FINISH_BAND = finishBandFor(finish);

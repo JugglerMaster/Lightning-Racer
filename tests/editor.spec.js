@@ -9,44 +9,36 @@
 //      registry is updated in memory, not just on disk.
 //   3. publish refuses what the client would refuse: duplicate id, a map
 //      missing a ring band, an invalid roadgraph, a malformed id, a
-//      one-gate map, a max above the spawn ring.
+//      one-gate map, duplicate gate indices, a max above the spawn ring,
+//      a malformed course file, and an oversized body.
 //   4. a registered course loads in the editor, validates, and round-trips
 //      through the serializer without losing validity.
 //
-// Publish writes into assets/courses/, so everything runs against a private
-// server instance (port 8238) and the manifest is restored afterwards — the
-// repo must not end up with probe courses in it.
+// Publish writes into the courses dir, so everything runs against a private
+// server instance (port 8238) with a PRIVATE courses dir (COURSES_DIR env,
+// seeded with the built-in course by server.py) — publishes can't race the
+// shared on-disk manifest other specs read, and the dir is removed afterwards.
 const { test, expect } = require('@playwright/test');
 const { startDedicatedServer, stopDedicatedServer } = require('./dedicated-server');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 
 const DEDICATED_PORT = 8238;
-const COURSES_DIR = path.join(__dirname, '..', 'assets', 'courses');
-const MANIFEST = path.join(COURSES_DIR, 'courses.json');
+const PRIVATE_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'dv-editor-courses-'));
 const PROBE_ID = 'editor-probe-map';
 
 let dedicated = null;
-let manifestBackup = null;
-let published = [];
 
 test.beforeAll(async () => {
-  manifestBackup = fs.readFileSync(MANIFEST);
-  dedicated = await startDedicatedServer(DEDICATED_PORT);
+  dedicated = await startDedicatedServer(DEDICATED_PORT, { COURSES_DIR: PRIVATE_DIR });
 });
 
 test.afterAll(async () => {
   stopDedicatedServer(dedicated);
   dedicated = null;
-  for (const file of published) {
-    try { fs.unlinkSync(path.join(COURSES_DIR, file)); } catch { /* gone */ }
-  }
-  if (manifestBackup) fs.writeFileSync(MANIFEST, manifestBackup);
+  fs.rmSync(PRIVATE_DIR, { recursive: true, force: true });
 });
-
-function trackPublished(id) {
-  published.push(`${id}.ldtk`);
-}
 
 async function publishFrom(page, payload) {
   return page.evaluate(async (body) => {
@@ -95,7 +87,7 @@ function joinProbe(page, course) {
 }
 
 test('the editor page boots with a publishable template', async ({ page }) => {
-  await page.goto('/editor.html');
+  await page.goto(`${dedicated.base}/editor.html`);
   await page.waitForFunction(() => !!window.__editor);
   // the template ring + loop is valid: no errors, publish enabled
   const issues = await page.evaluate(() => window.__editor.state.issues);
@@ -109,23 +101,22 @@ test('the editor page boots with a publishable template', async ({ page }) => {
 });
 
 test('the join form links to the editor', async ({ page }) => {
-  await page.goto('/');
+  await page.goto(`${dedicated.base}/`);
   await expect(page.locator('a.course-new[href="/editor.html"]')).toHaveCount(1);
 });
 
 test('publish round-trips: manifest, file and an immediate join', async ({ page }) => {
-  await page.goto('/editor.html');
+  await page.goto(`${dedicated.base}/editor.html`);
   await page.waitForFunction(() => !!window.__editor);
   const payload = await buildPayload(page, { id: PROBE_ID, name: 'Editor Probe' });
   const res = await publishFrom(page, payload);
-  trackPublished(PROBE_ID);
   expect(res.status).toBe(200);
   expect(res.json.ok).toBe(true);
   expect(res.json.id).toBe(PROBE_ID);
 
-  // the file + manifest entry landed on disk
-  expect(fs.existsSync(path.join(COURSES_DIR, `${PROBE_ID}.ldtk`))).toBe(true);
-  const manifest = JSON.parse(fs.readFileSync(MANIFEST, 'utf-8'));
+  // the file + manifest entry landed in the private courses dir
+  expect(fs.existsSync(path.join(PRIVATE_DIR, `${PROBE_ID}.ldtk`))).toBe(true);
+  const manifest = JSON.parse(fs.readFileSync(path.join(PRIVATE_DIR, 'courses.json'), 'utf-8'));
   const entry = manifest.courses.find((c) => c.id === PROBE_ID);
   expect(entry).toMatchObject({ id: PROBE_ID, name: 'Editor Probe',
     file: `${PROBE_ID}.ldtk` });
@@ -139,7 +130,7 @@ test('publish round-trips: manifest, file and an immediate join', async ({ page 
 });
 
 test('publish refuses duplicate ids', async ({ page }) => {
-  await page.goto('/editor.html');
+  await page.goto(`${dedicated.base}/editor.html`);
   await page.waitForFunction(() => !!window.__editor);
   const payload = await buildPayload(page, { id: PROBE_ID });
   const res = await publishFrom(page, payload);
@@ -149,7 +140,7 @@ test('publish refuses duplicate ids', async ({ page }) => {
 });
 
 test('publish refuses malformed ids', async ({ page }) => {
-  await page.goto('/editor.html');
+  await page.goto(`${dedicated.base}/editor.html`);
   await page.waitForFunction(() => !!window.__editor);
   for (const bad of ['', 'Has Spaces', 'UPPER', 'a'.repeat(33), 'bad_underscore']) {
     const payload = await buildPayload(page, { id: bad || 'x' });
@@ -160,7 +151,7 @@ test('publish refuses malformed ids', async ({ page }) => {
 });
 
 test('publish refuses a one-gate map', async ({ page }) => {
-  await page.goto('/editor.html');
+  await page.goto(`${dedicated.base}/editor.html`);
   await page.waitForFunction(() => !!window.__editor);
   const payload = await buildPayload(page, { id: 'probe-onegate' });
   const res = await page.evaluate(async (body) => {
@@ -181,7 +172,7 @@ test('publish refuses a one-gate map', async ({ page }) => {
 });
 
 test('publish refuses a max above the spawn ring', async ({ page }) => {
-  await page.goto('/editor.html');
+  await page.goto(`${dedicated.base}/editor.html`);
   await page.waitForFunction(() => !!window.__editor);
   // player spawns are a fixed 10-point ring: max 15 would drop the 11th+
   // joiner on a missing spawn point
@@ -192,7 +183,7 @@ test('publish refuses a max above the spawn ring', async ({ page }) => {
 });
 
 test('publish refuses a map missing a ring band', async ({ page }) => {
-  await page.goto('/editor.html');
+  await page.goto(`${dedicated.base}/editor.html`);
   await page.waitForFunction(() => !!window.__editor);
   const payload = await buildPayload(page, { id: 'probe-noring' });
   // drop the 'top' ring band from the document, rebuild
@@ -212,7 +203,7 @@ test('publish refuses a map missing a ring band', async ({ page }) => {
 });
 
 test('publish refuses an invalid roadgraph', async ({ page }) => {
-  await page.goto('/editor.html');
+  await page.goto(`${dedicated.base}/editor.html`);
   await page.waitForFunction(() => !!window.__editor);
   const payload = await buildPayload(page, { id: 'probe-badgraph' });
   const res = await page.evaluate(async (body) => {
@@ -231,8 +222,68 @@ test('publish refuses an invalid roadgraph', async ({ page }) => {
   expect(res.json.error).toMatch(/roadgraph|loop/i);
 });
 
+test('publish refuses duplicate gate indices', async ({ page }) => {
+  await page.goto(`${dedicated.base}/editor.html`);
+  await page.waitForFunction(() => !!window.__editor);
+  const payload = await buildPayload(page, { id: 'probe-dupgate' });
+  const res = await page.evaluate(async (body) => {
+    // copy the first gate's index onto the second: both sides sort gates by
+    // index, so a duplicate leaves the pair's order to file-order luck
+    const layer = body.ldtk.levels[0].layerInstances
+      .find((l) => l.__identifier === 'gates');
+    const idx = (inst) => inst.fieldInstances.find((f) => f.__identifier === 'index');
+    idx(layer.entityInstances[1]).__value = idx(layer.entityInstances[0]).__value;
+    const r = await fetch('/api/publish', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    return { status: r.status, json: await r.json().catch(() => null) };
+  }, payload);
+  expect(res.status).toBe(400);
+  expect(res.json.error).toMatch(/unique/i);
+});
+
+test('publish refuses a malformed course file with a 400, not a 500', async ({ page }) => {
+  await page.goto(`${dedicated.base}/editor.html`);
+  await page.waitForFunction(() => !!window.__editor);
+  const payload = await buildPayload(page, { id: 'probe-mangled' });
+  const res = await page.evaluate(async (body) => {
+    // mangle the first entity instance's px into a string: the scan used to
+    // raise TypeError straight out of the endpoint (a 500); publish must
+    // refuse instead of crashing
+    for (const layer of body.ldtk.levels[0].layerInstances) {
+      const insts = layer.entityInstances || [];
+      if (insts.length) { insts[0].px = 'oops'; break; }
+    }
+    const r = await fetch('/api/publish', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    return { status: r.status, json: await r.json().catch(() => null) };
+  }, payload);
+  expect(res.status).toBe(400);
+  expect(res.json.error).toMatch(/malformed/i);
+});
+
+test('publish refuses an oversized body with a 413', async ({ page }) => {
+  await page.goto(`${dedicated.base}/editor.html`);
+  // client_max_size is wired to the 8 MB publish cap: aiohttp refuses the
+  // body mid-read (bounded memory) instead of buffering it whole
+  const res = await page.evaluate(async () => {
+    const r = await fetch('/api/publish', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'probe-huge', ldtk: 'x'.repeat(9 * 1024 * 1024) }),
+    });
+    return { status: r.status, json: await r.json().catch(() => null) };
+  });
+  expect(res.status).toBe(413);
+});
+
 test('a registered course loads, validates and round-trips', async ({ page }) => {
-  await page.goto('/editor.html?course=dust-valley');
+  await page.goto(`${dedicated.base}/editor.html?course=dust-valley`);
   await page.waitForFunction(() => !!window.__editor);
   await page.waitForFunction(() => window.__editor.state.doc
     && window.__editor.state.doc.bands.length >= 4);

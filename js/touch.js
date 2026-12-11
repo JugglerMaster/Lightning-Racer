@@ -49,6 +49,73 @@ const DustTouch = (() => {
     return !!el && !el.classList.contains('hidden');
   }
 
+  // iOS Safari: the layout viewport can be larger than the visible area —
+  // pinch-zoom drops visualViewport.scale below 1 and toolbars shrink the
+  // visible height — so corner-anchored fixed elements clip off-screen.
+  // Park the overlay box exactly on the visual viewport instead; the inline
+  // styles are cleared (CSS default inset: 0) where the API is missing.
+  function syncViewport() {
+    const ui = uiEl();
+    if (!ui) return;
+    const vv = window.visualViewport;
+    if (!vv) {
+      ui.style.left = ui.style.top = ui.style.width = ui.style.height = '';
+      return;
+    }
+    ui.style.left = vv.offsetLeft + 'px';
+    ui.style.top = vv.offsetTop + 'px';
+    ui.style.width = vv.width + 'px';
+    ui.style.height = vv.height + 'px';
+  }
+
+  // The visible region in the same coordinate space getBoundingClientRect
+  // reports (page space): the visual viewport's rect, or the whole window
+  // where the API is missing.
+  function visibleBounds() {
+    const vv = window.visualViewport;
+    if (!vv) return { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight };
+    return {
+      left: vv.offsetLeft, top: vv.offsetTop,
+      right: vv.offsetLeft + vv.width, bottom: vv.offsetTop + vv.height,
+    };
+  }
+
+  // Backstop for viewport mechanics the box sync can't model: iOS Safari has
+  // parked fixed/absolute UI at the wrong corner of the screen when zoomed or
+  // panned, and old saved layouts can predate a smaller visible area. Measure
+  // every control where it actually rendered; anything sticking out of the
+  // visible region gets slid back with a transform. Deterministic — the
+  // previous correction is cleared before measuring, so repeated heals can't
+  // accumulate drift.
+  function healOverflow() {
+    const ui = uiEl();
+    if (!ui || !ui.classList.contains('on')) return;
+    const b = visibleBounds();
+    const m = 4; // same margin clampXY keeps
+    for (const el of ui.querySelectorAll('[data-touch]')) {
+      const cs = getComputedStyle(el);
+      if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+      el.style.transform = '';
+      const r = el.getBoundingClientRect();
+      if (r.width === 0 && r.height === 0) continue;
+      const wantLeft = Math.min(Math.max(r.left, b.left + m), b.right - m - r.width);
+      const wantTop = Math.min(Math.max(r.top, b.top + m), b.bottom - m - r.height);
+      const dx = wantLeft - r.left, dy = wantTop - r.top;
+      if (dx !== 0 || dy !== 0) {
+        el.style.transform = 'translate(' + dx + 'px,' + dy + 'px)';
+      }
+    }
+  }
+
+  // rAF-throttled: iOS fires visualViewport resize repeatedly through a zoom
+  // gesture and each pass forces layout, so coalesce to one per frame
+  let healQueued = false;
+  function scheduleHeal() {
+    if (healQueued) return;
+    healQueued = true;
+    requestAnimationFrame(() => { healQueued = false; healOverflow(); });
+  }
+
   function loadLayout() {
     try {
       const parsed = JSON.parse(localStorage.getItem(LAYOUT_KEY) || '{}');
@@ -68,12 +135,20 @@ const DustTouch = (() => {
 
   // ---- saved layout: apply / clear / pull back on-screen after rotation ----
 
+  // clamp against the overlay box (the visual-viewport-sized #touchUI), not
+  // window.innerWidth/innerHeight — when iOS zooms or shows a toolbar the
+  // window is bigger than the visible screen and clamping to it parks
+  // controls off-screen. Hidden overlay / no rect -> window fallback.
   function clampXY(el, x, y) {
     const r = el.getBoundingClientRect();
     const w = r.width || 60, h = r.height || 60;
+    const ui = uiEl();
+    const br = ui ? ui.getBoundingClientRect() : null;
+    const vw = (br && br.width) || window.innerWidth;
+    const vh = (br && br.height) || window.innerHeight;
     return {
-      x: Math.min(Math.max(4, x), window.innerWidth - w - 4),
-      y: Math.min(Math.max(4, y), window.innerHeight - h - 4),
+      x: Math.min(Math.max(4, x), vw - w - 4),
+      y: Math.min(Math.max(4, y), vh - h - 4),
     };
   }
 
@@ -83,7 +158,8 @@ const DustTouch = (() => {
     for (const el of ui.querySelectorAll('[data-touch]')) {
       const pos = layout[el.getAttribute('data-touch')];
       if (pos && Number.isFinite(pos.x) && Number.isFinite(pos.y)) {
-        el.style.position = 'fixed';
+        // absolute inside #touchUI — the box tracks the visual viewport
+        el.style.position = 'absolute';
         el.style.left = pos.x + 'px';
         el.style.top = pos.y + 'px';
       }
@@ -120,6 +196,15 @@ const DustTouch = (() => {
     if (changed) saveLayout();
   }
 
+  // zoom / toolbar / rotation: re-anchor the overlay box, pull any saved
+  // arrangement back into the (possibly smaller) visible area, then verify
+  // every control actually rendered inside it
+  function onViewportChange() {
+    syncViewport();
+    reclampLayout();
+    scheduleHeal();
+  }
+
   // ---- drag-to-move (edit mode) ----
 
   function startDrag(el, e) {
@@ -135,7 +220,7 @@ const DustTouch = (() => {
     if (!drag.moved && Math.abs(dx) + Math.abs(dy) > 6) drag.moved = true;
     if (!drag.moved) return;
     const p = clampXY(drag.el, drag.ox + dx, drag.oy + dy);
-    drag.el.style.position = 'fixed';
+    drag.el.style.position = 'absolute';
     drag.el.style.left = p.x + 'px';
     drag.el.style.top = p.y + 'px';
     layout[drag.el.getAttribute('data-touch')] = { x: p.x, y: p.y };
@@ -313,11 +398,61 @@ const DustTouch = (() => {
     });
   }
 
+  // ---- ?vvp=1: live viewport telemetry for debugging clipped UI on a phone
+  // (Safari's console is awkward to reach mid-session; this strip travels in a
+  // screenshot). Shows the visual viewport, the overlay box, and any control
+  // rendering outside the visible region. ----
+
+  function initVvpDebug() {
+    if (!params.has('vvp')) return;
+    const el = document.createElement('div');
+    el.id = 'vvpDebug';
+    el.classList.add('on');
+    document.body.appendChild(el);
+    const update = () => {
+      const vv = window.visualViewport;
+      const ui = uiEl();
+      const br = ui ? ui.getBoundingClientRect() : { left: 0, top: 0, width: 0, height: 0 };
+      const b = visibleBounds();
+      const off = [];
+      if (ui) {
+        for (const c of ui.querySelectorAll('[data-touch]')) {
+          if (getComputedStyle(c).display === 'none') continue;
+          const r = c.getBoundingClientRect();
+          if (r.left < b.left - 0.5 || r.top < b.top - 0.5 ||
+              r.right > b.right + 0.5 || r.bottom > b.bottom + 0.5) {
+            off.push(c.id || c.getAttribute('data-touch'));
+          }
+        }
+      }
+      const vvTxt = vv
+        ? `${Math.round(vv.width)}x${Math.round(vv.height)} @${Math.round(vv.offsetLeft)},${Math.round(vv.offsetTop)} s${(vv.scale || 1).toFixed(2)}`
+        : 'none';
+      el.textContent =
+        `vv ${vvTxt} | win ${window.innerWidth}x${window.innerHeight}` +
+        ` | box ${Math.round(br.width)}x${Math.round(br.height)} @${Math.round(br.left)},${Math.round(br.top)}` +
+        (off.length ? ` | OFF: ${off.join(',')}` : ' | all on-screen');
+    };
+    update();
+    setInterval(update, 1000);
+    window.addEventListener('resize', update);
+    if (window.visualViewport) window.visualViewport.addEventListener('resize', update);
+  }
+
   // ---- visibility: controls only once the game has started ----
 
   function refresh() {
     const ui = uiEl();
     if (ui) ui.classList.toggle('on', enabled && !joinVisible());
+    // the box may have changed while the join panel was up (rotation during
+    // lobby) — re-anchor and re-clamp the moment the controls appear
+    syncViewport();
+    reclampLayout();
+    scheduleHeal();
+    // iOS settles toolbar / zoom state a beat after the join panel hides —
+    // re-check once more on a delay
+    setTimeout(scheduleHeal, 400);
+    setTimeout(scheduleHeal, 1500);
   }
 
   function clearAll() {
@@ -343,15 +478,26 @@ const DustTouch = (() => {
       el.addEventListener('pointermove', moveDrag);
     }
     applyLayout();
+    syncViewport();
+    scheduleHeal();
     window.addEventListener('blur', clearAll);
-    window.addEventListener('orientationchange', reclampLayout);
-    window.addEventListener('resize', reclampLayout);
+    window.addEventListener('focus', scheduleHeal);
+    window.addEventListener('orientationchange', onViewportChange);
+    window.addEventListener('resize', onViewportChange);
+    // iOS fires visualViewport resize/scroll when pinch-zoom or the toolbars
+    // change the visible area — window resize alone misses those
+    const vv = window.visualViewport;
+    if (vv) {
+      vv.addEventListener('resize', onViewportChange);
+      vv.addEventListener('scroll', onViewportChange);
+    }
     // controls appear the moment the join panel hides (game start)
     const join = document.getElementById('join');
     if (join && window.MutationObserver) {
       new MutationObserver(refresh).observe(join, { attributes: true, attributeFilter: ['class'] });
     }
     refresh();
+    initVvpDebug();
   }
 
   if (document.readyState === 'loading') {

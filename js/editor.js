@@ -37,10 +37,150 @@
     hover: { x: 0, y: 0 },
     issues: [],
     dirty: false,
+    history: { past: [], future: [] }, // undo/redo doc snapshots
+    coalesce: null,       // consecutive nudges/edits of one kind share a snapshot
+    clip: null,           // {kind, key, data} clipboard for copy/paste/duplicate
+    resize: null,         // {sel, handle, orig, startWX, startWY, moved} band/building handles
+    edgeDrag: null,       // {edge, end, wx, wy, moved} selected-edge endpoint re-route
   };
 
   const SNAP = 10;
   const snap = (v) => (state.snap ? Math.round(v / SNAP) * SNAP : Math.round(v));
+
+  // ----------------------------------------------------------- key registries
+  // The textures the game can render, so palette dropdowns and property
+  // selects never offer a key the renderer would silently miss (a typo'd
+  // building key ships a map with an invisible building).
+  const BUILDING_DEFAULTS = {
+    gas_station: { w: 96, h: 64 },
+    mechanic_shop: { w: 96, h: 64 },
+    diner: { w: 80, h: 48 },
+    motel: { w: 80, h: 48 },
+    water_tower: { w: 48, h: 48 },
+    shop: { w: 64, h: 48 },
+    burger_dog: { w: 80, h: 48 },
+  };
+  const PROP_KEYS = ['cactus', 'rock'];
+  const CAR_KEYS = ['car_comet', 'car_boulder', 'car_mosey', 'car_ridge',
+    'car_sparkle', 'car_blaze', 'parked_car'];
+  // trafficbrain renders exactly these four ai_ sprites (js/textures.js)
+  const AI_KEYS = ['ai_comet', 'ai_boulder', 'ai_mosey', 'ai_ridge'];
+  // keep a stray key selectable instead of silently resetting it to the first option
+  const withCurrent = (list, cur) => (list.includes(cur) ? list : [cur, ...list]);
+  // hover memo: the canvas redraws only when the hovered entity actually changes
+  let hoverRef = null;
+  let hoverSeen = false;
+
+  // ------------------------------------------------------- undo / autosave
+  // The doc is plain JSON, so a structuredClone snapshot per mutating gesture
+  // is cheap and total: undo restores the whole document, not per-entity
+  // deltas. past/future are capped so a long session can't leak memory.
+  const HISTORY_CAP = 100;
+  const DRAFT_KEY = 'lr-editor-draft';
+  let autosaveTimer = null;
+
+  // transient identity per entity object, so coalesced edit/nudge keys can't
+  // merge changes to two different entities into one undo step
+  const entityIds = new WeakMap();
+  let nextEntityId = 1;
+  function entityId(ref) {
+    let id = entityIds.get(ref);
+    if (id === undefined) { id = nextEntityId; nextEntityId += 1; entityIds.set(ref, id); }
+    return id;
+  }
+
+  function snapshot(label, coalesceKey) {
+    if (coalesceKey && state.coalesce === coalesceKey) return;
+    state.coalesce = coalesceKey || null;
+    state.history.past.push({ doc: structuredClone(state.doc), label: label || '' });
+    if (state.history.past.length > HISTORY_CAP) state.history.past.shift();
+    state.history.future.length = 0;
+  }
+
+  function resetHistory() {
+    state.history.past.length = 0;
+    state.history.future.length = 0;
+    state.coalesce = null;
+  }
+
+  function undo() {
+    const top = state.history.past.pop();
+    if (!top) { setMsg('nothing to undo', 'var(--dim)'); return; }
+    state.history.future.push({ doc: structuredClone(state.doc), label: top.label });
+    state.doc = top.doc;
+    state.coalesce = null;
+    state.sel = null;
+    state.resize = null;
+    state.edgeDrag = null;
+    syncWorldInputs();
+    renderProps();
+    validate();
+    draw();
+    markDirty();
+    setMsg(`undid: ${top.label || 'change'}`, '#9ad0e0');
+  }
+
+  function redo() {
+    const top = state.history.future.pop();
+    if (!top) { setMsg('nothing to redo', 'var(--dim)'); return; }
+    state.history.past.push({ doc: structuredClone(state.doc), label: top.label });
+    state.doc = top.doc;
+    state.coalesce = null;
+    state.sel = null;
+    state.resize = null;
+    state.edgeDrag = null;
+    syncWorldInputs();
+    renderProps();
+    validate();
+    draw();
+    markDirty();
+    setMsg(`redid: ${top.label || 'change'}`, '#9ad0e0');
+  }
+
+  // A draft in localStorage keeps work across refreshes (the editor has no
+  // server-side save slot); it is cleared once the map is saved or published.
+  function scheduleAutosave() {
+    if (autosaveTimer) clearTimeout(autosaveTimer);
+    autosaveTimer = setTimeout(() => {
+      autosaveTimer = null;
+      try {
+        localStorage.setItem(DRAFT_KEY, JSON.stringify({
+          meta: state.meta, doc: state.doc, at: Date.now(),
+        }));
+      } catch { /* private mode / quota: the draft is a nicety, not a feature */ }
+    }, 800);
+  }
+
+  function clearDraft() {
+    if (autosaveTimer) clearTimeout(autosaveTimer);
+    autosaveTimer = null;
+    try { localStorage.removeItem(DRAFT_KEY); } catch { /* ignore */ }
+  }
+
+  function restoreDraft() {
+    let raw = null;
+    try { raw = localStorage.getItem(DRAFT_KEY); } catch { return false; }
+    if (!raw) return false;
+    let draft;
+    try { draft = JSON.parse(raw); } catch { clearDraft(); return false; }
+    if (!draft || !draft.doc || !draft.doc.world ||
+        !Array.isArray(draft.doc.bands) || !Array.isArray(draft.doc.gates) ||
+        !draft.doc.graph || !Array.isArray(draft.doc.graph.nodes)) {
+      clearDraft();
+      return false;
+    }
+    state.doc = draft.doc;
+    const m = draft.meta && typeof draft.meta === 'object' ? draft.meta : {};
+    state.meta = {
+      id: String(m.id || ''), name: String(m.name || 'New Map'),
+      author: String(m.author || ''),
+      max: m.max != null ? String(m.max) : '',
+      preview: /^#/.test(String(m.preview || '')) ? String(m.preview) : '#d4a56a',
+    };
+    syncMetaInputs();
+    syncWorldInputs();
+    return true;
+  }
 
   // ------------------------------------------------------------- template
   // A minimal but immediately playable ring map: four ring bands, a four-node
@@ -284,8 +424,20 @@
       ctx.stroke();
     }
 
+    // hover affordance: with Select, outline what a click would grab
+    if (state.tool === 'select' && !state.drag && !state.resize &&
+        !state.edgeDrag && !state.bandDrag && !state.pan) {
+      const hov = hitTest(state.hover.x, state.hover.y);
+      if (hov && !(state.sel && hov.ref === state.sel.ref)) drawHover(hov);
+    }
+
     // selection highlight
     if (state.sel) drawSelection(state.sel);
+
+    // resize + edge-endpoint handles (Select tool only)
+    if (state.tool === 'select' && !state.drag && !state.resize && !state.pan) {
+      drawHandles(dpr);
+    }
 
     // pending edge + band rubber band (screen-space-free: world space)
     if (state.edgeFrom) {
@@ -297,6 +449,22 @@
       ctx.lineTo(state.hover.x, state.hover.y);
       ctx.stroke();
       ctx.setLineDash([]);
+    }
+    if (state.edgeDrag && state.edgeDrag.wx != null) {
+      const e = state.edgeDrag.edge;
+      const byName = {};
+      for (const n of doc.graph.nodes) byName[n.name] = n;
+      const fixed = byName[e.from === state.edgeDrag.end ? e.to : e.from];
+      if (fixed) {
+        ctx.strokeStyle = '#d4a56a';
+        ctx.lineWidth = line(2);
+        ctx.setLineDash([line(8), line(6)]);
+        ctx.beginPath();
+        ctx.moveTo(fixed.x, fixed.y);
+        ctx.lineTo(state.edgeDrag.wx, state.edgeDrag.wy);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
     }
     if (state.bandDrag) {
       const b = normRect(state.bandDrag);
@@ -414,6 +582,141 @@
     };
   }
 
+  // ------------------------------------------- selection handles (resize, reroute)
+  // Bands are top-left anchored, buildings centre anchored; both resize from
+  // eight on-screen handles. A selected edge gets endpoint handles instead —
+  // dragging one re-routes the edge onto whichever node it lands on.
+  const RESIZE_CURSORS = {
+    nw: 'nwse-resize', se: 'nwse-resize',
+    ne: 'nesw-resize', sw: 'nesw-resize',
+    n: 'ns-resize', s: 'ns-resize',
+    w: 'ew-resize', e: 'ew-resize',
+  };
+  const HANDLE_MIN = 10;
+
+  function boundsOf(sel) {
+    const r = sel.ref;
+    if (sel.kind === 'building') {
+      return { left: r.x - r.w / 2, top: r.y - r.h / 2, right: r.x + r.w / 2, bottom: r.y + r.h / 2 };
+    }
+    return { left: r.x, top: r.y, right: r.x + r.w, bottom: r.y + r.h };
+  }
+
+  function handlePositions(b) {
+    const mx = (b.left + b.right) / 2, my = (b.top + b.bottom) / 2;
+    return [
+      ['nw', b.left, b.top], ['n', mx, b.top], ['ne', b.right, b.top],
+      ['w', b.left, my], ['e', b.right, my],
+      ['sw', b.left, b.bottom], ['s', mx, b.bottom], ['se', b.right, b.bottom],
+    ];
+  }
+
+  // what a Select-tool click on a handle would start; handles sit on top of
+  // plain hit testing (the edge-end tolerance is smaller than the node's, so
+  // a plain click that misses the handle still selects the node)
+  function handleHit(wx, wy) {
+    const sel = state.sel;
+    if (!sel || state.tool !== 'select') return null;
+    const tol = 8 / state.view.scale + 2;
+    if (sel.kind === 'band' || sel.kind === 'building') {
+      const b = boundsOf(sel);
+      for (const [name, hx, hy] of handlePositions(b)) {
+        if (Math.hypot(wx - hx, wy - hy) <= tol) return { type: 'resize', handle: name };
+      }
+      return null;
+    }
+    if (sel.kind === 'edge') {
+      const byName = {};
+      for (const n of state.doc.graph.nodes) byName[n.name] = n;
+      for (const end of ['from', 'to']) {
+        const n = byName[sel.ref[end]];
+        if (n && Math.hypot(wx - n.x, wy - n.y) <= tol) return { type: 'edge-end', end };
+      }
+    }
+    return null;
+  }
+
+  function applyResize(rs, wx, wy) {
+    const o = rs.orig;
+    let left = o.left, top = o.top, right = o.right, bottom = o.bottom;
+    const h = rs.handle;
+    if (h.includes('w')) left = snap(wx);
+    if (h.includes('e')) right = snap(wx);
+    if (h.includes('n')) top = snap(wy);
+    if (h.includes('s')) bottom = snap(wy);
+    if (right - left < HANDLE_MIN) {
+      if (h.includes('w')) left = right - HANDLE_MIN; else right = left + HANDLE_MIN;
+    }
+    if (bottom - top < HANDLE_MIN) {
+      if (h.includes('n')) top = bottom - HANDLE_MIN; else bottom = top + HANDLE_MIN;
+    }
+    const r = rs.sel.ref;
+    if (rs.sel.kind === 'band') {
+      r.x = left; r.y = top; r.w = right - left; r.h = bottom - top;
+    } else {
+      r.w = right - left;
+      r.h = bottom - top;
+      r.x = (left + right) / 2;
+      r.y = (top + bottom) / 2;
+    }
+  }
+
+  function drawHover(hov) {
+    const line = (px) => px / state.view.scale;
+    const pad = line(4);
+    ctx.strokeStyle = 'rgba(212, 165, 106, 0.85)';
+    ctx.lineWidth = line(1.5);
+    const r = hov.ref;
+    if (hov.kind === 'band') {
+      ctx.strokeRect(r.x - pad, r.y - pad, r.w + pad * 2, r.h + pad * 2);
+    } else if (hov.kind === 'building') {
+      ctx.strokeRect(r.x - r.w / 2 - pad, r.y - r.h / 2 - pad, r.w + pad * 2, r.h + pad * 2);
+    } else if (hov.kind === 'service') {
+      ctx.beginPath(); ctx.arc(r.x, r.y, (r.r || 64) + pad, 0, Math.PI * 2); ctx.stroke();
+    } else if (hov.kind === 'edge') {
+      const byName = {};
+      for (const n of state.doc.graph.nodes) byName[n.name] = n;
+      const a = byName[r.from], b = byName[r.to];
+      if (a && b) { ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke(); }
+    } else if (typeof r.x === 'number') {
+      ctx.beginPath(); ctx.arc(r.x, r.y, line(14) + pad, 0, Math.PI * 2); ctx.stroke();
+    }
+  }
+
+  function drawHandles(dpr) {
+    const sel = state.sel;
+    if (!sel) return;
+    const hs = 5.5; // half-size, screen px
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    if (sel.kind === 'band' || sel.kind === 'building') {
+      const b = boundsOf(sel);
+      for (const [, hx, hy] of handlePositions(b)) {
+        const p = toScreen(hx, hy);
+        ctx.fillStyle = '#1a1410';
+        ctx.fillRect(p.x - hs, p.y - hs, hs * 2, hs * 2);
+        ctx.strokeStyle = '#d4a56a';
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(p.x - hs, p.y - hs, hs * 2, hs * 2);
+      }
+    } else if (sel.kind === 'edge') {
+      const byName = {};
+      for (const n of state.doc.graph.nodes) byName[n.name] = n;
+      for (const end of ['from', 'to']) {
+        const n = byName[sel.ref[end]];
+        if (!n) continue;
+        const p = toScreen(n.x, n.y);
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, hs + 1.5, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(26, 20, 16, 0.9)';
+        ctx.fill();
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      }
+    }
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+  }
+
   // ---------------------------------------------------------------- tools
   function setTool(tool) {
     state.tool = tool;
@@ -426,6 +729,9 @@
     $('padOpt').style.display = tool === 'band' ? 'flex' : 'none';
     $('serviceOpts').style.display = tool === 'service' ? 'flex' : 'none';
     $('throughOpt').style.display = tool === 'edge' ? 'flex' : 'none';
+    $('buildingOpts').style.display = tool === 'building' ? 'flex' : 'none';
+    $('propOpts').style.display = tool === 'prop' ? 'flex' : 'none';
+    $('carOpts').style.display = tool === 'car' ? 'flex' : 'none';
     cv.style.cursor = tool === 'select' ? 'default' : 'crosshair';
     draw();
   }
@@ -433,6 +739,7 @@
   function placeAt(tool, wx, wy) {
     const doc = state.doc;
     const x = snap(wx), y = snap(wy);
+    snapshot(`place ${tool}`);
     if (tool === 'gate') {
       const g = { index: doc.gates.length, kind: doc.gates.length ? 'checkpoint' : 'finish', x, y };
       doc.gates.push(g);
@@ -456,6 +763,23 @@
       doc.fountain = { x, y, r: 45 };
       doc.services.fountain = { x, y, r: 130, label: 'FOUNTAIN PLAZA' };
       state.sel = { kind: 'fountain', ref: doc.fountain };
+    } else if (tool === 'building') {
+      const key = $('buildingKind').value || 'gas_station';
+      const def = BUILDING_DEFAULTS[key] || { w: 64, h: 48 };
+      const b = { key, x, y, w: def.w, h: def.h, label: $('buildingLabel').value.trim() };
+      if ($('buildingRefuel').checked) b.refuel = true;
+      if ($('buildingRepair').checked) b.repair = true;
+      if ($('buildingFood').checked) b.food = true;
+      doc.buildings.push(b);
+      state.sel = { kind: 'building', ref: b };
+    } else if (tool === 'prop') {
+      const p = { key: $('propKind').value, x, y };
+      doc.props.push(p);
+      state.sel = { kind: 'prop', ref: p };
+    } else if (tool === 'car') {
+      const c = { key: $('carKind').value, rotation: Number($('carRotation').value) || 0, x, y };
+      doc.cars.push(c);
+      state.sel = { kind: 'car', ref: c };
     }
     markDirty();
     renderProps();
@@ -466,6 +790,7 @@
   function deleteSel() {
     const sel = state.sel;
     if (!sel) return;
+    snapshot(`delete ${sel.kind}`);
     const doc = state.doc;
     const ref = sel.ref;
     if (sel.kind === 'gate') doc.gates.splice(doc.gates.indexOf(ref), 1);
@@ -491,6 +816,96 @@
     draw();
   }
 
+  // ------------------------------------------------------ clipboard / clone
+  // List-based entities only: services are keyed by kind (one per map) and
+  // edges reference nodes by name — neither can live on a clipboard.
+  function listFor(kind) {
+    const doc = state.doc;
+    switch (kind) {
+      case 'gate': return doc.gates;
+      case 'node': return doc.graph.nodes;
+      case 'spawn': return doc.spawns;
+      case 'prop': return doc.props;
+      case 'car': return doc.cars;
+      case 'building': return doc.buildings;
+      case 'band': return doc.bands;
+      default: return null;
+    }
+  }
+
+  function uniqueNodeName(base) {
+    const names = new Set(state.doc.graph.nodes.map((n) => n.name));
+    if (!names.has(base)) return base;
+    let i = 1;
+    while (names.has(`${base}-${i}`)) i += 1;
+    return `${base}-${i}`;
+  }
+
+  // the fountain is two entities at one point: the services-layer plaza
+  // (gameplay radius, read by the server) and the visual basin (read by the
+  // client). Moving either one moves both, so a published map can't ship
+  // with the plaza and basin apart.
+  function syncFountainPair(sel) {
+    if (sel.kind === 'service' && sel.key === 'fountain' && state.doc.fountain) {
+      state.doc.fountain.x = sel.ref.x;
+      state.doc.fountain.y = sel.ref.y;
+    } else if (sel.kind === 'fountain' && state.doc.services.fountain) {
+      state.doc.services.fountain.x = sel.ref.x;
+      state.doc.services.fountain.y = sel.ref.y;
+    }
+  }
+
+  function duplicateSel() {
+    const sel = state.sel;
+    if (!sel) return;
+    const list = listFor(sel.kind);
+    if (!list) { setMsg(`can't duplicate a ${sel.kind}`, 'var(--dim)'); return; }
+    const copy = structuredClone(sel.ref);
+    copy.x += 20;
+    copy.y += 20;
+    if (sel.kind === 'node') copy.name = uniqueNodeName(sel.ref.name);
+    snapshot(`duplicate ${sel.kind}`);
+    list.push(copy);
+    state.sel = { kind: sel.kind, ref: copy, key: sel.key };
+    markDirty();
+    renderProps();
+    validate();
+    draw();
+    setMsg(`duplicated ${sel.kind}`, '#7ab86a');
+  }
+
+  function copySel() {
+    const sel = state.sel;
+    if (!sel) return;
+    if (!listFor(sel.kind)) { setMsg(`can't copy a ${sel.kind}`, 'var(--dim)'); return; }
+    state.clip = { kind: sel.kind, key: sel.key || null, data: structuredClone(sel.ref) };
+    setMsg(`copied ${sel.kind} — Ctrl+V pastes at the cursor`, '#9ad0e0');
+  }
+
+  function pasteClip() {
+    const clip = state.clip;
+    if (!clip) { setMsg('clipboard is empty', 'var(--dim)'); return; }
+    const list = listFor(clip.kind);
+    if (!list) { state.clip = null; return; }
+    const copy = structuredClone(clip.data);
+    if (hoverSeen) {
+      copy.x = snap(state.hover.x);
+      copy.y = snap(state.hover.y);
+    } else {
+      copy.x += 40;
+      copy.y += 40;
+    }
+    if (clip.kind === 'node') copy.name = uniqueNodeName(copy.name);
+    snapshot(`paste ${clip.kind}`);
+    list.push(copy);
+    state.sel = { kind: clip.kind, ref: copy, key: clip.key || undefined };
+    markDirty();
+    renderProps();
+    validate();
+    draw();
+    setMsg(`pasted ${clip.kind}`, '#7ab86a');
+  }
+
   // ------------------------------------------------------------- pointer
   function canvasPos(e) {
     const rect = cv.getBoundingClientRect();
@@ -511,6 +926,31 @@
     const tool = state.tool;
 
     if (tool === 'select') {
+      // handles first: resizing a selected band/building or re-routing a
+      // selected edge's endpoint beats grabbing the thing underneath
+      const hh = handleHit(wx, wy);
+      if (hh) {
+        if (hh.type === 'resize') {
+          state.resize = {
+            sel: state.sel,
+            handle: hh.handle,
+            orig: boundsOf(state.sel),
+            startWX: wx, startWY: wy,
+            moved: false,
+          };
+          return;
+        }
+        if (hh.type === 'edge-end') {
+          state.edgeDrag = {
+            edge: state.sel.ref,
+            end: hh.end,
+            startWX: wx, startWY: wy,
+            wx: null, wy: null,
+            moved: false,
+          };
+          return;
+        }
+      }
       const hit = hitTest(wx, wy);
       state.sel = hit;
       if (hit) {
@@ -540,6 +980,7 @@
           const exists = state.doc.graph.edges.some(
             (e) => e.from === state.edgeFrom.name && e.to === node.name);
           if (!exists) {
+            snapshot('add edge');
             state.doc.graph.edges.push({
               from: state.edgeFrom.name, to: node.name,
               through: $('edgeThrough').checked,
@@ -555,7 +996,8 @@
       draw();
       return;
     }
-    if (['gate', 'node', 'spawn', 'service', 'fountain'].includes(tool)) {
+    if (['gate', 'node', 'spawn', 'service', 'fountain',
+      'building', 'prop', 'car'].includes(tool)) {
       placeAt(tool, wx, wy);
       return;
     }
@@ -572,6 +1014,7 @@
     const pos = canvasPos(e);
     const wpt = toWorld(pos.x, pos.y);
     state.hover = wpt;
+    hoverSeen = true;
     $('coord').textContent = `${Math.round(wpt.x)}, ${Math.round(wpt.y)}`;
 
     if (state.pan) {
@@ -580,27 +1023,41 @@
       draw();
       return;
     }
+    if (state.resize) {
+      const rs = state.resize;
+      if (!rs.moved) {
+        if (Math.hypot(wpt.x - rs.startWX, wpt.y - rs.startWY) * state.view.scale < 3) return;
+        rs.moved = true;
+        snapshot(`resize ${rs.sel.kind}`);
+      }
+      applyResize(rs, wpt.x, wpt.y);
+      markDirty();
+      renderProps();
+      draw();
+      return;
+    }
+    if (state.edgeDrag) {
+      const ed = state.edgeDrag;
+      ed.wx = wpt.x;
+      ed.wy = wpt.y;
+      if (!ed.moved &&
+          Math.hypot(wpt.x - ed.startWX, wpt.y - ed.startWY) * state.view.scale >= 3) {
+        ed.moved = true;
+      }
+      draw();
+      return;
+    }
     if (state.drag) {
       const d = state.drag;
       if (!d.moved && Math.hypot(wpt.x - d.startWX, wpt.y - d.startWY) * state.view.scale < 3) return;
-      d.moved = true;
+      if (!d.moved) { d.moved = true; snapshot(`move ${d.sel.kind}`); }
       const r = d.sel.ref;
       if (d.sel.kind === 'service' || d.sel.kind === 'band' || d.sel.kind === 'building' ||
           d.sel.kind === 'gate' || d.sel.kind === 'node' || d.sel.kind === 'spawn' ||
           d.sel.kind === 'fountain' || d.sel.kind === 'prop' || d.sel.kind === 'car') {
         r.x = snap(wpt.x + d.ox);
         r.y = snap(wpt.y + d.oy);
-        // the fountain is two entities at one point: the services-layer
-        // plaza (gameplay radius, read by the server) and the visual basin
-        // (read by the client). Dragging either one moves both, so a
-        // published map can't ship with the plaza and basin apart.
-        if (d.sel.kind === 'service' && d.sel.key === 'fountain' && state.doc.fountain) {
-          state.doc.fountain.x = r.x;
-          state.doc.fountain.y = r.y;
-        } else if (d.sel.kind === 'fountain' && state.doc.services.fountain) {
-          state.doc.services.fountain.x = r.x;
-          state.doc.services.fountain.y = r.y;
-        }
+        syncFountainPair(d.sel);
         markDirty();
         renderProps();
         draw();
@@ -614,22 +1071,85 @@
       return;
     }
     if (state.tool === 'edge' && state.edgeFrom) draw();
+    // Select-tool affordances: resize/reroute cursors on handles, a move
+    // cursor over grabbable items, and the hover outline (redrawn only when
+    // the hovered entity actually changes)
+    if (state.tool === 'select' && !state.drag && !state.resize &&
+        !state.edgeDrag && !state.bandDrag) {
+      const hh = handleHit(wpt.x, wpt.y);
+      const hov = hh ? null : hitTest(wpt.x, wpt.y);
+      let cur = 'default';
+      if (hh) {
+        cur = hh.type === 'edge-end' ? 'crosshair' : (RESIZE_CURSORS[hh.handle] || 'default');
+      } else if (hov) {
+        cur = 'move';
+      }
+      if (cv.style.cursor !== cur) cv.style.cursor = cur;
+      const ref = hov ? hov.ref : null;
+      if (ref !== hoverRef) {
+        hoverRef = ref;
+        draw();
+      }
+    }
   });
 
   window.addEventListener('mouseup', (e) => {
+    hoverRef = null; // force the hover outline to redraw once gestures end
     if (state.pan) {
       state.pan = null;
       cv.classList.remove('panning');
     }
+    if (state.resize) {
+      const rs = state.resize;
+      state.resize = null;
+      if (rs.moved) validate();
+      draw();
+      return;
+    }
+    if (state.edgeDrag) {
+      const ed = state.edgeDrag;
+      state.edgeDrag = null;
+      if (!ed.moved) {
+        // a plain click on an endpoint handle: fall back to selecting the
+        // node at that end so the handle never feels dead
+        const byName = {};
+        for (const n of state.doc.graph.nodes) byName[n.name] = n;
+        const n = byName[ed.edge[ed.end]];
+        if (n) { state.sel = { kind: 'node', ref: n }; renderProps(); }
+      } else if (ed.wx != null) {
+        const node = doc_graphNodeAt(ed.wx, ed.wy);
+        const e2 = ed.edge;
+        const byName = {};
+        for (const n of state.doc.graph.nodes) byName[n.name] = n;
+        const other = byName[e2.from === ed.end ? e2.to : e2.from];
+        if (node && node !== other && e2[ed.end] !== node.name) {
+          const newFrom = ed.end === 'from' ? node.name : e2.from;
+          const newTo = ed.end === 'from' ? e2.to : node.name;
+          const dup = state.doc.graph.edges.some(
+            (x) => x !== e2 && x.from === newFrom && x.to === newTo);
+          if (!dup) {
+            snapshot('reroute edge');
+            e2[ed.end] = node.name;
+            markDirty();
+            renderProps();
+            validate();
+          }
+        }
+      }
+      draw();
+      return;
+    }
     if (state.drag) {
-      if (state.drag.moved) { validate(); }
+      if (state.drag.moved) validate();
       state.drag = null;
+      draw();
       return;
     }
     if (state.bandDrag) {
       const b = normRect(state.bandDrag);
       state.bandDrag = null;
       if (b.w >= SNAP && b.h >= SNAP) {
+        snapshot('draw band');
         const band = {
           band: $('bandName').value,
           surface: $('bandSurface').value,
@@ -677,17 +1197,52 @@
       e.preventDefault();
       return;
     }
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+    const k = e.key.toLowerCase();
+    if ((e.ctrlKey || e.metaKey) && k === 's') {
       e.preventDefault();
       saveFile();
       return;
     }
+    if ((e.ctrlKey || e.metaKey) && k === 'z') {
+      e.preventDefault();
+      if (e.shiftKey) redo(); else undo();
+      return;
+    }
+    if ((e.ctrlKey || e.metaKey) && k === 'y') { e.preventDefault(); redo(); return; }
+    if ((e.ctrlKey || e.metaKey) && k === 'd') { e.preventDefault(); duplicateSel(); return; }
+    if ((e.ctrlKey || e.metaKey) && k === 'c') { e.preventDefault(); copySel(); return; }
+    if ((e.ctrlKey || e.metaKey) && k === 'v') { e.preventDefault(); pasteClip(); return; }
+    // arrow-key nudge: 1 px, Shift for a snap step; a run of same-direction
+    // presses coalesces into a single undo step
+    const NUDGE = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+    if (NUDGE[e.key] && state.sel && typeof state.sel.ref.x === 'number') {
+      e.preventDefault();
+      const step = e.shiftKey ? SNAP : 1;
+      const [dx, dy] = NUDGE[e.key];
+      snapshot(`nudge ${state.sel.kind}`, `nudge:${entityId(state.sel.ref)}:${dx},${dy}`);
+      state.sel.ref.x += dx * step;
+      state.sel.ref.y += dy * step;
+      syncFountainPair(state.sel);
+      markDirty();
+      renderProps();
+      validate();
+      draw();
+      return;
+    }
     const toolKeys = { v: 'select', b: 'band', g: 'gate', n: 'node', e: 'edge',
-      t: 'spawn', s: 'service', f: 'fountain', x: 'delete' };
+      t: 'spawn', s: 'service', f: 'fountain', h: 'building', p: 'prop', c: 'car',
+      x: 'delete' };
     const tool = toolKeys[e.key.toLowerCase()];
     if (tool) { setTool(tool); return; }
     if (e.key === 'Delete' || e.key === 'Backspace') { deleteSel(); return; }
-    if (e.key === 'Escape') { state.edgeFrom = null; state.sel = null; renderProps(); draw(); }
+    if (e.key === 'Escape') {
+      state.edgeFrom = null;
+      state.sel = null;
+      state.resize = null;
+      state.edgeDrag = null;
+      renderProps();
+      draw();
+    }
   });
   window.addEventListener('keyup', (e) => {
     if (e.code === 'Space') state.spaceDown = false;
@@ -725,7 +1280,7 @@
         { key: 'through', label: 'loop edge', type: 'check', get: () => !!r.through, set: (v) => { r.through = v; } },
       ];
       case 'spawn': return [
-        { key: 'key', label: 'car key', type: 'text', get: () => r.key, set: (v) => { r.key = v; } },
+        { key: 'key', label: 'car key', type: 'select', options: withCurrent(AI_KEYS, r.key), get: () => r.key, set: (v) => { r.key = v; } },
         { key: 'name', label: 'name', type: 'text', get: () => r.name, set: (v) => { r.name = v; } },
         { key: 'cruise', label: 'cruise', type: 'num', get: () => r.cruise, set: (v) => { r.cruise = v; } },
         { key: 'wp', label: 'loop wp', type: 'num', get: () => r.wp, set: (v) => { r.wp = v; } },
@@ -741,7 +1296,7 @@
         { key: 'y', label: 'y', type: 'num', get: () => r.y, set: (v) => { r.y = v; } },
       ];
       case 'building': return [
-        { key: 'key', label: 'texture', type: 'text', get: () => r.key, set: (v) => { r.key = v; } },
+        { key: 'key', label: 'texture', type: 'select', options: withCurrent(Object.keys(BUILDING_DEFAULTS), r.key), get: () => r.key, set: (v) => { r.key = v; } },
         { key: 'label', label: 'label', type: 'text', get: () => r.label, set: (v) => { r.label = v; } },
         { key: 'refuel', label: 'refuel', type: 'check', get: () => !!r.refuel, set: (v) => { r.refuel = v; } },
         { key: 'repair', label: 'repair', type: 'check', get: () => !!r.repair, set: (v) => { r.repair = v; } },
@@ -752,12 +1307,12 @@
         { key: 'h', label: 'height', type: 'num', get: () => r.h, set: (v) => { r.h = v; } },
       ];
       case 'prop': return [
-        { key: 'key', label: 'texture', type: 'select', options: ['cactus', 'rock'], get: () => r.key, set: (v) => { r.key = v; } },
+        { key: 'key', label: 'texture', type: 'select', options: withCurrent(PROP_KEYS, r.key), get: () => r.key, set: (v) => { r.key = v; } },
         { key: 'x', label: 'x', type: 'num', get: () => r.x, set: (v) => { r.x = v; } },
         { key: 'y', label: 'y', type: 'num', get: () => r.y, set: (v) => { r.y = v; } },
       ];
       case 'car': return [
-        { key: 'key', label: 'texture', type: 'text', get: () => r.key, set: (v) => { r.key = v; } },
+        { key: 'key', label: 'texture', type: 'select', options: withCurrent(CAR_KEYS, r.key), get: () => r.key, set: (v) => { r.key = v; } },
         { key: 'rotation', label: 'rotation', type: 'num', step: 0.05, get: () => r.rotation, set: (v) => { r.rotation = v; } },
         { key: 'x', label: 'x', type: 'num', get: () => r.x, set: (v) => { r.x = v; } },
         { key: 'y', label: 'y', type: 'num', get: () => r.y, set: (v) => { r.y = v; } },
@@ -796,7 +1351,12 @@
     }
     const head = document.createElement('div');
     head.style.cssText = 'margin-bottom:8px;font-size:12px;color:var(--accent);text-transform:uppercase;letter-spacing:1px;';
-    head.textContent = sel.kind + (sel.key ? ` (${sel.key})` : '');
+    let headText = sel.kind;
+    if (sel.kind === 'gate') headText = `gate ${sel.ref.index}`;
+    else if (sel.kind === 'node') headText = `node '${sel.ref.name}'`;
+    else if (sel.kind === 'spawn') headText = `spawn '${sel.ref.name || sel.ref.key}'`;
+    else if (sel.key) headText = `${sel.kind} (${sel.key})`;
+    head.textContent = headText;
     box.append(head);
     for (const row of propRows(sel)) {
       const div = document.createElement('div');
@@ -833,6 +1393,9 @@
         const v = row.type === 'check' ? input.checked
           : row.type === 'num' ? Number(input.value)
             : input.value;
+        // one undo step per edited field: consecutive edits of the same
+        // property on the same entity coalesce, anything else starts a new step
+        snapshot(`edit ${sel.kind} ${row.label}`, `prop:${entityId(sel.ref)}:${row.key}`);
         row.set(v);
         markDirty();
         validate();
@@ -868,9 +1431,28 @@
     {
       const seen = new Set();
       for (const g of doc.gates) {
-        if (seen.has(g.index)) { warn(`gate index ${g.index} is used twice — gates must be numbered 0..N-1`); break; }
+        if (seen.has(g.index)) {
+          // the server refuses duplicates on publish, so this is an error
+          // here too — the editor should never offer a map it would reject
+          err(`gate index ${g.index} is used twice — indices must be unique 0..N-1 (use "Renumber gates")`);
+          break;
+        }
         seen.add(g.index);
       }
+    }
+
+    // unknown texture keys render as nothing in-game — surface them now
+    for (const b of doc.buildings) {
+      if (!BUILDING_DEFAULTS[b.key]) warn(`building '${b.label || b.key}' uses unknown texture key '${b.key}'`);
+    }
+    for (const p of doc.props) {
+      if (!PROP_KEYS.includes(p.key)) warn(`a prop uses unknown texture key '${p.key}'`);
+    }
+    for (const c of doc.cars) {
+      if (!CAR_KEYS.includes(c.key)) warn(`a parked car uses unknown texture key '${c.key}'`);
+    }
+    for (const s of doc.spawns) {
+      if (!AI_KEYS.includes(s.key)) warn(`spawn '${s.name || s.key}' uses unknown traffic key '${s.key}'`);
     }
 
     const g = doc.graph;
@@ -936,6 +1518,7 @@
       state.dirty = true;
       setMsg('unsaved changes', '#e8c34a');
     }
+    scheduleAutosave();
   }
 
   // Fill in the derived bits a hand-drawn map leaves blank: spawn loop index
@@ -986,6 +1569,7 @@
       a.click();
       URL.revokeObjectURL(a.href);
       state.dirty = false;
+      clearDraft();
       setMsg(`saved ${id}.ldtk`, '#7ab86a');
     } catch (e) {
       setMsg('save failed: ' + e.message, '#d05545');
@@ -1020,6 +1604,7 @@
       const out = await res.json().catch(() => null);
       if (res.ok && out && out.ok) {
         state.dirty = false;
+        clearDraft();
         setMsg(`published '${out.id}' — reload the game to drive it`, '#7ab86a');
       } else {
         setMsg('publish refused: ' + ((out && out.error) || `HTTP ${res.status}`), '#d05545');
@@ -1082,6 +1667,7 @@
   async function loadCourse(id, entries) {
     const entry = (entries || []).find((e) => e.id === id);
     if (!entry) return;
+    if (!confirmDiscard()) return;
     try {
       // absolute under /assets/ — a bare entry.file would resolve against
       // /editor.html and miss the static route
@@ -1102,6 +1688,8 @@
       syncWorldInputs();
       state.sel = null;
       state.dirty = false;
+      clearDraft();
+      resetHistory();
       fitView();
       renderProps();
       validate();
@@ -1112,10 +1700,13 @@
   }
 
   function newMap() {
+    if (!confirmDiscard()) return;
+    clearDraft();
     state.doc = newTemplate();
     state.meta = { id: '', name: 'New Map', author: '', max: '', preview: '#d4a56a' };
     state.sel = null;
     state.dirty = false;
+    resetHistory();
     syncMetaInputs();
     syncWorldInputs();
     fitView();
@@ -1125,6 +1716,16 @@
   }
 
   // ------------------------------------------------------------- top bar
+  // Replacing the map (New / load / import) is the one place work can be
+  // lost on purpose — ask first whenever there is anything unsaved.
+  function confirmDiscard() {
+    if (!state.dirty) return true;
+    return window.confirm(
+      'This map has unsaved changes.\n\n' +
+      'A draft is autosaved in your browser, but the map is not saved or published.\n\n' +
+      'Discard the current map and continue?');
+  }
+
   function syncMetaInputs() {
     $('metaId').value = state.meta.id;
     $('metaName').value = state.meta.name;
@@ -1145,14 +1746,17 @@
   $('metaPreview').addEventListener('input', () => { state.meta.preview = $('metaPreview').value; });
 
   $('worldW').addEventListener('change', () => {
+    snapshot('resize world');
     state.doc.world.width = Math.max(0, Number($('worldW').value) || 0);
     markDirty(); validate(); draw();
   });
   $('worldH').addEventListener('change', () => {
+    snapshot('resize world');
     state.doc.world.height = Math.max(0, Number($('worldH').value) || 0);
     markDirty(); validate(); draw();
   });
   $('worldWall').addEventListener('change', () => {
+    snapshot('resize world');
     state.doc.world.wall = Math.max(0, Number($('worldWall').value) || 0);
     markDirty(); validate(); draw();
   });
@@ -1160,6 +1764,53 @@
   $('newBtn').addEventListener('click', newMap);
   $('saveBtn').addEventListener('click', saveFile);
   $('publishBtn').addEventListener('click', publish);
+
+  // ---------------------------------------------------------- .ldtk import
+  $('importBtn').addEventListener('click', () => $('importFile').click());
+  $('importFile').addEventListener('change', async () => {
+    const input = $('importFile');
+    const file = input.files && input.files[0];
+    if (!file) return;
+    if (!confirmDiscard()) { input.value = ''; return; }
+    try {
+      const json = JSON.parse(await file.text());
+      const doc = window.DustLdk.parse(json);
+      if (!doc) throw new Error('not a Lightning Racer course file');
+      state.doc = doc;
+      const base = file.name.replace(/\.(ldtk|json)$/i, '') || 'imported';
+      state.meta = { id: slug(base), name: base, author: '', max: '', preview: '#d4a56a' };
+      syncMetaInputs();
+      syncWorldInputs();
+      state.sel = null;
+      state.dirty = false;
+      clearDraft();
+      resetHistory();
+      fitView();
+      renderProps();
+      validate();
+      setMsg(`imported '${base}' — give it an id, then Publish`, '#9ad0e0');
+    } catch (e) {
+      setMsg(`import failed: ${e.message}`, '#d05545');
+    }
+    input.value = ''; // allow re-importing the same file after an edit
+  });
+
+  // gate indices must be unique 0..N-1; renumber reassigns them in the
+  // order the gates currently sit on the map (ties keep file order)
+  function renumberGates() {
+    const doc = state.doc;
+    if (doc.gates.length < 2) { setMsg('need at least two gates to renumber', 'var(--dim)'); return; }
+    snapshot('renumber gates');
+    const order = doc.gates.map((g, i) => ({ g, i }))
+      .sort((a, b) => (a.g.index - b.g.index) || (a.i - b.i));
+    order.forEach((item, pos) => { item.g.index = pos; });
+    markDirty();
+    renderProps();
+    validate();
+    draw();
+    setMsg('gate indices renumbered 0..N-1', '#7ab86a');
+  }
+  $('renumberBtn').addEventListener('click', renumberGates);
 
   for (const btn of document.querySelectorAll('#palette .tool')) {
     btn.addEventListener('click', () => setTool(btn.dataset.tool));
@@ -1177,9 +1828,32 @@
   }
   surfaceSel.value = 'pavement';
 
+  // palette dropdowns come from the same registries the property panel uses,
+  // so a key offered here is always a key the game renders
+  const kindSel = (id, keys) => {
+    const sel = $(id);
+    for (const k of keys) {
+      const opt = document.createElement('option');
+      opt.value = k;
+      opt.textContent = k;
+      sel.append(opt);
+    }
+  };
+  kindSel('buildingKind', Object.keys(BUILDING_DEFAULTS));
+  kindSel('carKind', CAR_KEYS);
+  $('buildingKind').value = 'gas_station';
+  $('carKind').value = CAR_KEYS[0];
+
   // ----------------------------------------------------------------- init
   window.addEventListener('resize', resizeCanvas);
-  state.doc = newTemplate();
+  const hasCourseParam = !!new URLSearchParams(location.search).get('course');
+  if (!hasCourseParam && restoreDraft()) {
+    // a draft beats a blank template: refresh lands you back where you left off
+    state.dirty = true;
+    setMsg('restored unsaved draft from your browser', '#e8c34a');
+  } else {
+    state.doc = newTemplate();
+  }
   syncMetaInputs();
   syncWorldInputs();
   resizeCanvas();
@@ -1188,6 +1862,14 @@
   renderProps();
   validate();
   loadManifest();
+
+  // leaving with unsaved work is the one loss refresh can't take back —
+  // webdriver (Playwright) navigates deliberately, so never block it there
+  window.addEventListener('beforeunload', (e) => {
+    if (!state.dirty || navigator.webdriver) return;
+    e.preventDefault();
+    e.returnValue = '';
+  });
 
   // test hook (tests/editor.spec.js): drive the editor headlessly
   window.__editor = {
@@ -1200,6 +1882,17 @@
     newMap,
     loadCourse,
     toWorld,
+    toScreen: (wx, wy) => ({
+      x: (wx - state.view.x) * state.view.scale,
+      y: (wy - state.view.y) * state.view.scale,
+    }),
     fitView,
+    undo,
+    redo,
+    deleteSel,
+    duplicateSel,
+    copySel,
+    pasteClip,
+    renumberGates,
   };
 })();

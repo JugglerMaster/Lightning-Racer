@@ -64,6 +64,15 @@ const DustHandling = (() => {
         save();
       }
     },
+    reset(seat) {
+      // CONTROLS panel "RESET DEFAULTS" puts this seat's handling back to
+      // factory (steer 1, manual drive). The HUD badge and the autopilot read
+      // the table live, so the switch lands on the next frame.
+      const e = entry(seat);
+      e.steer = DEFAULTS.steer;
+      e.drive = DEFAULTS.drive;
+      save();
+    },
     cycleMode(seat) {
       const i = DRIVE_MODES.indexOf(entry(seat).drive);
       this.setMode(seat, DRIVE_MODES[(i + 1) % DRIVE_MODES.length]);

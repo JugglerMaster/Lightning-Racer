@@ -9,7 +9,7 @@
 // the car_blaze palette; `body` is a param so traffic variants could reuse
 // this asset.
 import * as THREE from 'three';
-import { S, Z, OUTLINE, WINDOW, HEADLIGHT, TAIL, TIRE, WHEEL_R, WHEEL_W, slab, merge, paintMaterial, wheelClip, tire, glyph } from './carkit.js';
+import { S, Z, OUTLINE, WINDOW, HEADLIGHT, TAIL, TIRE, WHEEL_R, WHEEL_W, slab, merge, paintMaterial, wheelClip, treadTire, glyph } from './carkit.js';
 
 export const asset = {
   format: 1,
@@ -83,23 +83,36 @@ export default function build({ body, number = true }) {
   const shell = new THREE.Mesh(merge(parts), mat);
   shell.name = 'shell';
   root.add(shell);
-  // Wheels: slim fronts, wide rear slicks — the hot rod's stance. Built by
-  // hand rather than via carkit's wheels() so the rears can run bigger; the
-  // group names match what wheelClip spins. Tyre widths are unchanged (the
-  // body halved, the rubber didn't): centres sit at x +-0.405 / +-0.36 so
-  // each tyre's outer edge lands exactly on the 11 px sprite edge. No axle
-  // shafts on this one: at half width there is no track gap between rim and
-  // rubber (the tyres' tops already rise above the body edge from above), and
-  // pushing the track out would shrink the 11 px body inside its grid.
-  for (const [name, x, z, r, w] of [
-    ['wheel-fl', -0.405, 0.99, WHEEL_R, WHEEL_W],
-    ['wheel-fr', 0.405, 0.99, WHEEL_R, WHEEL_W],
-    ['wheel-rl', -0.36, -0.54, WHEEL_R * 1.2, WHEEL_W * 1.5],
-    ['wheel-rr', 0.36, -0.54, WHEEL_R * 1.2, WHEEL_W * 1.5],
+  // Wheels (user request 2026-12-10): textured tread on all four, rears
+  // massively upsized. Built by hand rather than via carkit's wheels() so the
+  // rears can run their own rubber; group names match what wheelClip spins.
+  // The grid is the limit: the bake crops to content bounds, so anything past
+  // the 11 px rim squashes the whole car -- rears are as wide as fits with a
+  // 1 px centreline gap (5 px each, outer edges flush with the rim; the roof
+  // stripe shows through the gap), ~2x the front radius, and the fronts shrink
+  // to 0.8x for the dragster stance. The rear axle slides back (py 24 -> 27)
+  // so the 13 px slicks fit between the #88 roof glyphs (py 16..20) and the
+  // taillights (py 34..36) with half a pixel to spare; the fronts stay at the
+  // shared axle. No axle shafts: at half width the tyres tuck flush to the
+  // body edge with no track gap to bridge.
+  // The bake is an orthographic top-down view and the tallest geometry wins
+  // each pixel: at full radius the slicks crown 1.17 m over the 0.6 m body and
+  // paint the whole rear over it (user report 2026-12-10), so the rears are
+  // squashed in Y only -- top-down footprint, tread rows and rolling length
+  // keep their size, but the body now wins the overlap and the tyres read as
+  // starting at the body edge. The game ships baked sprites and never spins
+  // the wheel clip, so the squat profile cannot wobble anywhere.
+  const REAR_SQUASH = 0.47; // crown 1.1655 * 0.47 = 0.55 m, under the 0.6 m body top
+  for (const [name, x, z, r, w, lugs, squash] of [
+    ['wheel-fl', -0.405, 0.99, WHEEL_R * 0.8, WHEEL_W * 0.8, 6, 1],
+    ['wheel-fr', 0.405, 0.99, WHEEL_R * 0.8, WHEEL_W * 0.8, 6, 1],
+    ['wheel-rl', -0.27, -0.81, WHEEL_R * 1.85, WHEEL_W * 2.5, 8, REAR_SQUASH],
+    ['wheel-rr', 0.27, -0.81, WHEEL_R * 1.85, WHEEL_W * 2.5, 8, REAR_SQUASH],
   ]) {
     const group = new THREE.Group();
     group.name = name;
-    const geo = tire(TIRE, r, w);
+    const geo = treadTire(TIRE, r, w, lugs);
+    if (squash !== 1) geo.scale(1, squash, 1);
     geo.computeBoundingBox();
     group.position.set(x, -geo.boundingBox.min.y, z); // the tyre's flat bottom rests on y = 0
     const m = new THREE.Mesh(geo, mat);

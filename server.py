@@ -12,10 +12,13 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hmac
 import json
 import math
+import os
 import random
 import re
+import secrets
 import socket
 import time
 import traceback
@@ -37,15 +40,59 @@ MAX_PLAYERS = 10
 TICK_HZ = 30
 TICK_DT = 1.0 / TICK_HZ
 
+# Wall / teleport clamp radius (kept circular — a conservative bound for
+# the course walls, not a car-to-car hitbox).
 PLAYER_RADIUS = 14
-AI_RADIUS = 14
-PLAYER_RR = PLAYER_RADIUS * 2
-PLAYER_AI_RR = PLAYER_RADIUS + AI_RADIUS
-# Cars are 22x36 px sprites: the radius sum (28) let a follower's nose sit
-# INSIDE the leader's tail — the pack rode the loop as one stacked clump
-# (seen online: four AI ~30 px apart, bumpers interleaved). 42 keeps
-# bumpers clear even through corner scissors.
-AI_RR = 42
+# Car footprints: every car bakes to a 22 x 36 world grid and Blaze alone
+# is half-width 11 x 36 (js/car-sprites.js header). Car-to-car contact is
+# an oriented box matching the sprite exactly — nose to tail, bumper to
+# bumper. The old circle model (radius sum 28) let a follower's nose sit
+# INSIDE the leader's tail (seen online: four AI ~30 px apart, bumpers
+# interleaved); the tuned 42 px AI_RR circle hack that papered over it for
+# AI pairs goes with the boxes. Mirrors CAR_HALF + obbMTV in js/cars.js.
+CAR_HL = 18.0           # half-length along the heading (all cars)
+CAR_HW_DEFAULT = 11.0   # half-width (22 px grid)
+CAR_HW = {"car_blaze": 5.5, "ai_blaze": 5.5}
+CAR_REACH = math.hypot(CAR_HW_DEFAULT, CAR_HL)  # worst-case corner reach
+
+
+def car_hw(key) -> float:
+    """Half-width of a car key — player cars arrive car_*, AI traffic ai_*."""
+    return CAR_HW.get(str(key or ""), CAR_HW_DEFAULT)
+
+
+def _obb_proj_radius(h, hw, hl, ax, ay):
+    s, c = math.sin(h), math.cos(h)
+    return abs(c * ax + s * ay) * hw + abs(s * ax - c * ay) * hl
+
+
+def _obb_mtv(a, b):
+    """Least-penetration vector pushing box b out of box a (SAT), or None
+    when clear. Boxes are (x, y, heading, half-width, half-length); the
+    heading follows the client convention — nose at (sin h, -cos h)."""
+    ah, bh = a[2], b[2]
+    axes = (
+        (math.cos(ah), math.sin(ah)),
+        (math.sin(ah), -math.cos(ah)),
+        (math.cos(bh), math.sin(bh)),
+        (math.sin(bh), -math.cos(bh)),
+    )
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    best = None
+    for ux, uy in axes:
+        depth = (_obb_proj_radius(ah, a[3], a[4], ux, uy)
+                 + _obb_proj_radius(bh, b[3], b[4], ux, uy)
+                 - abs(dx * ux + dy * uy))
+        if depth <= 0:
+            return None
+        if best is None or depth < best[2]:
+            best = (ux, uy, depth)
+    ux, uy, depth = best
+    if dx * ux + dy * uy < 0:
+        ux, uy = -ux, -uy
+    return (ux * depth, uy * depth)
+
+
 CRASH_RADIUS = 650
 
 # ---- fountain plaza modes (§6 of PLAN.md) ----
@@ -65,6 +112,9 @@ COUNTDOWN_STEP = 1.0
 # sustained contact from flipping the role back and forth every tick.
 TAG_SWAP_CD = 1.5
 BLAST_SANITY = 300      # a blast further than this from its sender is clamped
+# §6.6 rework: the cannon burst is a compact cannon-sized pop — the server's
+# AI-traffic damage check uses this radius (mirrors BLAST_R in js/cars.js)
+CANNON_BLAST_R = 40.0
 # Boulder spin-out (§6.6): a car struck while Boulder's CHARGE is up loses
 # steering and whips around for this long at this rate (matches the client)
 SPIN_TIME = 0.9
@@ -651,11 +701,12 @@ def _queue_standoff(course, mouth):
 # lane inside the 100 px ring band instead of stacking on the centerline.
 # Lanes sit at +/- AI_LANE_OFF px from the band centerline — car half-width
 # ~11 px leaves a 13 px margin to the edge, and the 52 px lane-to-lane gap
-# clears the 42 px AI_RR separation, so adjacent-lane cars never shove each
-# other. The preferred lane is the RIGHT of the traffic direction (the ring
-# runs clockwise, so right = ring-inside); a faster car stuck behind a slower
-# one in the same lane steps to the other lane to pass, and only returns once
-# both lanes ahead are clear. Mirrored by updateTraffic (js/cars.js).
+# clears the oriented-box footprints of two near-parallel cars, so
+# adjacent-lane cars never shove each other. The preferred lane is the RIGHT
+# of the traffic direction (the ring runs clockwise, so right = ring-inside);
+# a faster car stuck behind a slower one in the same lane steps to the other
+# lane to pass, and only returns once both lanes ahead are clear. Mirrored by
+# updateTraffic (js/cars.js).
 AI_LANE_OFF = 26.0        # lateral lane offset from the band centerline
 AI_LANE_COMMIT = 2.5      # s a lane change is committed before reconsidering
 AI_LANE_RANGE = 60.0      # |lat| within which lane logic applies (band half 50)
@@ -922,7 +973,33 @@ class Course:
 # ({courses: [{id, name, author, file, preview, max?}]}). The manifest is the
 # join form's map list (client fetches it too) and the room table's key set;
 # an unknown course id is refused at join.
-COURSES_DIR = BASE / "assets" / "courses"
+#
+# Tests spin probe servers (editor / course-boot) against a PRIVATE courses
+# dir via the COURSES_DIR env override, so their publishes can't race the
+# shared on-disk manifest while other specs read it. A private dir starts
+# empty, so it is seeded with the built-in course to behave exactly like the
+# default registry: manifest listing dust-valley + the .ldtk on disk.
+COURSES_DIR = Path(os.environ.get("COURSES_DIR") or BASE / "assets" / "courses")
+
+BUILTIN_COURSES = [{"id": "dust-valley", "name": "Dust Valley",
+                    "author": "Lightning Racer", "file": "dust-valley.ldtk",
+                    "preview": "#d4a56a", "max": MAX_PLAYERS}]
+
+
+def _seed_courses_dir():
+    if COURSES_DIR == BASE / "assets" / "courses":
+        return
+    src = BASE / "assets" / "courses"
+    COURSES_DIR.mkdir(parents=True, exist_ok=True)
+    manifest = COURSES_DIR / "courses.json"
+    if not manifest.exists():
+        manifest.write_text(
+            json.dumps({"courses": BUILTIN_COURSES}, indent=2) + "\n", "utf-8")
+    for entry in BUILTIN_COURSES:
+        dst = COURSES_DIR / entry["file"]
+        src_file = src / entry["file"]
+        if not dst.exists() and src_file.exists():
+            dst.write_bytes(src_file.read_bytes())
 
 
 def _load_manifest():
@@ -940,11 +1017,10 @@ def _load_manifest():
     except (OSError, ValueError) as exc:
         print(f"[courses] manifest unusable, using built-in dust-valley: "
               f"{exc}", flush=True)
-    return [{"id": "dust-valley", "name": "Dust Valley",
-             "author": "Lightning Racer", "file": "dust-valley.ldtk",
-             "preview": "#d4a56a", "max": MAX_PLAYERS}]
+    return [dict(e) for e in BUILTIN_COURSES]
 
 
+_seed_courses_dir()
 COURSES = _load_manifest()
 COURSE_BY_ID = {c["id"]: Course(c) for c in COURSES}
 # Lazy room cache: course id -> Game, built on first join (get_room). Rooms
@@ -954,6 +1030,24 @@ ROOMS: dict[str, "Game"] = {}
 # Set by start_background from create_app(dev=...): copied onto every room as
 # it is built, enabling the {t:'aidev'} probe hook (see handle_aidev).
 DEV_MODE = False
+
+# Server admin (§16): one global password. ADMIN_PASSWORD overrides; unset
+# (the default) generates a random one at boot that main() prints to the
+# console; explicitly blank (''/'   ') disables the surface entirely —
+# admin_login then always answers "admin disabled". Either way no password
+# ever reaches the client bundle. Per-connection only: a reconnect re-enters
+# the password (no token storage).
+_env_admin = os.environ.get("ADMIN_PASSWORD")
+if _env_admin is None:
+    ADMIN_PASSWORD = secrets.token_hex(4)
+    ADMIN_PASSWORD_GENERATED = True
+elif _env_admin.strip():
+    ADMIN_PASSWORD = _env_admin.strip()
+    ADMIN_PASSWORD_GENERATED = False
+else:
+    ADMIN_PASSWORD = None
+    ADMIN_PASSWORD_GENERATED = False
+ADMIN_MAX_STRIKES = 5
 
 
 VALID_CARS = {"car_comet", "car_boulder", "car_mosey", "car_ridge", "car_sparkle", "car_blaze"}
@@ -1016,6 +1110,12 @@ class Player:
         "id", "name", "car", "slot", "ws", "x", "y", "heading", "vx", "vy",
         "joined", "bump_ready", "hit_ready", "sk", "dmg", "ab",
         "pos", "gate", "lap", "fin", "ft", "arrived", "last_gate_at",
+        # server admin (§16): the connection is marked admin by a correct
+        # admin_login; strikes count wrong passwords toward the rate limit
+        "admin", "admin_strikes",
+        # client-relayed gauges for the marshal dock (PLAN.md §16): fuel and
+        # boost live in the client roster, the server only mirrors them
+        "fuel", "boost",
     )
 
     def __init__(self, player_id: str, name: str, car: str, slot: int, ws,
@@ -1035,6 +1135,12 @@ class Player:
         # sk = drifting/handbrake-slipping flag, dmg = damage 0..1
         self.sk = False
         self.dmg = 0.0
+        # marshal dock (§16): fuel / boost mirrors relayed from the client
+        # (the roster is authoritative); admin flag + wrong-password strikes
+        self.fuel = 1.0
+        self.boost = 0.0
+        self.admin = False
+        self.admin_strikes = 0
         # ability flag (§6.6): 1 while an ability effect is active — the tag
         # logic refuses swaps involving a charging Boulder
         self.ab = False
@@ -1058,6 +1164,10 @@ class Player:
             "sk": 1 if self.sk else 0,
             "dmg": round(self.dmg, 2),
             "ab": 1 if self.ab else 0,
+            # marshal dock gauges (§16): client-relayed fuel / boost mirrors
+            # (fuel isn't a secret — the roster shows it to every player)
+            "fu": round(self.fuel, 2),
+            "bs": round(self.boost, 2),
             # race view for the owning client's HUD (POS / LAP) — harmless
             # zeroes for everyone else
             "pos": self.pos,
@@ -1450,6 +1560,238 @@ class Game:
             "pump": list(refuel["bay"]) if refuel else None,
         })
 
+    # ------------------------------------------------------------- admin (§16)
+
+    async def handle_admin_login(self, player: Player, data):
+        """{t:'admin_login', password} marks this connection admin (§16).
+        One global password: the ADMIN_PASSWORD env var, or a random one
+        generated at boot when the var is unset (main() prints it to the
+        console); an explicitly blank var makes the surface inert and every
+        attempt answers "admin disabled". Wrong passwords count strikes
+        toward ADMIN_MAX_STRIKES — at the cap the socket closes (a retry
+        starts the count over on a new connection)."""
+        if ADMIN_PASSWORD is None:
+            await self.send(player.ws, {
+                "t": "admin_error", "message": "admin disabled on this server",
+            })
+            return
+        if not player.joined or not isinstance(data, dict):
+            return
+        supplied = data.get("password")
+        ok = isinstance(supplied, str) \
+            and hmac.compare_digest(supplied, ADMIN_PASSWORD)
+        if ok:
+            player.admin = True
+            player.admin_strikes = 0
+            print(f"[admin] {player.name} ({player.id}) unlocked the "
+                  f"marshal dock", flush=True)
+            await self.send(player.ws, {
+                "t": "admin_ack", "action": "login", "course": self.course.id,
+            })
+            return
+        player.admin_strikes += 1
+        print(f"[admin] wrong password from {player.name} ({player.id}) — "
+              f"strike {player.admin_strikes}/{ADMIN_MAX_STRIKES}", flush=True)
+        await self.send(player.ws, {
+            "t": "admin_error",
+            "message": f"wrong password — strike "
+                       f"{player.admin_strikes}/{ADMIN_MAX_STRIKES}",
+        })
+        if player.admin_strikes >= ADMIN_MAX_STRIKES:
+            with suppress(Exception):
+                await player.ws.close(code=4001, message=b"admin strikes")
+
+    def _admin_landmark(self, name: str):
+        """Teleport landmark coords for a room's own course, or None when the
+        map has no such feature: gas/mech = service bays, fountain = the
+        fountain's centre, grid = the staging grid's first slot."""
+        if name == "gas":
+            svc = self.course.service.get("refuel")
+            return tuple(svc["bay"]) if svc else None
+        if name == "mech":
+            svc = self.course.service.get("repair")
+            return tuple(svc["bay"]) if svc else None
+        if name == "fountain":
+            fx, fy, _fr = self.course.fountain
+            return fx, fy
+        if name == "grid":
+            slot = self.course.grid[0]
+            return slot[0], slot[1]
+        return None
+
+    async def handle_admin(self, player: Player, data):
+        """{t:'admin', cmd, ...} — accepted only on admin-marked connections.
+        Commands: set (fuel/damage/boost 0..1), teleport (x/y or landmark),
+        repair, refuel, autopilot (manual/assist/kid, relayed to the target
+        client — the roster is authoritative on the client), kick. Fuel,
+        boost and damage live in the client rosters, so every state change
+        is relayed to the target as {t:'admin_apply'} (or force_drive) and
+        mirrored here for the dock's gauges; the target also gets a subtle
+        {t:'admin_note'} toast. Every action is console-logged."""
+        if ADMIN_PASSWORD is None or not player.admin:
+            await self.send(player.ws, {
+                "t": "admin_error", "message": "admin login required",
+            })
+            return
+        if not player.joined or not isinstance(data, dict):
+            return
+        cmd = data.get("cmd")
+        if cmd not in ("set", "teleport", "repair", "refuel", "autopilot",
+                       "kick"):
+            await self.send(player.ws, {
+                "t": "admin_error", "message": f"admin: unknown cmd {cmd!r}",
+            })
+            return
+        target_id = data.get("target")
+        target = self.players.get(target_id) \
+            if isinstance(target_id, str) else None
+        if target is None or not target.joined:
+            await self.send(player.ws, {
+                "t": "admin_error", "message": "admin: no such player",
+            })
+            return
+        log = f"{player.name} -> {target.name} ({target.id})"
+
+        if cmd == "kick":
+            reason = data.get("reason")
+            reason = reason if isinstance(reason, str) else ""
+            print(f"[admin] KICK {log}: {reason or 'no reason given'}",
+                  flush=True)
+            await self.send(target.ws, {
+                "t": "kicked", "reason": reason or "removed by a marshal",
+            })
+            with suppress(Exception):
+                await target.ws.close(code=4002, message=b"kicked")
+            await self.send(player.ws, {
+                "t": "admin_ack", "action": "kick", "target": target.id,
+            })
+            return
+
+        if cmd == "set":
+            applied = {}
+            note_fields = []
+            for key, attr in (("fuel", "fuel"), ("damage", "dmg"),
+                              ("boost", "boost")):
+                val = data.get(key)
+                if val is None:
+                    continue
+                if not isinstance(val, (int, float)) \
+                        or isinstance(val, bool) or not (0.0 <= val <= 1.0):
+                    await self.send(player.ws, {
+                        "t": "admin_error",
+                        "message": f"admin: {key} must be 0..1",
+                    })
+                    return
+                applied[key] = float(val)
+                note_fields.append(key)
+            if not applied:
+                await self.send(player.ws, {
+                    "t": "admin_error", "message": "admin: set needs fuel, damage or boost",
+                })
+                return
+            target.fuel = applied.get("fuel", target.fuel)
+            target.dmg = applied.get("damage", target.dmg)
+            target.boost = applied.get("boost", target.boost)
+            print(f"[admin] SET {log}: {applied}", flush=True)
+            await self.send(target.ws, {"t": "admin_apply", **applied})
+            await self.send(target.ws, {
+                "t": "admin_note", "text": "the marshals tuned your car",
+            })
+            await self.send(player.ws, {
+                "t": "admin_ack", "action": "set", "target": target.id,
+                "fuel": round(target.fuel, 2),
+                "damage": round(target.dmg, 2),
+                "boost": round(target.boost, 2),
+            })
+            return
+
+        if cmd == "teleport":
+            course = self.course
+            x = data.get("x")
+            y = data.get("y")
+            if x is not None or y is not None:
+                if not isinstance(x, (int, float)) or isinstance(x, bool) \
+                        or not isinstance(y, (int, float)) \
+                        or isinstance(y, bool):
+                    await self.send(player.ws, {
+                        "t": "admin_error", "message": "admin: x and y must be numbers",
+                    })
+                    return
+                tx, ty = float(x), float(y)
+            else:
+                landmark = data.get("landmark")
+                spot = self._admin_landmark(landmark) \
+                    if isinstance(landmark, str) else None
+                if spot is None:
+                    await self.send(player.ws, {
+                        "t": "admin_error",
+                        "message": "admin: teleport needs x+y or a known "
+                                   "landmark (gas, mech, fountain, grid)",
+                    })
+                    return
+                tx, ty = float(spot[0]), float(spot[1])
+            tx = clamp(tx, course.wall + PLAYER_RADIUS,
+                       course.w - course.wall - PLAYER_RADIUS)
+            ty = clamp(ty, course.wall + PLAYER_RADIUS,
+                       course.h - course.wall - PLAYER_RADIUS)
+            print(f"[admin] TELEPORT {log}: ({tx:.1f}, {ty:.1f})", flush=True)
+            target.x, target.y = tx, ty
+            await self.send(target.ws, {
+                "t": "admin_apply", "x": round(tx, 1), "y": round(ty, 1),
+            })
+            await self.send(target.ws, {
+                "t": "admin_note", "text": "the marshals moved your car",
+            })
+            await self.send(player.ws, {
+                "t": "admin_ack", "action": "teleport", "target": target.id,
+                "x": round(tx, 1), "y": round(ty, 1),
+            })
+            return
+
+        if cmd == "repair":
+            print(f"[admin] REPAIR {log}", flush=True)
+            target.dmg = 0.0
+            await self.send(target.ws, {"t": "admin_apply", "damage": 0.0})
+            await self.send(target.ws, {
+                "t": "admin_note", "text": "the marshals repaired your car",
+            })
+            await self.send(player.ws, {
+                "t": "admin_ack", "action": "repair", "target": target.id,
+                "damage": 0.0,
+            })
+            return
+
+        if cmd == "refuel":
+            print(f"[admin] REFUEL {log}", flush=True)
+            target.fuel = 1.0
+            await self.send(target.ws, {"t": "admin_apply", "fuel": 1.0})
+            await self.send(target.ws, {
+                "t": "admin_note", "text": "the marshals refueled your car",
+            })
+            await self.send(player.ws, {
+                "t": "admin_ack", "action": "refuel", "target": target.id,
+                "fuel": 1.0,
+            })
+            return
+
+        # cmd == "autopilot": the driver mode is client-side (DustHandling),
+        # so the command relays to the target's client to apply itself
+        mode = data.get("mode")
+        if mode not in ("manual", "assist", "kid"):
+            await self.send(player.ws, {
+                "t": "admin_error", "message": "admin: mode must be manual, assist or kid",
+            })
+            return
+        print(f"[admin] AUTOPILOT {log}: {mode}", flush=True)
+        await self.send(target.ws, {"t": "force_drive", "mode": mode})
+        await self.send(target.ws, {
+            "t": "admin_note", "text": f"the marshals set your driver to {mode}",
+        })
+        await self.send(player.ws, {
+            "t": "admin_ack", "action": "autopilot", "target": target.id,
+            "mode": mode,
+        })
+
     async def handle_blast(self, player: Player, data):
         """Relay a cannon blast, sanity-clamped near the shooter, skipping them."""
         if not player.joined or not isinstance(data, dict):
@@ -1467,12 +1809,14 @@ class Game:
         })
         # AI traffic eats the blast server-side: damage + a decaying knock
         # impulse (update_ai applies kx/ky on top of the driven velocity,
-        # since vx/vy are recomputed from heading every tick)
+        # since vx/vy are recomputed from heading every tick). Only AI within
+        # the compact blast radius takes the hit (§6.6 rework, mirrors
+        # BLAST_R in js/cars.js).
         for ai in self.ai:
             adx = ai["x"] - x
             ady = ai["y"] - y
             d = math.hypot(adx, ady)
-            if d > 350 + AI_RADIUS:
+            if d > CANNON_BLAST_R:
                 continue
             ai["damage"] = min(1, ai["damage"] + 0.22)
             ai["cruise"] = max(45, ai["baseCruise"] * (1 - ai["damage"] * 0.35))
@@ -1665,11 +2009,18 @@ class Game:
         player.vx = clamp(number(data.get("vx"), player.vx), -1000, 1000)
         player.vy = clamp(number(data.get("vy"), player.vy), -1000, 1000)
         car = data.get("car")
-        if car in VALID_CARS:
+        # VALID_CARS is a set: an unhashable car (a list/dict from a buggy or
+        # malicious client) would raise TypeError here, and the dispatch
+        # catch-all would kick that player out of the room
+        if isinstance(car, str) and car in VALID_CARS:
             player.car = car
         player.sk = bool(data.get("sk"))
         player.dmg = clamp(number(data.get("dmg"), player.dmg), 0.0, 1.0)
         player.ab = bool(data.get("ab"))
+        # marshal dock gauges (§16): mirrors relayed by the owning client;
+        # the admin panel's set commands write here and relay the result back
+        player.fuel = clamp(number(data.get("fu"), player.fuel), 0.0, 1.0)
+        player.boost = clamp(number(data.get("bs"), player.boost), 0.0, 1.0)
 
     # ------------------------------------------------------------- AI
 
@@ -2128,16 +2479,20 @@ class Game:
             for second in self.ai[index + 1:]:
                 dx = second["x"] - first["x"]
                 dy = second["y"] - first["y"]
-                distance = math.hypot(dx, dy)
-                if distance >= AI_RR or distance <= 0:
+                if dx * dx + dy * dy >= 4 * CAR_REACH * CAR_REACH:
                     continue
-                push = (AI_RR - distance) / 2
-                ux = dx / distance
-                uy = dy / distance
-                first["x"] -= ux * push
-                first["y"] -= uy * push
-                second["x"] += ux * push
-                second["y"] += uy * push
+                mtv = _obb_mtv(
+                    (first["x"], first["y"], first["heading"],
+                     car_hw(first["key"]), CAR_HL),
+                    (second["x"], second["y"], second["heading"],
+                     car_hw(second["key"]), CAR_HL),
+                )
+                if mtv is None:
+                    continue
+                first["x"] -= mtv[0] * 0.5
+                first["y"] -= mtv[1] * 0.5
+                second["x"] += mtv[0] * 0.5
+                second["y"] += mtv[1] * 0.5
 
                 relative = math.hypot(first["vx"] - second["vx"], first["vy"] - second["vy"])
                 if relative <= 100 or (first["hit_ready"] > now and second["hit_ready"] > now):
@@ -2163,8 +2518,13 @@ class Game:
             for second in players[index + 1:]:
                 dx = second.x - first.x
                 dy = second.y - first.y
-                distance = math.hypot(dx, dy)
-                if distance >= PLAYER_RR or distance <= 0:
+                if dx * dx + dy * dy >= 4 * CAR_REACH * CAR_REACH:
+                    continue
+                mtv = _obb_mtv(
+                    (first.x, first.y, first.heading, car_hw(first.car), CAR_HL),
+                    (second.x, second.y, second.heading, car_hw(second.car), CAR_HL),
+                )
+                if mtv is None:
                     continue
                 key = "|".join(sorted((first.id, second.id)))
                 # SILK RIDE / FLIGHT phase-through (§6.6, §9): a phasing player
@@ -2176,9 +2536,10 @@ class Game:
                 if (first.ab and first.car in PHASING_CARS) \
                         or (second.ab and second.car in PHASING_CARS):
                     continue
-                ux = dx / distance
-                uy = dy / distance
-                push = (PLAYER_RR - distance) / 2
+                depth = math.hypot(mtv[0], mtv[1])
+                ux = mtv[0] / depth
+                uy = mtv[1] / depth
+                push = depth / 2
                 first_charging = first.ab and first.car == "car_boulder"
                 second_charging = second.ab and second.car == "car_boulder"
                 # tag mode (§6.5): only a real car-to-car hit swaps roles —
@@ -2240,8 +2601,10 @@ class Game:
                         })
                 if closing > 80 and now >= pair["hit"]:
                     pair["hit"] = now + 0.5
-                    cx = first.x + ux * PLAYER_RADIUS
-                    cy = first.y + uy * PLAYER_RADIUS
+                    # contact point: the midpoint of the two boxes, matching
+                    # the client's collideLocals spark placement
+                    cx = (first.x + second.x) / 2
+                    cy = (first.y + second.y) / 2
                     hit = {"t": "hit", "impact": round(closing, 1), "x": round(cx, 1), "y": round(cy, 1)}
                     if not first_charging:
                         await self.send(first.ws, hit)
@@ -2279,18 +2642,31 @@ class Game:
             for ai in self.ai:
                 dx = player.x - ai["x"]
                 dy = player.y - ai["y"]
-                distance = math.hypot(dx, dy)
-                if distance >= PLAYER_AI_RR or distance <= 0:
+                if dx * dx + dy * dy >= 4 * CAR_REACH * CAR_REACH:
                     continue
-                ux = dx / distance
-                uy = dy / distance
-                push = (PLAYER_AI_RR - distance) / 2
+                # mtv pushes the AI box out of the player box; negating it
+                # gives the unit vector from AI toward the player — the same
+                # outward direction the circle model used, so the impulse and
+                # plow-through math below keep its signs
+                mtv = _obb_mtv(
+                    (player.x, player.y, player.heading,
+                     car_hw(player.car), CAR_HL),
+                    (ai["x"], ai["y"], ai["heading"],
+                     car_hw(ai["key"]), CAR_HL),
+                )
+                if mtv is None:
+                    continue
+                depth = math.hypot(mtv[0], mtv[1])
+                ux = -mtv[0] / depth
+                uy = -mtv[1] / depth
+                push = depth / 2
                 if boulder_charging:
                     # CHARGE plow-through (§6.6): Boulder bulldozes traffic —
-                    # the AI is shoved fully aside and spun, but Boulder
-                    # keeps his line: no push, no impulse, no bump/hit relay
-                    ai["x"] -= ux * 2 * push
-                    ai["y"] -= uy * 2 * push
+                    # the AI is shoved fully aside (the whole penetration) and
+                    # spun, but Boulder keeps his line: no push, no impulse,
+                    # no bump/hit relay
+                    ai["x"] += mtv[0]
+                    ai["y"] += mtv[1]
                 else:
                     player.x += ux * push
                     player.y += uy * push
@@ -2328,8 +2704,10 @@ class Game:
                     })
                 if relative > 80 and now >= player.hit_ready:
                     player.hit_ready = now + 0.5
-                    cx = ai["x"] + ux * AI_RADIUS
-                    cy = ai["y"] + uy * AI_RADIUS
+                    # contact point: the midpoint of the two boxes, where the
+                    # crash sparks belong (was the AI's circle rim)
+                    cx = (player.x + ai["x"]) / 2
+                    cy = (player.y + ai["y"]) / 2
                     await self.send(player.ws, {
                         "t": "hit",
                         "impact": round(relative, 1),
@@ -2443,50 +2821,65 @@ def _publish_validate(course_id, name, author, max_players, preview, ldtk):
     if not isinstance(w, int) or not isinstance(h, int) \
             or not (800 <= w <= 8000) or not (800 <= h <= 8000):
         return "world must be 800-8000 px wide and tall"
-    wall = next((int(f["__value"]) for f in level.get("fieldInstances", [])
-                 if f.get("__identifier") == "wall"
-                 and isinstance(f.get("__value"), (int, float))), None)
+    try:
+        wall = next((int(f["__value"]) for f in level.get("fieldInstances", [])
+                     if f.get("__identifier") == "wall"
+                     and isinstance(f.get("__value"), (int, float))), None)
+    except (TypeError, KeyError, AttributeError, IndexError):
+        # a fieldInstances entry that isn't a field object: refuse cleanly
+        # instead of 500ing out of the endpoint
+        return "course file is malformed"
     if wall is None or not (40 <= wall <= 400):
         return "course must declare a wall field of 40-400 px"
 
     gates, bands, spawns = [], [], []
     graph = {"nodes": [], "edges": []}
     fountain_r = None
-    for layer in level.get("layerInstances", []):
-        lname = layer.get("__identifier")
-        for inst in layer.get("entityInstances", []):
-            vals = {f.get("__identifier"): f.get("__value")
-                    for f in inst.get("fieldInstances", [])}
-            kind = inst.get("__identifier")
-            cx = inst["px"][0] + inst["width"] / 2
-            cy = inst["px"][1] + inst["height"] / 2
-            if lname == "gates" and kind == "Gate":
-                idx = vals.get("index")
-                if not isinstance(idx, int):
-                    return "every gate needs an integer index"
-                gates.append((idx, cx, cy))
-            elif lname == "traffic" and kind == "AiSpawn":
-                spawns.append(vals)
-            elif lname == "roads" and kind == "RoadBand":
-                bands.append((inst["px"][0], inst["px"][1],
-                              inst["width"], inst["height"],
-                              vals.get("band") or "driveway"))
-            elif lname == "roadgraph":
-                if kind == "RoadNode":
-                    graph["nodes"].append({
-                        "name": vals.get("name"), "kind": vals.get("kind"),
-                        "goal": vals.get("goal") or "", "x": cx, "y": cy})
-                elif kind == "RoadEdge":
-                    graph["edges"].append({
-                        "from": vals.get("from"), "to": vals.get("to"),
-                        "through": bool(vals.get("through"))})
-            elif lname == "services" and kind == "InteractPoint" \
-                    and vals.get("kind") == "fountain":
-                fountain_r = vals.get("radius")
+    try:
+        for layer in level.get("layerInstances", []):
+            lname = layer.get("__identifier")
+            for inst in layer.get("entityInstances", []):
+                vals = {f.get("__identifier"): f.get("__value")
+                        for f in inst.get("fieldInstances", [])}
+                kind = inst.get("__identifier")
+                cx = inst["px"][0] + inst["width"] / 2
+                cy = inst["px"][1] + inst["height"] / 2
+                if lname == "gates" and kind == "Gate":
+                    idx = vals.get("index")
+                    if not isinstance(idx, int):
+                        return "every gate needs an integer index"
+                    gates.append((idx, cx, cy))
+                elif lname == "traffic" and kind == "AiSpawn":
+                    spawns.append(vals)
+                elif lname == "roads" and kind == "RoadBand":
+                    bands.append((inst["px"][0], inst["px"][1],
+                                  inst["width"], inst["height"],
+                                  vals.get("band") or "driveway"))
+                elif lname == "roadgraph":
+                    if kind == "RoadNode":
+                        graph["nodes"].append({
+                            "name": vals.get("name"), "kind": vals.get("kind"),
+                            "goal": vals.get("goal") or "", "x": cx, "y": cy})
+                    elif kind == "RoadEdge":
+                        graph["edges"].append({
+                            "from": vals.get("from"), "to": vals.get("to"),
+                            "through": bool(vals.get("through"))})
+                elif lname == "services" and kind == "InteractPoint" \
+                        and vals.get("kind") == "fountain":
+                    fountain_r = vals.get("radius")
+    except (TypeError, KeyError, AttributeError, IndexError):
+        # an entityInstance/fieldInstance/px that isn't the shape the
+        # serializer writes: refuse cleanly instead of 500ing out of the
+        # endpoint — a publish must reject, not crash
+        return "course file is malformed"
 
     if len(gates) < 2:
         return ("a race course needs at least two gates — gate 0 is the "
                 "start/finish line, plus at least one checkpoint")
+    if len({g[0] for g in gates}) != len(gates):
+        # both sides sort gates by index; a duplicate makes the order of the
+        # two equal-indexed gates file-order luck instead of course data
+        return "gate indices must be unique"
     if not all(any(b[4] == n for b in bands)
                for n in ("top", "bottom", "left", "right")):
         return "the map needs all four ring bands (top, bottom, left, right)"
@@ -2530,6 +2923,11 @@ async def publish(request):
     an existing id is refused, so the registry can't be silently rewritten)."""
     try:
         payload = json.loads((await request.text()) or "")
+    except web.HTTPRequestEntityTooLarge:
+        # over client_max_size: aiohttp raises mid-read, before the body is
+        # fully buffered — answer with the same JSON shape the editor parses
+        return web.json_response({"ok": False, "error": "course file too large"},
+                                 status=413)
     except (json.JSONDecodeError, ValueError):
         return web.json_response({"ok": False, "error": "unreadable body"},
                                  status=400)
@@ -2577,7 +2975,13 @@ async def publish(request):
         if not isinstance(raw.get("courses"), list):
             raw = {"courses": []}
         raw["courses"].append(entry)
-        manifest.write_text(json.dumps(raw, indent=2) + "\n", encoding="utf-8")
+        # atomic like the .ldtk write above: a crash mid-write would leave a
+        # truncated courses.json, and the startup loader falls back to the
+        # built-in defaults on a corrupt manifest — every published map gone
+        manifest_tmp = manifest.with_suffix(".tmp")
+        manifest_tmp.write_text(json.dumps(raw, indent=2) + "\n",
+                                encoding="utf-8")
+        manifest_tmp.replace(manifest)
     except OSError as exc:
         return web.json_response({"ok": False, "error": f"write failed: {exc}"},
                                  status=500)
@@ -2707,6 +3111,10 @@ async def websocket_handler(request):
                         await game.handle_shot(player, data)
                     elif kind == "aidev":
                         await game.handle_aidev(player, data)
+                    elif kind == "admin_login":
+                        await game.handle_admin_login(player, data)
+                    elif kind == "admin":
+                        await game.handle_admin(player, data)
             elif message.type == WSMsgType.ERROR:
                 break
     except asyncio.TimeoutError:
@@ -2739,7 +3147,12 @@ async def stop_background(app):
 
 
 def create_app(dev: bool = False):
-    app = web.Application(middlewares=[no_cache_js])
+    # client_max_size defaults to 1 MB, which made the publish endpoint's
+    # 8 MB cap dead code — aiohttp rejected the body before the handler ever
+    # saw it. Wire the cap through so an oversized upload is refused while
+    # streaming (bounded memory) instead of buffered whole.
+    app = web.Application(middlewares=[no_cache_js],
+                          client_max_size=PUBLISH_MAX_BYTES)
     app["dev"] = dev
     app.router.add_get("/", index)
     app.router.add_get("/editor.html", editor_page)
@@ -2748,6 +3161,10 @@ def create_app(dev: bool = False):
     app.router.add_post("/webgl-report", webgl_report)
     app.router.add_get("/ws", websocket_handler)
     app.router.add_static("/js/", BASE / "js")
+    # course files resolve against COURSES_DIR (which tests override to a
+    # private dir); registered first so the generic /assets/ route below
+    # never shadows a published course or the manifest
+    app.router.add_static("/assets/courses/", COURSES_DIR)
     app.router.add_static("/assets/", BASE / "assets")
     app.on_startup.append(start_background)
     app.on_cleanup.append(stop_background)
@@ -2782,6 +3199,13 @@ def main():
     for course in COURSES:
         c = COURSE_BY_ID[course["id"]]
         print(f"  course {c.id}: {c.name} — up to {c.max_players} drivers",
+              flush=True)
+    if ADMIN_PASSWORD:
+        note = ("  (generated — set ADMIN_PASSWORD to override)"
+                if ADMIN_PASSWORD_GENERATED else "  (from ADMIN_PASSWORD)")
+        print(f"  admin password: {ADMIN_PASSWORD}{note}", flush=True)
+    else:
+        print("  admin: disabled (ADMIN_PASSWORD explicitly blank)",
               flush=True)
     if args.dev:
         print("  DEV MODE: aidev probe hook enabled", flush=True)

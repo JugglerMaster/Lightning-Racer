@@ -532,7 +532,7 @@ arbitrates mode logic (gates, tag, staging) — same authority model as §5.
 - **Tag (§6.5):** no staging, minimap off, red "IT — {NAME}" banner (no
   timer), server-detected physical-collision swaps with a per-pair cooldown.
 - **Abilities (§6.6, `cars.js` + `keys.js` + `hud.js`):** F key (rebindable;
-  the HUD prints the seat's current activation key above the dial), touch
+  the HUD prints the seat's current activation key inside the dial), touch
   button, HUD cooldown arc. Comet **NITRO** (~96 px teleport + 0.3 s
   i-frames; passes cars/objects, far-side / in-front-of-near-edge resolution,
   wall clamp);
@@ -724,7 +724,8 @@ There is no `gust` message any more. The window is visible in the state sync
   own short voice; add a `PROFILES.car_sparkle` engine entry in `audio.js`
   (the `|| PROFILES.car_comet` fallback would work, but an explicit entry
   keeps the per-car voices honest).
-- HUD: standard cooldown arc, letter **W**, `showPopup('GUST!')` on fire.
+- HUD: standard cooldown arc, activation key letter inside the dial,
+  `showPopup('GUST!')` on fire.
 
 ### Roster integration checklist (everywhere cars are enumerated)
 
@@ -880,10 +881,14 @@ on the map can touch it.
   walls stay solid (`clampToWorld` is untouched — you cannot fly off the
   map). Nothing below can hit it: no cannon damage, no crash damage, no
   gust push (§7 targets are checked).
-- **Dirt never touches a flyer (locked 2026-12-09):** while the arc is up,
-  `updatePlayer` skips the `sandSpeed`/`sandGrip` multipliers **and** the
-  damage drag — airborne Blaze runs at exactly `car.maxSpeed`. Flight is
-  the escape pick; sand should not tax the escape.
+- **Dirt never touches a flyer (locked 2026-12-09, amended 2026-12-10):**
+  while the arc is up, `updatePlayer` skips the `sandSpeed`/`sandGrip`
+  multipliers **and** the damage drag — and the flyer cuts clean air:
+  `FLIGHT_DRAG` (0.18/s) replaces rolling resistance, the accel damage
+  penalty falls away, and top speed gets `FLIGHT_SPEED_BONUS` (×1.3) over
+  `car.maxSpeed` so flight is meaningfully faster than road driving
+  (user-locked 2026-12-10: the arc has to read as a real escape, not just
+  an immunity window). Flight is the escape pick; sand should not tax it.
 - **Half-width body (locked 2026-12-09, user):** the 3D model, the
   procedural fallback and the bake grid are all **11 px across instead of
   the racer family's 22** — a narrow dragster stance, visual only: the
@@ -944,7 +949,9 @@ Blaze occasionally skips it.
   flying) and does not cancel flight — only the map edge stops you.
 - **Terrain:** the `terrain === 'sand'` block in `updatePlayer` is
   gated on `!flying`, and the damage multipliers are bypassed too —
-  `maxSpeed = car.maxSpeed` while airborne (§9 locked decision).
+  `maxSpeed = car.maxSpeed * FLIGHT_SPEED_BONUS` while airborne, with
+  `FLIGHT_DRAG` clean-air drag and an undamped launch accel (§9 locked
+  decisions, amended 2026-12-10).
 
 ### Authority — client physics, visuals over the wire
 
@@ -973,7 +980,8 @@ SILK RIDE uses), so the server's push/bump relays can't undo the phase.
 - Audio: `PROFILES.car_blaze` engine entry in `audio.js` (explicit, like
   §7's — the `|| car_comet` fallback would work but per-car voices stay
   honest); reuse a whoosh-family sound on takeoff/landing.
-- HUD: standard cooldown arc, letter **L**, `showPopup('FLIGHT!')` on fire.
+- HUD: standard cooldown arc, activation key letter inside the dial,
+  `showPopup('FLIGHT!')` on fire.
 
 ### Roster integration checklist (everywhere cars are enumerated)
 
@@ -1569,40 +1577,68 @@ Two phases remain: the in-page grid editor, then publish validation.
   a new room instead)?
 - Where do uploads live: server filesystem (simple) or a database (durable)?
 
-## 16. Server admin tools — password-gated `[ ]`
+## 16. Server admin tools — password-gated `[x]`
 
 A small admin surface over the live server, gated by a password. Generalises
 the existing `--dev`-only `aidev` hook (`handle_aidev` in `server.py`) into a
 proper, authenticated command set.
 
-### Design
+### Locked decisions
 
-- **Auth**: `ADMIN_PASSWORD` env var (never in the repo / client bundle).
-  `{t:'admin_login', password}` → `{t:'admin_ack'}`; the connection is marked
-  admin. Failed attempts rate-limited; every admin action logged to the server
-  console (who, what, when).
-- **Commands** (`{t:'admin', cmd, …}` on an admin-marked connection):
-  - `set` — tweak a player's state: fuel, boost meter, damage/health.
-  - `teleport` — move a player to coordinates or snap to a landmark
-    (gas / mech / fountain / plaza).
-  - `repair` — restore the target's health.
-  - `refuel` — fill the target's tank.
-  - `autopilot` — flip a player between manual and autopilot driving.
-  - `kick` — remove a player from the room.
-- **Client**: an admin panel that stays hidden until admin login (e.g.
-  `?admin=1` or a key combo opens the password prompt): player list with
-  per-player buttons (refuel / repair / teleport / autopilot / kick) plus a
-  coordinate input for free teleports.
-- **Testing**: a probe like `tests/fuel-probe.spec.js` part B — raw WS
-  `admin_login` with the test password, `refuel` a drained player, assert the
-  state message shows a full tank. Password supplied via env in CI.
+- **Auth**: one global `ADMIN_PASSWORD` env var (never in the repo / client
+  bundle; unset or whitespace-only means the whole surface is inert and every
+  attempt answers "admin disabled"). `{t:'admin_login', password}` →
+  `{t:'admin_ack', action:'login'}`; the connection is marked admin. Wrong
+  passwords count strikes (`ADMIN_MAX_STRIKES = 5`), each answered with
+  `{t:'admin_error'}`; at the cap the socket closes with code 4001. Every
+  admin action is console-logged server-side (who → whom, what).
+- **Per-connection admin, no tokens**: reconnecting means re-entering the
+  password. A dropped socket kills the admin mark.
+- **Failures answer `{t:'admin_error'}`**, never `t:'error'` — the client's
+  `error` case pops the join overlay.
+- **Client rosters are authoritative** for fuel / damage / boost, so every
+  state change is applied server-side (the dock's gauge mirror) AND relayed to
+  the target as `{t:'admin_apply', …}` (or `{t:'force_drive'}` for driver
+  mode), which `main.js` applies to the roster / player container. The target
+  also gets a subtle `{t:'admin_note'}` toast — a small fading line in the
+  HUD corner, not the ability popup.
+- **Kick**: `{t:'kicked', reason}` then close code 4002; the client parks on
+  the join screen (`_kicked` suppresses the auto-reconnect).
+- **Teleport landmarks**: `gas` / `mech` = the service bays, `fountain` = the
+  centre, `grid` = the first staging-grid slot; coords clamp to the world.
+- **Autopilot takes an explicit mode** (`manual` / `assist` / `kid`), relayed
+  to the target's client (`DustHandling.setMode`) — the driver mode is
+  client-side, the server only relays.
+- **Click-to-teleport**: the dock's "PICK SPOT ON MAP" button arms a
+  one-shot capture-phase pointerdown listener on the game canvas; the next
+  click is converted through seat 0's camera (`worldView` + viewport, FIT
+  canvas scaling) to a world point and teleported — the game's own input
+  never sees that click.
 
-### Open questions
+### As built
 
-- Should the targeted player see anything ("the marshals repaired you") or is
-  it invisible?
-- One global admin, or per-room admin passwords?
-- Does admin need to survive reconnects (session token vs per-connection)?
+- `server.py`: `ADMIN_PASSWORD` / `ADMIN_MAX_STRIKES`, Player `admin` /
+  `admin_strikes` / `fuel` / `boost` mirrors (client-relayed via `handle_state`'s
+  `fu` / `bs` / `dmg`), `public()` carries `fu` / `bs` for the dock gauges,
+  `handle_admin_login` (constant-time compare, strikes, close), `_admin_landmark`,
+  `handle_admin` (`set` / `teleport` / `repair` / `refuel` / `autopilot` /
+  `kick` with apply-relay + note + ack + console log).
+- `js/net.js`: `sendRaw`, `admin-message` forwarding for the five admin
+  channel types, `kicked` handling (overlay + no reconnect), `car` getter.
+- `js/main.js`: `onAdminMessage` applies `admin_apply` (roster fuel/damage/
+  boost clamped, container x/y, zeroed velocity) and `force_drive`
+  (`DustHandling.setMode` + bind-panel refresh).
+- `index.html` + `js/admin.js`: the marshal dock — lock dialog (Ctrl+Shift+M
+  or `?admin=1`, which opens the lock only after the join handshake lands),
+  right-side collapsible panel with live player rows (snapshot-driven gauges
+  + per-row refuel / repair / kick), target detail (coords, landmark,
+  PICK SPOT ON MAP, fuel/damage/boost apply, driver mode, TP→ME), six-line
+  action log, and the target-side toast.
+- `tests/admin-probe.spec.js`: dedicated :8240 (password set) + :8241
+  (password blank) servers; inert-surface refusals, strike-out at 5 → close
+  4001, UI unlock + kick, and every command verified on the target's client
+  (roster / container / DustHandling.mode) plus ack echoes, validation errors
+  and the pick-spot click teleport.
 
 ---
 
@@ -1638,8 +1674,9 @@ proper, authenticated command set.
     handling); resolve the open questions before starting
 17. **15 map creator** — ~~Phase 1~~ done (registry + rooms + map list at
     join — shipped, verified), then the grid editor, then publish validation
-18. **16 server admin tools** — password-gated player commands + hidden admin
-    panel; probe-tested like the fuel probe
+18. ~~**16 server admin tools**~~ — done (marshal dock: password lock, kick /
+    teleport / refuel / repair / autopilot / click-to-teleport; dedicated
+    :8240/:8241 probe)
 
 ## Verification checklist (per feature)
 

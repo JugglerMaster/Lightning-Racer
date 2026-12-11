@@ -1,12 +1,12 @@
 {
-	"courses": [
-		{
-			"id": "dust-valley",
-			"name": "Dust Valley",
-			"author": "Lightning Racer",
-			"file": "dust-valley.ldtk",
-			"preview": "#d4a56a",
-			"max": 10
-		}
-	]
+  "courses": [
+    {
+      "id": "dust-valley",
+      "name": "Dust Valley",
+      "author": "Lightning Racer",
+      "file": "dust-valley.ldtk",
+      "preview": "#d4a56a",
+      "max": 10
+    }
+  ]
 }

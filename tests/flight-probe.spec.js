@@ -1,5 +1,9 @@
 // tests/flight-probe.spec.js — §9 Blaze flight probe, two live tabs against
-// server.py (see playwright.config.js).
+// their own server.py instance (like cannon/tag/gust — see dedicated-server.js):
+// the fuel probe's aidev hook drains every AI car on the shared suite server
+// toward the gas pump, and the pump apron sits ~70 px inside this probe's
+// 450 px keep-out corridor at (1340, 850) — on the shared world AI traffic can
+// park in the corridor for longer than waitAiClear's window under load.
 //
 // Covers PLAN §9's verification list end to end:
 //   - roster length 6, key 6 selects Blaze (through the mechanic gate)
@@ -19,11 +23,24 @@
 // Headless Chromium keeps every page "visible" with rAF running (verified),
 // so both tabs simulate physics simultaneously.
 const { test, expect } = require('@playwright/test');
+const { startDedicatedServer, stopDedicatedServer } = require('./dedicated-server');
+
+const DEDICATED_PORT = 8236;
 
 test.setTimeout(120_000);
 
+let dedicated;
+
+test.beforeAll(async () => {
+  dedicated = await startDedicatedServer(DEDICATED_PORT);
+});
+
+test.afterAll(async () => {
+  stopDedicatedServer(dedicated);
+});
+
 async function joinGame(page, name) {
-  await page.goto('/');
+  await page.goto(dedicated.base + '/');
   await page.fill('#nameInput', name);
   await page.click('#joinBtn');
   await page.waitForFunction(
@@ -311,11 +328,12 @@ test('Blaze flight probe: arc, drive-over, immunities, walls, landing nudges', a
   expect(remote.maxScale, 'remote proxy ran its own scale ramp').toBeGreaterThan(remote.base * 1.05);
   expect(remote.wingsSeen, 'remote proxy grew its wings mid-arc').toBe(true);
 
-  // ---- phase 1b: flying ignores the dirt (§9) ----
+  // ---- phase 1b: flying ignores the dirt and outruns the road (§9) ----
   // Blaze parked on open sand (the (2000, 1000) field the landing phases use):
   // grounded, the sand multiplier drags his top speed down; the same car with
-  // the arc flag up runs at full throttle. effectiveMaxSpeed is recomputed
-  // every frame by updatePlayer, so two samples a beat apart settle it.
+  // the arc flag up runs at road top speed + the flight bonus. effectiveMaxSpeed
+  // is recomputed every frame by updatePlayer, so two samples a beat apart
+  // settle it.
   const sand = await page.evaluate(() => {
     const l = window.dustValley.scene.scenes[0].locals[0];
     const p = l.player;
@@ -328,7 +346,11 @@ test('Blaze flight probe: arc, drive-over, immunities, walls, landing nudges', a
     p.abilityCd = 0;
     p.abilityActive = 0;
     p.flying = false;
-    return { terrain: terrainAt(2000, 1000), max: l.roster[l.current].maxSpeed };
+    return {
+      terrain: terrainAt(2000, 1000),
+      max: l.roster[l.current].maxSpeed,
+      bonus: FLIGHT_SPEED_BONUS,
+    };
   });
   expect(sand.terrain, 'the test field is dirt').toBe('sand');
   await waitFrames(page, 2); // a beat for the grounded effectiveMaxSpeed
@@ -345,7 +367,9 @@ test('Blaze flight probe: arc, drive-over, immunities, walls, landing nudges', a
   const sandFlying = await page.evaluate(
     () => window.dustValley.scene.scenes[0].locals[0].player.effectiveMaxSpeed,
   );
-  expect(sandFlying, 'airborne Blaze runs at full top speed').toBeCloseTo(sand.max, 5);
+  expect(sandFlying, 'airborne Blaze outruns road top speed')
+    .toBeCloseTo(sand.max * sand.bonus, 5);
+  expect(sand.bonus, 'flight actually outruns road driving').toBeGreaterThan(1);
   await page.evaluate(() => {
     const p = window.dustValley.scene.scenes[0].locals[0].player;
     p.abilityActive = 0;

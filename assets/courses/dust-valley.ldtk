@@ -2409,10 +2409,10 @@
 							"defUid": 2005,
 							"__identifier": "ParkedCar",
 							"px": [
-								1132,
+								1143,
 								1584
 							],
-							"__worldX": 1132,
+							"__worldX": 1143,
 							"__worldY": 1584,
 							"__grid": [
 								71,
@@ -2445,13 +2445,13 @@
 							"defUid": 2005,
 							"__identifier": "ParkedCar",
 							"px": [
-								1200,
+								1183,
 								1584
 							],
-							"__worldX": 1200,
+							"__worldX": 1183,
 							"__worldY": 1584,
 							"__grid": [
-								75,
+								74,
 								99
 							],
 							"__pivot": [
@@ -2481,13 +2481,13 @@
 							"defUid": 2005,
 							"__identifier": "ParkedCar",
 							"px": [
-								1368,
+								1223,
 								1584
 							],
-							"__worldX": 1368,
+							"__worldX": 1223,
 							"__worldY": 1584,
 							"__grid": [
-								86,
+								76,
 								99
 							],
 							"__pivot": [
@@ -2517,13 +2517,13 @@
 							"defUid": 2005,
 							"__identifier": "ParkedCar",
 							"px": [
-								1436,
+								1345,
 								1584
 							],
-							"__worldX": 1436,
+							"__worldX": 1345,
 							"__worldY": 1584,
 							"__grid": [
-								90,
+								84,
 								99
 							],
 							"__pivot": [
@@ -2535,6 +2535,78 @@
 								{
 									"__identifier": "key",
 									"__value": "car_ridge",
+									"__type": "String",
+									"defUid": 1012
+								},
+								{
+									"__identifier": "rotation",
+									"__value": 0,
+									"__type": "Float",
+									"defUid": 1013
+								}
+							],
+							"width": 32,
+							"height": 32
+						},
+						{
+							"iid": "course-iid-0100",
+							"defUid": 2005,
+							"__identifier": "ParkedCar",
+							"px": [
+								1385,
+								1584
+							],
+							"__worldX": 1385,
+							"__worldY": 1584,
+							"__grid": [
+								87,
+								99
+							],
+							"__pivot": [
+								0.5,
+								0.5
+							],
+							"__tags": [],
+							"fieldInstances": [
+								{
+									"__identifier": "key",
+									"__value": "car_sparkle",
+									"__type": "String",
+									"defUid": 1012
+								},
+								{
+									"__identifier": "rotation",
+									"__value": 0,
+									"__type": "Float",
+									"defUid": 1013
+								}
+							],
+							"width": 32,
+							"height": 32
+						},
+						{
+							"iid": "course-iid-0101",
+							"defUid": 2005,
+							"__identifier": "ParkedCar",
+							"px": [
+								1425,
+								1584
+							],
+							"__worldX": 1425,
+							"__worldY": 1584,
+							"__grid": [
+								89,
+								99
+							],
+							"__pivot": [
+								0.5,
+								0.5
+							],
+							"__tags": [],
+							"fieldInstances": [
+								{
+									"__identifier": "key",
+									"__value": "car_blaze",
 									"__type": "String",
 									"defUid": 1012
 								},

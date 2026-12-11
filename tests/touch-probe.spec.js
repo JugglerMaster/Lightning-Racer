@@ -94,3 +94,64 @@ for (const d of DEVICES) {
     await page.click('#tcMove'); // DONE — back out of edit mode
   });
 }
+
+// js/touch.js healOverflow() is the backstop for viewport mechanics the box
+// sync can't model (iOS Safari has parked fixed UI at the wrong screen corner
+// when zoomed; stale saved layouts can predate a smaller visible area): a
+// control rendered outside the visible region gets slid back with a transform.
+// Park BOOST off-screen the way a misplacement would, trigger the heal, and
+// check it comes home — and that repeating the heal doesn't drift it further.
+test('an off-screen control is healed back into the visible area', async ({ page }) => {
+  await page.setViewportSize({ width: 393, height: 852 });
+  await joinWithTouchOn(page);
+  await page.evaluate(() => {
+    const boost = document.querySelector('#touchUI [data-touch="boost"]');
+    boost.style.position = 'absolute';
+    boost.style.left = '2000px';
+    boost.style.top = '2000px';
+  });
+  await page.evaluate(() => window.dispatchEvent(new Event('resize')));
+  await page.waitForFunction(() => {
+    const r = document.querySelector('#touchUI [data-touch="boost"]').getBoundingClientRect();
+    return r.right <= window.innerWidth && r.bottom <= window.innerHeight &&
+           r.left >= 0 && r.top >= 0;
+  }, null, { timeout: 5000 });
+  const boostRect = () => page.evaluate(() => {
+    const r = document.querySelector('#touchUI [data-touch="boost"]').getBoundingClientRect();
+    return [r.left, r.top, r.right, r.bottom];
+  });
+  const healed = await boostRect();
+  await page.evaluate(() => window.dispatchEvent(new Event('resize')));
+  await page.waitForTimeout(150);
+  const again = await boostRect();
+  expect(again.map((v, i) => Math.abs(v - healed[i]))).toEqual([0, 0, 0, 0]);
+});
+
+// The box-sync mechanism itself: #touchUI must follow window.visualViewport
+// across a resize (read the inline box styles, not the rect — the overlay is
+// display:none until the game joins).
+test('the overlay box tracks the visual viewport', async ({ page }) => {
+  await page.setViewportSize({ width: 412, height: 915 });
+  await page.goto('/?touch=1');
+  await page.waitForFunction(
+    () => document.getElementById('touchUI').style.width !== '',
+    null, { timeout: 10000 },
+  );
+  const read = () => page.evaluate(() => {
+    const ui = document.getElementById('touchUI');
+    const vv = window.visualViewport;
+    return {
+      boxW: parseFloat(ui.style.width), boxH: parseFloat(ui.style.height),
+      vvW: vv ? vv.width : window.innerWidth,
+      vvH: vv ? vv.height : window.innerHeight,
+    };
+  });
+  const before = await read();
+  expect(before.boxW).toBeCloseTo(before.vvW, 0);
+  expect(before.boxH).toBeCloseTo(before.vvH, 0);
+  await page.setViewportSize({ width: 915, height: 412 });
+  await page.waitForTimeout(150);
+  const after = await read();
+  expect(after.boxW).toBeCloseTo(after.vvW, 0);
+  expect(after.boxH).toBeCloseTo(after.vvH, 0);
+});

@@ -1,0 +1,406 @@
+// tests/admin-probe.spec.js — §16 server admin (marshal dock) probe.
+//
+// Two dedicated servers, because the whole point is the env-var switch:
+//   :8240  ADMIN_PASSWORD set   — the admin surface is live
+//   :8241  ADMIN_PASSWORD=''    — the surface must be inert (an explicitly
+//          blank var disables it; an *unset* var instead generates a random
+//          password, so the probe pins the var to '' to get the inert case
+//          even if a developer's shell happens to export a real password)
+//
+// Full command coverage, each verified on the TARGET's client (roster,
+// player container, DustHandling.mode) plus the marshal's ack echo:
+//   A. inert server: admin_login answers "admin disabled", admin commands
+//      answer "admin login required" — nothing else leaks
+//   B. live server: five wrong passwords answer with a per-strike error and
+//      the socket closes with code 4001 at the cap
+//   C. the dock unlocks through the real UI (?admin=1 lock dialog → password
+//      → unlock), lists the joined players and kicks one (victim lands on
+//      the join screen with "KICKED BY A MARSHAL", no auto-reconnect)
+//   D. every command against a live target: coordinate teleport, gas and
+//      fountain landmarks, fuel/damage/boost set, refuel, repair, autopilot
+//      (kid/assist/manual), teleport-to-me, pick-spot-on-map click teleport,
+//      and the server-side validation errors (unknown cmd, missing target,
+//      out-of-range values, unknown landmark, bad mode)
+//
+// The victim is re-kicked/re-joined between tests; everything runs against
+// the dedicated :8240 world so the suite server's traffic can't interfere.
+const { test, expect } = require('@playwright/test');
+const { startDedicatedServer, stopDedicatedServer } = require('./dedicated-server');
+
+const ADMIN_PORT = 8240;
+const INERT_PORT = 8241;
+const PASSWORD = 'marshal-probe-secret';
+
+test.setTimeout(180_000);
+
+let adminServer, inertServer;
+let browserRef;
+let adminPage, victimPage;
+
+async function joinGame(page, url, name) {
+  await page.goto(url);
+  await page.fill('#nameInput', name);
+  await page.click('#joinBtn');
+  await page.waitForFunction(
+    () => window.dustValley && window.dustValley.scene && window.dustValley.scene.scenes.length > 0,
+    null, { timeout: 20000 },
+  );
+  await page.waitForFunction(
+    () => {
+      const s = window.dustValley.scene.scenes[0];
+      return !!(s && s.locals && s.locals.length && s.locals[0].net && s.locals[0].net.joined);
+    },
+    null, { timeout: 20000 },
+  );
+  await page.waitForFunction(
+    () => {
+      const s = window.dustValley.scene.scenes[0];
+      return !!(s && s.state && s.state.mode === 'playing');
+    },
+    null, { timeout: 45000 },
+  );
+}
+
+// the local seat's roster car + world position (the target-side truth)
+const TARGET_EXPR = `(() => {
+  const l = window.dustValley.scene.scenes[0].locals[0];
+  const car = l.roster[l.current];
+  return { x: l.player.container.x, y: l.player.container.y,
+           fuel: car.fuel, damage: car.damage, boost: car.boost };
+})()`;
+
+// wait until the target's car sits within `d` of the given world point
+function waitNearTarget(page, p, d, timeout) {
+  return page.waitForFunction((a) => {
+    const l = window.dustValley.scene.scenes[0].locals[0];
+    return Math.hypot(l.player.container.x - a.x, l.player.container.y - a.y) < a.d;
+  }, { ...p, d }, { timeout: timeout || 15000 });
+}
+
+// wait for the nth admin-channel message matching a predicate on the marshal
+// page (n = 0-based index among the matching messages), and return it
+function nextAck(page, pred, n, timeout) {
+  const src = pred.toString();
+  return page.waitForFunction(
+    ({ src, n }) => {
+      const p = new Function('m', 'return (' + src + ')(m)');
+      const matches = window.__acks.filter(p);
+      return matches.length > n ? matches[n] : null;
+    },
+    { src, n: n || 0 }, { timeout: timeout || 8000 },
+  ).then((h) => h.jsonValue());
+}
+
+// The admin mark dies with the socket: if a transient drop closed the dock or
+// re-opened the lock mid-run, restore it through the real UI before poking at
+// it. Idempotent — a no-op when the dock is already open and expanded.
+async function ensureDock(page) {
+  if (!(await page.locator('#adminDock').isVisible().catch(() => false))) {
+    // dock hidden ⇒ the admin mark was lost ⇒ Ctrl+Shift+L re-opens the lock
+    // (blur first so the keydown reaches window instead of a form field)
+    await page.evaluate(() => {
+      if (document.activeElement && document.activeElement.blur) {
+        document.activeElement.blur();
+      }
+    });
+    await page.keyboard.press('Control+Shift+L');
+  }
+  if (await page.locator('#adminLock').isVisible().catch(() => false)) {
+    await page.fill('#adminPass', PASSWORD);
+    await page.click('#adminUnlock');
+    await expect(page.locator('#adminLock')).toBeHidden({ timeout: 10000 });
+  }
+  await expect(page.locator('#adminDock')).toBeVisible({ timeout: 10000 });
+  if (await page.locator('#adminDock')
+      .evaluate((el) => el.classList.contains('ad-collapsed'))) {
+    await page.locator('#adTab').click();
+    await expect(page.locator('#adminDock')).not.toHaveClass(/ad-collapsed/);
+  }
+}
+
+// uncaught exceptions on the marshal page — any of these means the run is
+// broken somewhere; asserted at the end so they can't hide behind timeouts
+const pageErrors = [];
+
+test.beforeAll(async ({ browser }) => {
+  browserRef = browser;
+  adminServer = await startDedicatedServer(ADMIN_PORT, { ADMIN_PASSWORD: PASSWORD });
+  inertServer = await startDedicatedServer(INERT_PORT, { ADMIN_PASSWORD: '' });
+
+  // the marshal page loads with ?admin=1 so the lock dialog opens once the
+  // join handshake lands; window.confirm (kick) is accepted for the whole run
+  adminPage = await browser.newPage();
+  adminPage.on('dialog', (d) => d.accept());
+  adminPage.on('pageerror', (err) => pageErrors.push(String(err)));
+  await joinGame(adminPage, adminServer.base + '/?admin=1', 'Marshal');
+
+  victimPage = await browser.newPage();
+});
+
+test.afterAll(async () => {
+  if (adminPage) await adminPage.close().catch(() => {});
+  if (victimPage) await victimPage.close().catch(() => {});
+  stopDedicatedServer(adminServer);
+  stopDedicatedServer(inertServer);
+});
+
+test('the admin surface is inert when explicitly disabled, wrong logins strike out', async () => {
+  // ---- A. inert server (:8241): every admin request is refused ----
+  const probe = await browserRef.newPage();
+  await probe.goto(inertServer.base + '/');
+  const inert = await probe.evaluate(() => new Promise((resolve) => {
+    const ws = new WebSocket(location.origin.replace(/^http/, 'ws') + '/ws');
+    const out = [];
+    const finish = () => { try { ws.close(); } catch { /* already closed */ } resolve(out); };
+    const guard = setTimeout(finish, 8000);
+    ws.onopen = () => {
+      ws.send(JSON.stringify({ t: 'join', name: 'inert-probe', car: 'car_comet', course: 'dust-valley' }));
+    };
+    ws.onmessage = (ev) => {
+      const d = JSON.parse(ev.data);
+      if (d.t === 'welcome') {
+        ws.send(JSON.stringify({ t: 'admin_login', password: 'anything' }));
+        ws.send(JSON.stringify({ t: 'admin', cmd: 'kick', target: 'nobody' }));
+      } else if (d.t === 'admin_error') {
+        out.push(d.message);
+        if (out.length === 2) { clearTimeout(guard); finish(); }
+      }
+    };
+  }));
+  expect(inert[0], 'login on a password-less server is refused').toContain('admin disabled');
+  expect(inert[1], 'commands on a password-less server are refused').toContain('admin login required');
+  await probe.close();
+
+  // ---- B. live server (:8240): five wrong passwords, socket closes at the cap ----
+  const striker = await browserRef.newPage();
+  await striker.goto(adminServer.base + '/');
+  const strikes = await striker.evaluate(() => new Promise((resolve) => {
+    const ws = new WebSocket(location.origin.replace(/^http/, 'ws') + '/ws');
+    const msgs = [];
+    let closeCode = null;
+    const sendWrong = () => ws.send(JSON.stringify({
+      t: 'admin_login', password: 'wrong-' + (msgs.length + 1),
+    }));
+    ws.onopen = () => {
+      ws.send(JSON.stringify({ t: 'join', name: 'striker-probe', car: 'car_comet', course: 'dust-valley' }));
+    };
+    ws.onmessage = (ev) => {
+      const d = JSON.parse(ev.data);
+      if (d.t === 'welcome') sendWrong();
+      else if (d.t === 'admin_error') {
+        msgs.push(d.message);
+        if (msgs.length < 5) sendWrong();
+      }
+    };
+    ws.onclose = (ev) => resolve({ msgs, closeCode: ev.code });
+    setTimeout(() => resolve({ msgs, closeCode: 'timeout' }), 10000);
+  }));
+  expect(strikes.msgs, 'every wrong password gets a strike answer').toHaveLength(5);
+  expect(strikes.msgs[0], 'the first strike is counted').toMatch(/strike 1\/5/);
+  expect(strikes.msgs[4], 'the fifth strike is counted').toMatch(/strike 5\/5/);
+  expect(strikes.closeCode, 'the cap closes the socket with 4001').toBe(4001);
+  await striker.close();
+});
+
+test('the dock unlocks through the UI and kicks a player', async () => {
+  // the victim joins the admin world
+  await joinGame(victimPage, adminServer.base + '/', 'KickVictim');
+
+  // the lock dialog opened after the join handshake (?admin=1): unlock
+  await expect(adminPage.locator('#adminLock')).toBeVisible({ timeout: 10000 });
+  await adminPage.fill('#adminPass', PASSWORD);
+  await adminPage.click('#adminUnlock');
+
+  // the dock takes over: unlocked status + the victim's row
+  await expect(adminPage.locator('#adminDock')).toBeVisible();
+  await expect(adminPage.locator('#adminLock')).toBeHidden();
+  await expect(adminPage.locator('#adStatus')).toContainText('connected');
+  const row = adminPage.locator('.ad-prow', { hasText: 'KickVictim' });
+  await expect(row, 'the joined victim shows in the marshal roster').toBeVisible({ timeout: 10000 });
+
+  // kick: the dock confirms via window.confirm (accepted in beforeAll)
+  await row.locator('button[data-cmd="kick"]').click();
+
+  // the victim parks on the join screen with the marshal's reason — kicked,
+  // not dropped (no auto-reconnect chasing a gone socket)
+  await expect(victimPage.locator('#join'), 'the kick parks the victim on the join screen').toBeVisible();
+  await expect(victimPage.locator('#joinStatus')).toContainText('KICKED BY A MARSHAL');
+});
+
+test('teleport, tune, refuel, repair, driver mode and pick-spot all land on the target', async () => {
+  // the victim rejoins after the kick
+  await joinGame(victimPage, adminServer.base + '/', 'TuneVictim');
+
+  // restore the dock (a transient socket drop would have closed it) and
+  // exercise the collapse/expand cycle with the Ctrl+Shift+L shortcut
+  await ensureDock(adminPage);
+  await adminPage.click('#adCollapse');
+  await expect(adminPage.locator('#adminDock')).toHaveClass(/ad-collapsed/);
+  // collapsed: the little MARSHAL tab is the only handle
+  await expect(adminPage.locator('#adTab')).toBeVisible();
+  await adminPage.keyboard.press('Control+Shift+L');
+  await expect(adminPage.locator('#adminDock')).not.toHaveClass(/ad-collapsed/);
+  // open: the tab hides itself rather than sitting beside the panel
+  await expect(adminPage.locator('#adTab')).toBeHidden();
+
+  // the panel is movable: drag it by the header and it stays put
+  // (+18px: inside .ad-head, past the panel's 10px top padding). The drag
+  // lands well left so the free panel never sits over the canvas centre —
+  // the pick-spot click below must land on the game, not the panel.
+  const before = await adminPage.locator('.ad-panel').boundingBox();
+  await adminPage.mouse.move(before.x + 70, before.y + 18);
+  await adminPage.mouse.down();
+  await adminPage.mouse.move(before.x - 860, before.y + 148, { steps: 6 });
+  await adminPage.mouse.up();
+  const after = await adminPage.locator('.ad-panel').boundingBox();
+  expect(after.x, 'dragging the header moves the panel left').
+    toBeLessThan(before.x - 120);
+  expect(after.y, 'and down').toBeGreaterThan(before.y + 70);
+  // the collapsed-state handle must not have appeared mid-drag
+  await expect(adminPage.locator('#adTab')).toBeHidden();
+
+  // capture the marshal's own channel traffic (admin.js already consumes it;
+  // listeners are additive)
+  await adminPage.evaluate(() => {
+    window.__acks = [];
+    window.DustNet.on('admin-message', (m) => window.__acks.push(m));
+  });
+
+  const row = adminPage.locator('.ad-prow', { hasText: 'TuneVictim' });
+  await expect(row, 'the rejoined victim shows in the marshal roster').toBeVisible({ timeout: 10000 });
+  // click the name (not the row centre — the button row lives at the bottom)
+  await row.locator('.ad-pname').click();
+  const victimId = await row.getAttribute('data-id');
+  expect(victimId, 'the row carries the target id').toBeTruthy();
+
+  // ---- validation: the server refuses malformed commands ----
+  const errsBefore = await adminPage.evaluate(() =>
+    window.__acks.filter((a) => a.t === 'admin_error').length);
+  const bad = [
+    { cmd: 'bogus', target: victimId },
+    { cmd: 'teleport', target: 'no-such-player' },
+    { cmd: 'set', target: victimId, fuel: 1.5 },
+    { cmd: 'teleport', target: victimId, landmark: 'wat' },
+    { cmd: 'autopilot', target: victimId, mode: 'yeet' },
+  ];
+  await adminPage.evaluate((list) => {
+    for (const m of list) window.DustNet.sendRaw({ t: 'admin', ...m });
+  }, bad);
+  await adminPage.waitForFunction(
+    (n) => window.__acks.filter((a) => a.t === 'admin_error').length >= n,
+    errsBefore + bad.length, { timeout: 8000 },
+  );
+  const errors = await adminPage.evaluate((n) =>
+    window.__acks.filter((a) => a.t === 'admin_error').slice(n), errsBefore);
+  expect(errors[0].message, 'unknown cmd').toMatch(/unknown cmd/);
+  expect(errors[1].message, 'missing target').toMatch(/no such player/);
+  expect(errors[2].message, 'out-of-range fuel').toMatch(/0\.\.1/);
+  expect(errors[3].message, 'unknown landmark').toMatch(/landmark/);
+  expect(errors[4].message, 'bad driver mode').toMatch(/mode/);
+
+  // ---- coordinate teleport ----
+  await adminPage.fill('#adX', '1600');
+  await adminPage.fill('#adY', '400');
+  await adminPage.click('#adGo');
+  // the target gets the subtle toast first…
+  await expect(victimPage.locator('#adminToast'), 'the target sees the marshal toast').toBeVisible({ timeout: 5000 });
+  // …then its car really moves
+  await waitNearTarget(victimPage, { x: 1600, y: 400 }, 60);
+  const tpAck = await nextAck(adminPage,
+    (a) => a.t === 'admin_ack' && a.action === 'teleport', 0);
+  expect(tpAck.x, 'the ack echoes the clamped target').toBeCloseTo(1600, 0);
+  expect(tpAck.y).toBeCloseTo(400, 0);
+
+  // ---- landmark teleport: gas (the refuel bay) ----
+  await adminPage.selectOption('#adLandmark', 'gas');
+  await adminPage.click('#adGo');
+  const gasAck = await nextAck(adminPage,
+    (a) => a.t === 'admin_ack' && a.action === 'teleport', 1);
+  expect(gasAck.x, 'the gas landmark ack carries a bay position').toBeTruthy();
+  await waitNearTarget(victimPage, { x: gasAck.x, y: gasAck.y }, 150);
+
+  // ---- landmark teleport: fountain (the centre) ----
+  await adminPage.selectOption('#adLandmark', 'fountain');
+  await adminPage.click('#adGo');
+  const fountainAck = await nextAck(adminPage,
+    (a) => a.t === 'admin_ack' && a.action === 'teleport', 2);
+  await waitNearTarget(victimPage, { x: fountainAck.x, y: fountainAck.y }, 150);
+
+  // ---- set: damage + fuel + boost on the target's roster ----
+  await adminPage.fill('#adDamage', '0.75');
+  await adminPage.fill('#adFuel', '0.2');
+  await adminPage.fill('#adBoost', '0.5');
+  await adminPage.click('#adApply');
+  await victimPage.waitForFunction(() => {
+    const l = window.dustValley.scene.scenes[0].locals[0];
+    const car = l.roster[l.current];
+    // boost trickles back up while untouched (+0.04/s), so assert a band
+    return Math.abs(car.damage - 0.75) < 0.01 &&
+           Math.abs(car.fuel - 0.2) < 0.01 &&
+           car.boost > 0.4 && car.boost < 0.7;
+  }, null, { timeout: 15000 });
+
+  // ---- refuel: tank tops up, the dock's ack echoes the full value ----
+  await row.locator('button[data-cmd="refuel"]').click();
+  const refuelAck = await nextAck(adminPage,
+    (a) => a.t === 'admin_ack' && a.action === 'refuel', 0);
+  expect(refuelAck.fuel, 'the refuel ack reports a full tank').toBe(1);
+  await victimPage.waitForFunction(() => {
+    const l = window.dustValley.scene.scenes[0].locals[0];
+    return l.roster[l.current].fuel >= 0.99;
+  }, null, { timeout: 15000 });
+
+  // ---- repair: damage back to zero ----
+  await row.locator('button[data-cmd="repair"]').click();
+  await victimPage.waitForFunction(() => {
+    const l = window.dustValley.scene.scenes[0].locals[0];
+    return l.roster[l.current].damage < 0.01;
+  }, null, { timeout: 15000 });
+
+  // ---- autopilot: the driver mode is client-side, relayed to the target ----
+  for (const mode of ['kid', 'assist', 'manual']) {
+    await adminPage.selectOption('#adDrive', mode);
+    await adminPage.click('#adAutopilot');
+    await victimPage.waitForFunction(
+      (m) => window.DustHandling.mode(0) === m,
+      mode, { timeout: 10000 },
+    );
+  }
+
+  // ---- teleport-to-me: the victim lands on the marshal's car ----
+  const marshalPos = await adminPage.evaluate(TARGET_EXPR);
+  await adminPage.click('#adTeleportMe');
+  await waitNearTarget(victimPage, { x: marshalPos.x, y: marshalPos.y }, 100);
+
+  // ---- pick spot: arm, click the map offset from centre, land there ----
+  // expected world point for a click at 65.625% across / 50% down the seat-0
+  // camera viewport, computed with the same mapping admin.js uses
+  const pickPt = await adminPage.evaluate(() => {
+    const scene = window.dustValley.scene.getScene('dust-valley');
+    const cam = scene.cameras.main;
+    const wv = cam.worldView;
+    // Phaser 3.90: camera.x/y/width/height ARE the viewport rect
+    const vp = { x: cam.x, y: cam.y, width: cam.width, height: cam.height };
+    const gx = vp.x + vp.width * 0.65625;
+    const gy = vp.y + vp.height * 0.5;
+    return {
+      x: Math.round(wv.x + (gx - vp.x) * (wv.width / vp.width)),
+      y: Math.round(wv.y + (gy - vp.y) * (wv.height / vp.height)),
+    };
+  });
+  await adminPage.click('#adPick');
+  await expect(adminPage.locator('#adPick'), 'the button arms').toHaveClass(/active/);
+  const canvas = adminPage.locator('canvas').first();
+  const box = await canvas.boundingBox();
+  expect(box, 'the game canvas is on screen').toBeTruthy();
+  await adminPage.mouse.click(
+    box.x + box.width * 0.65625, box.y + box.height * 0.5,
+  );
+  await expect(adminPage.locator('#adPick'), 'one shot: the button disarms').not.toHaveClass(/active/);
+  await expect(adminPage.locator('#adLog'), 'the pick is logged').toContainText('picked spot');
+  await waitNearTarget(victimPage, pickPt, 80);
+
+  // any uncaught exception on the marshal page during the run surfaces here
+  // instead of hiding behind a timeout
+  expect(pageErrors, 'the marshal page threw no uncaught errors').toEqual([]);
+});

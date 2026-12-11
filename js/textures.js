@@ -274,14 +274,20 @@ function drawCarShape(ctx, w, h, p, shape) {
     fill(ctx, 0, 13, 1, 2, outline);
     fill(ctx, 10, 13, 1, 2, outline);
 
-    // wheels: slim fronts, wide rear slicks — the shared tail pass skips this
-    // shape so the slicks keep their width
-    fill(ctx, 0, 7, 2, 7, tire);
-    fill(ctx, 9, 7, 2, 7, tire);
-    fill(ctx, 0, 22, 3, 11, tire);
-    fill(ctx, 8, 22, 3, 11, tire);
-    fill(ctx, 1, 24, 1, 7, '#6a6a6a');
-    fill(ctx, 9, 24, 1, 7, '#6a6a6a');
+    // wheels: slim tucked fronts, massive treaded rear slicks — the shared
+    // tail pass skips this shape so the slicks keep their width. Mirrors the
+    // bake (carkit treadTire): 5 px-wide lugs split by the centre stripe,
+    // circumferential rib/groove bands reading as horizontal tread rows.
+    fill(ctx, 0, 5, 2, 5, tire);
+    fill(ctx, 9, 5, 2, 5, tire);
+    for (const wx of [0, 6]) {
+      fill(ctx, wx, 20, 5, 13, tire);
+      fill(ctx, wx, 21, 5, 2, '#454545'); // rib
+      fill(ctx, wx, 24, 5, 1, '#171717'); // groove
+      fill(ctx, wx, 26, 5, 1, '#454545'); // centre rib
+      fill(ctx, wx, 28, 5, 1, '#171717'); // groove
+      fill(ctx, wx, 31, 5, 2, '#454545'); // rib
+    }
 
     fill(ctx, 2, 1, 2, 2, hl);
     fill(ctx, 7, 1, 2, 2, hl);

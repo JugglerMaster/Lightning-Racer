@@ -94,6 +94,7 @@ const DustNet = (() => {
       _lastSend: 0,
       _reconnectTimer: null,
       _full: false,
+      _kicked: false,
     };
 
     function on(event, fn) {
@@ -279,6 +280,27 @@ const DustNet = (() => {
           setBusy(false);
           break;
         }
+        case 'kicked': {
+          // admin kick (§16): deliberate, not a dropout — suppress the
+          // automatic reconnect and park on the join screen with the reason
+          net._kicked = true;
+          net.joined = false;
+          showOverlay();
+          setStatus('KICKED BY A MARSHAL: ' + String(msg.reason || 'removed from the server').toUpperCase(), true);
+          setBusy(false);
+          emit('offline', { reason: 'kicked', wasJoined: true });
+          break;
+        }
+        case 'admin_ack':
+        case 'admin_error':
+        case 'admin_note':
+        case 'admin_apply':
+        case 'force_drive': {
+          // admin channel (§16): forwarded to the marshal dock and any
+          // state appliers (main.js applies admin_apply / force_drive)
+          emit('admin-message', msg);
+          break;
+        }
         default:
           break;
       }
@@ -290,6 +312,13 @@ const DustNet = (() => {
 
       if (net._full) {
         net._full = false;
+        return;
+      }
+
+      if (net._kicked) {
+        // kicked (§16): stay on the join screen — reconnecting would just
+        // re-join the room we were removed from
+        net._kicked = false;
         return;
       }
 
@@ -327,6 +356,7 @@ const DustNet = (() => {
       net.desiredName = cleanName(name);
       net.desiredCar = validCar(car);
       net._full = false;
+      net._kicked = false;
       writeCookie(nameCookie, net.desiredName);
       writeCookie(carCookie, net.desiredCar);
       open();
@@ -382,6 +412,12 @@ const DustNet = (() => {
         sk: player.drifting ? 1 : 0,
         dmg: rosterCar && Number.isFinite(rosterCar.damage)
           ? Math.round(rosterCar.damage * 100) / 100 : 0,
+        // marshal dock gauges (§16 of PLAN.md): the roster is authoritative
+        // for fuel/boost, so the server mirrors them back in snapshots
+        fu: rosterCar && Number.isFinite(rosterCar.fuel)
+          ? Math.round(rosterCar.fuel * 100) / 100 : 1,
+        bs: rosterCar && Number.isFinite(rosterCar.boost)
+          ? Math.round(rosterCar.boost * 100) / 100 : 0,
         // ability flag (§6.6): the server uses it for tag exemptions and
         // blast rules; other clients use it for the glow
         ab: player.abilityActive > 0 ? 1 : 0,
@@ -400,6 +436,18 @@ const DustNet = (() => {
         y: Math.round(y * 10) / 10,
       }));
       return true;
+    }
+
+    // raw send for the admin channel (§16) and probes — returns false when
+    // the socket isn't open so callers can report instead of throwing
+    function sendRaw(obj) {
+      if (!net.ws || net.ws.readyState !== WebSocket.OPEN) return false;
+      try {
+        net.ws.send(JSON.stringify(obj));
+        return true;
+      } catch {
+        return false;
+      }
     }
 
     // fire a cannon shell (§6.6): the server clamps it near the shooter and
@@ -438,6 +486,7 @@ const DustNet = (() => {
       sendBlast,
       sendShot,
       sendMode,
+      sendRaw,
       setCar,
       setCourse,
       emitOfflineMode,
@@ -447,6 +496,7 @@ const DustNet = (() => {
       get online() { return net.online; },
       get max() { return net.max; },
       get name() { return net.name; },
+      get car() { return net.car; },
       get course() { return net.course; },
     };
   }

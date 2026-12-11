@@ -34,6 +34,7 @@ are easy to spot.
 
 | File(s) | Agent | Started (UTC) | What | Status |
 |---------|-------|---------------|------|--------|
+| AGENT_NOTES.md, editor.html, js/editor.js, tests/editor-edit.spec.js | opencode (Qwen4-35B-A3B) | 2026-12-11 04:37 | Editor UX upgrade: hover highlight + edit hints, undo/redo, arrow nudge, duplicate/copy-paste, autosave draft, resize handles, edge re-routing, building/prop/parked-car tools + key dropdowns, .ldtk import, gate-index hard error + renumber | in progress |
 | server.py, js/net.js, js/main.js, js/world.js, js/ldtk.js, index.html, tools/check-parity.mjs, tools/dump-course-state.py, tests/*, assets/courses/**, PLAN.md, AGENT_NOTES.md | opencode (Qwen4-35B-A3B) | 2026-12-10 15:53 | PLAN §15 Phase 1 — multi-course rooms: courses.json manifest, per-course server rooms, join carries course id, client map list | shipped (commit 11977f5, 22/22 suite green) |
 | editor.html, js/editor.js, js/ldtk-export.js, tools/make-course-ldtk.mjs, server.py, index.html, tests/editor.spec.js, PLAN.md, TOOLING.md, README.md | opencode (Qwen4-35B-A3B) | 2026-12-10 16:40 | PLAN §15 Phase 2 — map editor: js/ldtk-export.js single-source serializer (byte-identical dust-valley regen), /editor.html canvas editor (bands/gates/graph/spawns/services, live validation, load+fork, save/publish), server /api/publish (strict validation, immutable ids, in-memory registration), join-form link | shipped (commits 0d07b17 + 7212f6b, 30/30 suite green) |
 

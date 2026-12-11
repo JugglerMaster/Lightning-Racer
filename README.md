@@ -122,7 +122,7 @@ the other three are the AI/traffic roster:
 | **Comet** | fast, fragile, thirsty | **NITRO** — ~96px dash with i-frames (0.3s), `cd 6s` |
 | **Boulder** | slow, tough, low fuel | **CHARGE** — ~1s unstoppable burst (200% speed, steering only), `cd 7s` |
 | **Mosey** | balanced, sips fuel | **SILK RIDE** — 5s of drift speed retention, passes through objects, `cd 8s` |
-| **Ridge** | jeep, owns the sand | **CANNON** — 240px shell with 350px blast, ~0.22 damage + knockback, `cd 6s` |
+| **Ridge** | jeep, owns the sand | **CANNON** — 240px shell with a 40px blast, ~0.22 damage + knockback, `cd 6s` |
 
 Abilities fire via the seat's ability bind (`F` seat 0, `G` seat 1),
 or via the touch ability button - not via the car-select keys (`1`-`4`),

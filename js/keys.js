@@ -204,6 +204,10 @@ class KeybindManager {
     const out = {};
     for (let s = 0; s < this.playerBinds.length; s++) out[s] = this.playerBinds[s];
     saveBinds(out);
+    // the panel's HANDLING group is part of "defaults" too — without this an
+    // AI driver mode (assist / kid) or a tweaked steering sensitivity would
+    // survive the reset and keep driving the seat after "RESET DEFAULTS"
+    if (window.DustHandling) window.DustHandling.reset(seat);
     this.keyState = Object.create(null);
     renderBindsPanel();
   }

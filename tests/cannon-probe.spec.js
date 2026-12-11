@@ -121,7 +121,7 @@ async function whoAmI(page) {
   });
 }
 
-test('cannon probe: shot relay, visual shell flight, blast damage + knockback, shooter immunity, server clamp', async ({ page, context }) => {
+test('cannon probe: shot relay, visual shell flight, blast damage + knockback, shooter immunity, server clamp, far-witness radius', async ({ page, context }) => {
   const rival = await context.newPage();
   const errors = [];
   for (const [tag, p] of [['host', page], ['rival', rival]]) {
@@ -417,6 +417,79 @@ test('cannon probe: shot relay, visual shell flight, blast damage + knockback, s
   expect(shell2.spawnX, 'clamped toward the forged bearing (east)').toBeGreaterThan(S.x + 40);
   expect(shell2.spawnVx, 'velocity clamps to +900').toBeCloseTo(900, 0);
   expect(shell2.spawnVy, 'velocity clamps to -900').toBeCloseTo(-900, 0);
+
+  // ---- a far witness takes nothing (§6.6 rework) ----
+  // The old blast hurt every car within 350 px of the burst; the reworked
+  // burst only touches what the ball itself reached (BLAST_R 40). Re-fire
+  // down the same lane and park the rival far downrange: the shell expires
+  // at its 240 px range, so the burst lands ~190 px short of the witness —
+  // well inside the OLD radius, far outside the new one. The witness must
+  // come away clean: no damage, no knock.
+  await page.evaluate(() => {
+    const l = window.dustValley.scene.scenes[0].locals[0];
+    const p = l.player;
+    p.container.x = 700;
+    p.container.y = 1000;
+    p.heading = Math.PI / 2;
+    p.vx = 0;
+    p.vy = 0;
+    p.abilityCd = 0;
+    p.abilityActive = 0;
+  });
+  const S2 = await settleCar(page);
+  expect(Math.hypot(S2.x - 700, S2.y - 1000), 'shooter held its spot (2)').toBeLessThan(3);
+  await placeCar(rival, 1150, 1000);
+  const W = await settleCar(rival);
+  expect(Math.hypot(W.x - 1150, W.y - 1000), 'witness held its spot').toBeLessThan(3);
+  const dmgBefore = await rival.evaluate(() => {
+    const l = window.dustValley.scene.scenes[0].locals[0];
+    l.player.abilityActive = 0;
+    return l.roster[l.current].damage;
+  });
+  await rival.evaluate(() => { window.__blastSnap = null; });
+
+  // both server rows must agree with the settled cars before the shot
+  await rival.waitForFunction(
+    ({ hostId, rivId, wx, wy }) => {
+      const s = window.dustValley.scene.scenes[0];
+      const a = s.remotes.row(hostId);
+      const b = s.remotes.row(rivId);
+      return !!(a && b
+        && Math.hypot(a.x - 700, a.y - 1000) < 8
+        && Math.hypot(b.x - wx, b.y - wy) < 8);
+    },
+    { hostId: host.id, rivId: riv.id, wx: W.x, wy: W.y }, { timeout: 10000 },
+  );
+
+  const shells2 = await rival.evaluate(() => window.__shells.length);
+  for (let i = 0; ; i++) {
+    await page.evaluate(() => {
+      DustKeys.setVirtual(0, 'ability', true);
+      DustKeys.setVirtual(0, 'ability', false);
+    });
+    try {
+      await rival.waitForFunction(
+        (n) => window.__shells.length > n,
+        shells2, { timeout: 2000 },
+      );
+      break;
+    } catch (e) {
+      if (i >= 4) throw e;
+    }
+  }
+
+  await rival.waitForFunction(
+    () => window.__blastSnap !== null,
+    null, { timeout: 10000 },
+  );
+  const snap2 = await rival.evaluate(() => window.__blastSnap);
+  expect(snap2.damage, 'the far witness took no damage').toBeCloseTo(dmgBefore, 2);
+  expect(Math.hypot(snap2.gkx, snap2.gky), 'the far witness took no knock')
+    .toBeLessThan(5);
+  const burstToWitness = Math.hypot(snap2.x - W.x, snap2.y - W.y);
+  expect(burstToWitness, 'the burst sat inside the OLD 350 px radius')
+    .toBeLessThan(364);
+  expect(burstToWitness, '...and outside the new 40 px one').toBeGreaterThan(40);
 
   expect(errors).toEqual([]);
 });

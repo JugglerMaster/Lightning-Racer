@@ -60,6 +60,10 @@ function createRemoteManager(scene) {
       // Sparkle's nose — lazy created on the first gusting window, shown
       // only while the ab flag is up (mirrors the local car in cars.js)
       gustCloud: null,
+      // CHARGE (§6.6): the dump-truck scoop blade riding a remote Boulder's
+      // nose — the gold tint alone reads too subtle on the tan body against
+      // sand, so the proxy carries the same blade the local car shows
+      scoop: null,
       // FLIGHT (§9): seconds flown on the proxy's own copy of Blaze's 3 s
       // arc — the `ab` flag only marks the window, the proxy runs the ramp
       flightT: 0,
@@ -360,6 +364,19 @@ function createRemoteManager(scene) {
         }
       } else if (entity.gustCloud) {
         entity.gustCloud.setVisible(false);
+      }
+      // CHARGE (§6.6): a remote Boulder carries the same nose scoop the
+      // local car shows (cars.js drawScoop) — over the sprite, gone the
+      // instant the ab flag drops
+      if (entity.ab && entity.car === 'car_boulder') {
+        if (!entity.scoop) {
+          entity.scoop = scene.add.graphics();
+          drawScoop(entity.scoop);
+          entity.container.add(entity.scoop);
+        }
+        entity.scoop.setVisible(true);
+      } else if (entity.scoop && entity.scoop.visible) {
+        entity.scoop.setVisible(false);
       }
       // FLIGHT (§9): a remote Blaze rides its own copy of the 3 s arc — the
       // `ab` flag marks the window, flightT drives the same scale/shadow

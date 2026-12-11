@@ -18,6 +18,51 @@ const UI = (typeof TEX_SCALE === 'number' && TEX_SCALE > 0) ? TEX_SCALE : 1;
 // scales back down by this to land 1:1 on screen. Vector geometry (gfx) is
 // exempt: zoom magnifies it uniformly and that is the intended look.
 const US = 1 / UI;
+// Every HUD string uses this pixel font (loaded as 'RacerHud' via FontFace in
+// bootGame(), js/main.js — falls back to monospace if the file is missing).
+// Text renders at native res then scales to exactly TEX_SCALE display pixels
+// per layout px, so glyphs land sharp instead of fuzzy magnified
+// (PLAN §15 / RESOLUTION-PLAN.md).
+const HUD_FONT = 'RacerHud, monospace';
+// Text shadow: keeps every glyph legible over sand / sky / night tints.
+const HUD_SHADOW = { color: '#14100a', blur: 0, offsetX: 1, offsetY: 1 };
+// dark chip behind the bottom-left label column so small glyphs stay
+// legible over sand / asphalt without paying for big fonts
+const HUD_CHIP = 'rgba(20,14,10,0.78)';
+
+// ---- left-end bar icons (fuel: gas can, damage: car side profile) ----
+// drawn on gfx AFTER their bar fills, so they sit overtop them; each is a
+// bright parchment silhouette backed by a dark block 1 px larger (the same
+// trick as the text shadow), which keeps it legible over any fill colour.
+const ICON_INK = 0x14100a;
+const ICON_PAPER = 0xf0e2c0;
+
+// gas can: can body + carry handle + filler cap, ~6 x 7 px, (x, y) = top-left
+function drawGasCan(g, x, y) {
+  g.fillStyle(ICON_INK, 0.95);
+  g.fillRect(x - 1, y + 0.5, 8, 7.5);   // body backer
+  g.fillRect(x, y - 1, 6, 2.5);         // handle backer
+  g.fillRect(x + 3.5, y - 0.5, 2.5, 2); // cap backer
+  g.fillStyle(ICON_PAPER, 1);
+  g.fillRect(x, y + 1.5, 6, 5.5);       // body
+  g.fillRect(x + 1, y, 4, 1.5);         // handle
+  g.fillRect(x + 4.3, y + 0.5, 1.4, 1); // cap
+}
+
+// car side profile: cabin + body slab + two wheels, ~8 x 7 px, nose left,
+// (x, y) = top-left
+function drawCarProfile(g, x, y) {
+  g.fillStyle(ICON_INK, 0.95);
+  g.fillRect(x - 1, y + 1.5, 10, 4.5);  // body backer
+  g.fillRect(x + 1.5, y - 1, 6, 4);     // cabin backer
+  g.fillCircle(x + 1.8, y + 5.6, 2.1);  // front wheel backer
+  g.fillCircle(x + 6.2, y + 5.6, 2.1);  // rear wheel backer
+  g.fillStyle(ICON_PAPER, 1);
+  g.fillRect(x, y + 2.5, 8, 2.5);       // body
+  g.fillRect(x + 2.5, y, 3.5, 3);       // cabin
+  g.fillCircle(x + 1.8, y + 5.6, 1.1);  // front wheel
+  g.fillCircle(x + 6.2, y + 5.6, 1.1);  // rear wheel
+}
 
 function createHud(scene, seat, twoPlayer) {
   const compact = !!twoPlayer;
@@ -52,70 +97,74 @@ function createHud(scene, seat, twoPlayer) {
     ? {
         gaugeCx: 44, gaugeCy: 330, gaugeR: 34,
         speedY: 326, speedSize: 12, mphY: 341, mphSize: 6,
-        barX: 88, barW: 200,
-        carTextX: 88, carTextSize: 9, fuelTextSize: 8, dmgTextSize: 8, boostTextSize: 7,
+        barX: 88, barW: 200, pctSize: 6,
         promptX: 160, promptSize: 9,
         popupX: 160, popupSize: 10,
       }
     : {
         gaugeCx: 58, gaugeCy: 328, gaugeR: 42,
         speedY: 324, speedSize: 14, mphY: 343, mphSize: 7,
-        barX: 112, barW: 150,
-        carTextX: 112, carTextSize: 10, fuelTextSize: 9, dmgTextSize: 9, boostTextSize: 8,
+        barX: 112, barW: 150, pctSize: 6,
         promptX: 320, promptSize: 10,
         popupX: 320, popupSize: 12,
       };
   if (touch) {
-    L.speedSize += 6; L.mphSize += 3;
-    L.carTextSize += 4; L.fuelTextSize += 3; L.dmgTextSize += 3; L.boostTextSize += 3;
-    L.promptSize += 4; L.popupSize += 4;
+    L.speedSize += 2; L.mphSize += 1;
+    L.pctSize += 1;
+    L.promptSize += 2; L.popupSize += 2;
   }
-  for (const k of ['speedSize', 'mphSize', 'carTextSize', 'fuelTextSize',
-                   'dmgTextSize', 'boostTextSize', 'promptSize', 'popupSize']) {
+  for (const k of ['speedSize', 'mphSize', 'pctSize',
+                   'promptSize', 'popupSize']) {
     L[k] *= UI;
   }
   hud.layout = L;
 
   const text = (x, y, size, color) => scene.add.text(OX + x, OY + y, '', {
-    fontFamily: 'monospace',
+    fontFamily: HUD_FONT,
     fontSize: size + 'px',
     color,
+    shadow: HUD_SHADOW,
   }).setScrollFactor(0).setDepth(101).setScale(US);
 
-  hud.carText = text(L.carTextX, 286, L.carTextSize, '#e8e2d4');
-  hud.fuelText = text(L.carTextX, 302, L.fuelTextSize, '#c8b48a');
-  hud.dmgText = text(L.carTextX, 334, L.dmgTextSize, '#c8b48a');
-  hud.boostText = text(L.carTextX, 368, L.boostTextSize, '#c8b48a');
+  // fuel / damage / boost percentages: small labels centred INSIDE their own
+  // bars — the standalone FUEL/DAMAGE/BOOST chips and the car name/blurb line
+  // are gone, the bars carry the numbers themselves
+  hud.fuelPct = text(L.barX + L.barW / 2, 321, L.pctSize, '#f0e2c0').setOrigin(0.5);
+  hud.dmgPct = text(L.barX + L.barW / 2, 349.5, L.pctSize, '#f0e2c0').setOrigin(0.5);
+  hud.boostPct = text(L.barX + L.barW / 2, 360.5, L.pctSize, '#f0e2c0').setOrigin(0.5);
+  // the word BOOST at the left end of the boost bar, over it (depth 101 like
+  // every HUD string; the fuel/damage left-end icons are drawn on gfx, under
+  // this layer, after the bar fills they sit on top of)
+  hud.boostLabel = text(L.barX + 3, 360.5, L.pctSize, '#ffd24a')
+    .setOrigin(0, 0.5).setText('BOOST');
 
-  // ability dial letter (right of the boost bar; dial itself is drawn on gfx)
-  hud.abilityText = text(0, 0, (touch ? 9 : 8) * UI, '#1a1410').setOrigin(0.5).setVisible(false);
-  // ability key hint (§6.6): the seat's current 'ability' bind, shown above
-  // the dial so the activation key is always visible (default F, seat 2 G,
-  // rebindable in the controls panel)
-  hud.abilityKeyText = text(0, 0, (touch ? 9 : 7) * UI, '#c8b48a').setOrigin(0.5).setVisible(false);
+  // ability key letter (§6.6): the seat's current 'ability' bind drawn
+  // INSIDE the dial circle, so the activation key is always visible
+  // (default F, seat 2 G, rebindable in the controls panel)
+  hud.abilityKeyText = text(0, 0, (touch ? 11 : 9) * UI, '#1a1410').setOrigin(0.5).setVisible(false);
 
   hud.speedText = scene.add.text(OX + L.gaugeCx, OY + L.speedY, '0', {
-    fontFamily: 'monospace', fontSize: L.speedSize + 'px', color: '#f0e2c0', align: 'center',
+    fontFamily: HUD_FONT, fontSize: L.speedSize + 'px', color: '#f0e2c0', align: 'center', shadow: HUD_SHADOW,
   }).setOrigin(0.5).setScrollFactor(0).setDepth(101).setScale(US);
 
   hud.mphText = scene.add.text(OX + L.gaugeCx, OY + L.mphY, 'MPH', {
-    fontFamily: 'monospace', fontSize: L.mphSize + 'px', color: '#c8b48a', align: 'center',
+    fontFamily: HUD_FONT, fontSize: L.mphSize + 'px', color: '#c8b48a', align: 'center', shadow: HUD_SHADOW,
   }).setOrigin(0.5).setScrollFactor(0).setDepth(101).setScale(US);
 
   hud.promptText = scene.add.text(OX + L.promptX, OY + 376, '', {
-    fontFamily: 'monospace', fontSize: L.promptSize + 'px', color: '#f0e2c0', align: 'center',
+    fontFamily: HUD_FONT, fontSize: L.promptSize + 'px', color: '#f0e2c0', align: 'center', shadow: HUD_SHADOW,
     backgroundColor: 'rgba(26,20,16,0.72)', padding: { x: 5, y: 2 },
   }).setOrigin(0.5).setScrollFactor(0).setDepth(120).setScale(US);
 
   // touch: pushed below the top-left button row instead of the top-center
   hud.popupText = scene.add.text(OX + L.popupX, OY + (touch ? 64 : 26), '', {
-    fontFamily: 'monospace', fontSize: L.popupSize + 'px', color: '#f5dfa0', align: 'center',
+    fontFamily: HUD_FONT, fontSize: L.popupSize + 'px', color: '#f5dfa0', align: 'center', shadow: HUD_SHADOW,
     backgroundColor: 'rgba(26,20,16,0.6)', padding: { x: 7, y: 3 },
   }).setOrigin(0.5).setScrollFactor(0).setDepth(120).setScale(US).setAlpha(0);
 
   hud.objects = [
-    hud.gfx, hud.carText, hud.fuelText, hud.dmgText, hud.boostText,
-    hud.speedText, hud.mphText, hud.promptText, hud.popupText, hud.abilityText,
+    hud.gfx, hud.fuelPct, hud.dmgPct, hud.boostPct, hud.boostLabel,
+    hud.speedText, hud.mphText, hud.promptText, hud.popupText,
     hud.abilityKeyText,
   ];
 
@@ -125,8 +174,8 @@ function createHud(scene, seat, twoPlayer) {
     OY + (compact ? 24 : (touch ? 228 : 44)),
     compact ? 'AUTO' : 'AUTOPILOT — KID MODE',
     {
-      fontFamily: 'monospace', fontSize: (touch ? 11 : 8) * UI + 'px',
-      color: '#7fe0f0',
+      fontFamily: HUD_FONT, fontSize: (touch ? 11 : 8) * UI + 'px',
+      color: '#7fe0f0', shadow: HUD_SHADOW,
       backgroundColor: 'rgba(26,20,16,0.62)', padding: { x: 4, y: 2 },
     }
   ).setOrigin(compact ? 1 : 0, 0).setScrollFactor(0).setDepth(101).setScale(US).setVisible(false);
@@ -140,17 +189,17 @@ function createHud(scene, seat, twoPlayer) {
   hud.stageText = text(modeX, 6, (touch ? 12 : 9) * UI, '#f0b060').setOrigin(0.5, 0).setVisible(false);
   hud.tagText = text(modeX, 6, (touch ? 13 : 10) * UI, '#ff6a5a').setOrigin(0.5, 0).setVisible(false);
   hud.countText = scene.add.text(OX + modeX, OY + (compact ? 160 : 176), '', {
-    fontFamily: 'monospace',
+    fontFamily: HUD_FONT,
     fontSize: (touch ? 52 : 44) * UI + 'px',
     color: '#ffe066',
-    fontStyle: 'bold',
+    fontStyle: 'bold', shadow: HUD_SHADOW,
   }).setOrigin(0.5).setScrollFactor(0).setDepth(110).setScale(US).setVisible(false);
   hud.objects.push(hud.raceText, hud.stageText, hud.tagText, hud.countText);
 
   // ---- 2P only: seat tag in the top-right corner ----
   if (compact) {
     hud.seatText = scene.add.text(OX + 312, OY + 8, 'P' + (seat + 1), {
-      fontFamily: 'monospace', fontSize: (11 * UI) + 'px', color: '#f0b060',
+      fontFamily: HUD_FONT, fontSize: (11 * UI) + 'px', color: '#f0b060', shadow: HUD_SHADOW,
       backgroundColor: 'rgba(26,20,16,0.62)', padding: { x: 4, y: 2 },
     }).setOrigin(1, 0).setScrollFactor(0).setDepth(101).setScale(US);
     hud.objects.push(hud.seatText);
@@ -167,19 +216,30 @@ function createHud(scene, seat, twoPlayer) {
     hud.objects.push(hud.onlineText, hud.soundText);
 
     if (!compact) {
-      // minimap service labels so the garage is easy to find
+      // minimap service labels so the garage is easy to find: one per
+      // service the course actually carries, sitting just right of its
+      // marker — a course without a shop gets no GARAGE label
       const mapPoint = (x, y) => ({
         x: MINIMAP.x + (x / WORLD.width) * MINIMAP.w,
         y: MINIMAP.y + (y / WORLD.height) * MINIMAP.h,
       });
-      const gasP = mapPoint(INTERACT.gas.x, INTERACT.gas.y);
-      const mechP = mapPoint(INTERACT.mechanic.x, INTERACT.mechanic.y);
       const mapLabel = (x, y, txt, color) => scene.add.text(OX + x, OY + y, txt, {
-        fontFamily: 'monospace', fontSize: (touch ? 8 : 6) * UI + 'px', color,
+        fontFamily: HUD_FONT, fontSize: (touch ? 8 : 6) * UI + 'px', color, shadow: HUD_SHADOW,
       }).setOrigin(0, 0.5).setScrollFactor(0).setDepth(102).setScale(US);
-      hud.mapGasText = mapLabel(gasP.x + 5, gasP.y, 'GAS', '#ffe066');
-      hud.mapGarageText = mapLabel(mechP.x + 5, mechP.y, 'GARAGE', '#7fe0f0');
-      hud.objects.push(hud.mapGasText, hud.mapGarageText);
+      const LABELS = {
+        gas: ['GAS', '#ffe066'],
+        mechanic: ['GARAGE', '#7fe0f0'],
+        burger: ['BURGER', '#f0905a'],
+      };
+      hud.mapLabels = [];
+      for (const kind of Object.keys(LABELS)) {
+        const spot = INTERACT[kind];
+        if (!spot) continue;
+        const p = mapPoint(spot.x, spot.y);
+        const lbl = mapLabel(p.x + 5, p.y, LABELS[kind][0], LABELS[kind][1]);
+        hud.mapLabels.push(lbl);
+        hud.objects.push(lbl);
+      }
     }
   }
 
@@ -234,26 +294,30 @@ function updateHud(hud, local, traffic, dt, remotes, netInfo) {
   const fcol = fuel > 0.45 ? 0x6fbf5a : fuel > 0.2 ? 0xd8b84a : 0xd44a3a;
   g.fillStyle(fcol, 1);
   g.fillRect(bx + 2, 318, Math.max(0, (bw - 4) * fuel), 6);
+  // gas can overtop the bar's far left end
+  drawGasCan(g, bx + 2, 317.5);
 
   g.fillStyle(0x1f1a14, 0.85);
-  g.fillRect(bx, 346, bw, 7);
+  g.fillRect(bx, 345, bw, 9);
   g.lineStyle(1, 0xc8b48a, 0.7);
-  g.strokeRect(bx, 346, bw, 7);
+  g.strokeRect(bx, 345, bw, 9);
   g.fillStyle(0xd44a3a, 1);
-  g.fillRect(bx + 2, 348, Math.max(0, (bw - 4) * car.damage), 3);
+  g.fillRect(bx + 2, 347, Math.max(0, (bw - 4) * car.damage), 5);
   // critical zone: final 10% of the bar costs extra top speed
   g.fillStyle(0xffd24a, 0.9);
-  g.fillRect(bx + 2 + (bw - 4) * 0.9, 346, 1, 7);
+  g.fillRect(bx + 2 + (bw - 4) * 0.9, 345, 1, 9);
+  // car side profile overtop the bar's far left end
+  drawCarProfile(g, bx + 1.5, 346);
 
   // ---- boost bar (filled by eating at the Burger Dog) ----
   const boost = Phaser.Math.Clamp(player.boost || 0, 0, 1);
   const boosting = !!player.boostActive;
   g.fillStyle(0x1f1a14, 0.85);
-  g.fillRect(bx, 357, bw, 7);
+  g.fillRect(bx, 356, bw, 9);
   g.lineStyle(1, 0xc8b48a, 0.7);
-  g.strokeRect(bx, 357, bw, 7);
+  g.strokeRect(bx, 356, bw, 9);
   g.fillStyle(boosting ? 0xffe066 : boost >= 1 ? 0xffd24a : 0xd8843a, 1);
-  g.fillRect(bx + 2, 359, Math.max(0, (bw - 4) * boost), 3);
+  g.fillRect(bx + 2, 358, Math.max(0, (bw - 4) * boost), 5);
 
   // ---- ability dial (right of the boost bar): cooldown sweep, ready flash,
   // active glow — §6.6 ----
@@ -274,25 +338,18 @@ function updateHud(hud, local, traffic, dt, remotes, netInfo) {
         g.beginPath();
         g.slice(ax, ay, ar, -Math.PI / 2, -Math.PI / 2 + frac * Math.PI * 2, false);
         g.fillPath();
-        hud.abilityText.setVisible(false);
       } else {
         g.fillStyle(active ? 0x6fbf5a : 0xf0b060, 1);
         g.fillCircle(ax, ay, ar);
-        hud.abilityText
-          .setPosition(hud.ox + ax, hud.oy + ay)
-          .setText(abDef.letter)
-          .setColor(active ? '#0e2a10' : '#1a1410')
-          .setVisible(true);
       }
       // activation key label: whatever this seat's ability action is bound to
       // right now (prettyKeyName lives in keys.js, loaded before first frame)
       const bind = window.DustKeys ? DustKeys.bindsFor(hud.seat).ability : null;
       hud.abilityKeyText
-        .setPosition(hud.ox + ax, hud.oy + ay - ar - 9)
-        .setText(bind && bind.code ? '[' + prettyKeyName(bind.code) + ']' : '')
+        .setPosition(hud.ox + ax, hud.oy + ay)
+        .setText(bind && bind.code ? prettyKeyName(bind.code).charAt(0) : '')
         .setVisible(true);
     } else {
-      hud.abilityText.setVisible(false);
       hud.abilityKeyText.setVisible(false);
     }
   }
@@ -308,8 +365,7 @@ function updateHud(hud, local, traffic, dt, remotes, netInfo) {
 
     // the minimap hides for tag — its service labels go with it
     const mapOn = !hud.compact && !(info && info.kind === 'tag');
-    if (hud.mapGasText) hud.mapGasText.setVisible(mapOn);
-    if (hud.mapGarageText) hud.mapGarageText.setVisible(mapOn);
+    for (const lbl of hud.mapLabels || []) lbl.setVisible(mapOn);
 
     if (info && info.kind === 'race') {
       const row = local.net && local.net.playerId && remotes
@@ -362,6 +418,14 @@ function updateHud(hud, local, traffic, dt, remotes, netInfo) {
 
     const sx = mw / WORLD.width;
     const sy = mh / WORLD.height;
+    // canyon-wall band: the drivable extent reads at a glance on any course,
+    // whatever its wall thickness
+    {
+      const wx = WORLD.wall * sx;
+      const wy = WORLD.wall * sy;
+      g.lineStyle(1, 0x6b5233, 0.7);
+      g.strokeRect(mx + wx, my + wy, mw - 2 * wx, mh - 2 * wy);
+    }
     // band colours come from the surface registry, matching the world
     for (const b of roadBands()) {
       g.fillStyle(ROAD_SURFACES[b.surface].minimap, 1);
@@ -379,6 +443,31 @@ function updateHud(hud, local, traffic, dt, remotes, netInfo) {
                  Math.max(2, b.w * sx), Math.max(2, b.h * sy));
     }
 
+    // race gates: a golden line across the road per gate, mirroring the
+    // world's gate marking — the race layout of the loaded course, not a
+    // fixed diagram. The finish reads brighter and thicker. Only while a
+    // race runs and out of staging (matching the world's gate markings);
+    // a course without an active race shows no gate lines.
+    const raceFx = hud.scene.modeInfo && hud.scene.modeInfo.kind === 'race'
+      && hud.scene.modeInfo.phase !== 'stage';
+    if (raceFx) {
+      for (let i = 0; i < RACE_GATES.length; i++) {
+        const gate = RACE_GATES[i];
+        const ln = GATE_LINES[i];
+        const finish = gate.kind === 'finish';
+        if (ln) {
+          g.lineStyle(finish ? 2.5 : 1.5, finish ? 0xfff3c4 : 0xffe066, 0.9);
+          g.lineBetween(mx + ln.x1 * sx, my + ln.y1 * sy,
+                        mx + ln.x2 * sx, my + ln.y2 * sy);
+        } else {
+          // no marking for this gate: a small tick at the gate point
+          g.lineStyle(1.5, finish ? 0xfff3c4 : 0xffe066, 0.9);
+          g.lineBetween(mx + gate.x * sx - 2, my + gate.y * sy,
+                        mx + gate.x * sx + 2, my + gate.y * sy);
+        }
+      }
+    }
+
     // fountain plaza landmark (§6.1): blue dot with a soft ring
     {
       const fxp = mx + FOUNTAIN.x * sx;
@@ -389,18 +478,20 @@ function updateHud(hud, local, traffic, dt, remotes, netInfo) {
       g.fillCircle(fxp, fyp, 2);
     }
 
-    // service markers: pulsing gas + mechanic + burger rings
+    // service markers: one pulsing ring per service the course carries — the
+    // fountain plaza has its own landmark dot below, so it's skipped here,
+    // and unknown kinds get the parchment neutral
     const pulse = 2.4 + Math.sin((hud.scene.state.elapsed || 0) * 4) * 0.8;
-    for (const spot of [
-      { x: INTERACT.gas.x, y: INTERACT.gas.y, color: 0xffe066 },
-      { x: INTERACT.mechanic.x, y: INTERACT.mechanic.y, color: 0x7fe0f0 },
-      { x: INTERACT.burger.x, y: INTERACT.burger.y, color: 0xf0905a },
-    ]) {
+    const SPOT_COLORS = { gas: 0xffe066, mechanic: 0x7fe0f0, burger: 0xf0905a };
+    for (const kind of Object.keys(INTERACT)) {
+      if (kind === 'fountain') continue;
+      const spot = INTERACT[kind];
+      const color = SPOT_COLORS[kind] || 0xf0e2c0;
       const gx = mx + spot.x * sx;
       const gy = my + spot.y * sy;
-      g.lineStyle(1, spot.color, 0.9);
+      g.lineStyle(1, color, 0.9);
       g.strokeCircle(gx, gy, pulse + 1.5);
-      g.fillStyle(spot.color, 1);
+      g.fillStyle(color, 1);
       g.fillCircle(gx, gy, 1.5);
     }
 
@@ -453,20 +544,24 @@ function updateHud(hud, local, traffic, dt, remotes, netInfo) {
   }
 
   // ---- text ----
-  hud.carText.setText(car.name.toUpperCase() + ' — ' + car.blurb);
-  hud.carText.setColor(car.color);
+  // car name / blurb line removed: the bars carry the percentages themselves
+  // (small labels centred inside each bar, set below)
   // AI driver badge: 'kid' = full autopilot, 'assist' = AI steering only
   const drive = window.DustHandling ? DustHandling.mode(local.seat) : 'manual';
   hud.autoText.setVisible(drive !== 'manual');
   hud.autoText.setText(drive === 'assist'
     ? (hud.compact ? 'ASSIST' : 'ASSISTANT DRIVER — AI STEERING')
     : (hud.compact ? 'AUTO' : 'AUTOPILOT — KID MODE'));
-  hud.fuelText.setText('FUEL ' + Math.round(car.fuel * 100) + '%');
-  hud.dmgText.setText('DAMAGE ' + Math.round(car.damage * 100) + '%');
-  hud.boostText.setText(boosting
-    ? 'BOOSTING — 40% FASTER'
-    : 'BOOST ' + Math.round(boost * 100) + '%');
-  hud.boostText.setColor(boosting || boost >= 1 ? '#ffd24a' : '#c8b48a');
+  hud.fuelPct.setText(Math.round(car.fuel * 100) + '%');
+  hud.dmgPct.setText(Math.round(car.damage * 100) + '%');
+  hud.boostPct.setText(Math.round(boost * 100) + '%');
+  // the BOOST word and its percentage sit ON the bar: flip them to dark ink
+  // while the bright fill is underneath, or gold-on-gold swallows them at
+  // high boost (read as "the bar renders over the label")
+  hud.boostLabel.setColor(boost > 0.22 ? '#2a1e08' : '#ffd24a');
+  hud.boostPct.setColor(
+    boost > 0.5 ? '#2a1e08'
+      : boosting ? '#ffe066' : boost >= 1 ? '#ffd24a' : '#f0e2c0');
   hud.speedText.setText(String(Math.round((player.speed || 0) * 0.35)));
 
   hud.promptText.setText(hud.prompt || '');

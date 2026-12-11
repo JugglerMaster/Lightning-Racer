@@ -43,11 +43,15 @@ function buildWorld(scene) {
   // `surface` name (ROAD_SURFACES in js/world.js), so a course file alone
   // decides what any road looks like. Light pavement goes down first and
   // asphalt on top: the loop surface wins the small overlap where a driveway
-  // mouth meets it. The fountain plaza band is skipped here — it gets drawn
-  // as a circle below.
+  // mouth meets it. The fountain plaza band — whichever fountain band holds
+  // the fountain, at any index — is skipped here; it gets drawn as a circle
+  // below.
+  const plazaBand = FOUNTAIN_ROAD.find((f) =>
+    FOUNTAIN.x >= f.x && FOUNTAIN.x <= f.x + f.w &&
+    FOUNTAIN.y >= f.y && FOUNTAIN.y <= f.y + f.h);
   for (const want of ['pavement', 'asphalt']) {
     for (const band of roadBands()) {
-      if (band === FOUNTAIN_ROAD[2]) continue;
+      if (plazaBand && band === plazaBand) continue;
       if (band.surface !== want) continue;
       scene.add.tileSprite(band.x, band.y, band.w, band.h, ROAD_SURFACES[want].tex)
         .setOrigin(0, 0).setDepth(-29).setTileScale(1 / TEX_SCALE, 1 / TEX_SCALE)
@@ -145,14 +149,20 @@ function buildWorld(scene) {
   // inner edge: rim of the loop hole, corners filleted. The rim is broken
   // where the driveways open onto the road, so no line crosses a driveway
   // mouth (path ends back at its start point, so no closePath is needed).
+  // Fountain bands break a rim the way driveways do: whichever ones touch
+  // the top/bottom inner rim get a mouth in the guide line (dust-valley's
+  // top + bottom spur). A course without fountain bands — the editor
+  // template has none — draws no spur breaks at all.
+  const spurs = FOUNTAIN_ROAD.filter((f) =>
+    !f.pad && (f.y === iy0 || (f.y < iy1 && f.y + f.h >= iy1)));
   const topDrives = DRIVEWAYS
     .filter((d) => !d.pad && d.y === iy0)
-    .concat([FOUNTAIN_ROAD[0]])
+    .concat(spurs.filter((f) => f.y === iy0))
     .sort((a, b) => a.x - b.x);
   // everything that opens onto the bottom rim (mechanic bay + fountain spur)
   const bottomDrives = DRIVEWAYS
     .filter((d) => !d.pad && d.y < iy1 && d.y + d.h >= iy1)
-    .concat([FOUNTAIN_ROAD[1]])
+    .concat(spurs.filter((f) => f.y < iy1 && f.y + f.h >= iy1))
     .sort((a, b) => a.x - b.x);
   eg.beginPath();
   eg.moveTo(ix0 + FIL, iy0);
@@ -237,13 +247,14 @@ function buildWorld(scene) {
     eg.lineBetween(d.x + d.w - 1.5, y0, d.x + d.w - 1.5, y1);
   }
 
-  // Fountain spur side lines: from the road rim to the circular plaza edge
+  // Fountain spur side lines: from the road rim to the circular plaza edge,
+  // one pair per fountain band that opens onto a rim
   const plazaR = 150;
-  for (const spur of [FOUNTAIN_ROAD[0], FOUNTAIN_ROAD[1]]) {
+  for (const spur of spurs) {
     eg.lineStyle(3, (ROAD_SURFACES[spur.surface] || ROAD_SURFACES.pavement).line, 1);
     for (const lx of [spur.x + 1.5, spur.x + spur.w - 1.5]) {
       const dx = lx - FOUNTAIN.x;
-      const dy = Math.sqrt(plazaR * plazaR - dx * dx);
+      const dy = Math.sqrt(Math.max(0, plazaR * plazaR - dx * dx));
       if (spur.y < FOUNTAIN.y) {
         eg.lineBetween(lx, iy0, lx, FOUNTAIN.y - dy);
       } else {
@@ -253,24 +264,33 @@ function buildWorld(scene) {
   }
 
   // fountain plaza (§6.1): circular plaza painted with the plaza band's
-  // surface, a stone rim, the fountain basin at its centre and shimmering
-  // water sparkles
-  const plaza = scene.add.graphics().setDepth(-28.5);
-  const plazaSurf = ROAD_SURFACES[FOUNTAIN_ROAD[2].surface] || ROAD_SURFACES.pavement;
-  plaza.fillStyle(plazaSurf.base, 1);
-  plaza.fillCircle(FOUNTAIN.x, FOUNTAIN.y, plazaR);
-  plaza.fillStyle(plazaSurf.grain, 1);
-  for (let i = 0; i < 70; i++) {
-    const a = ((i * 137) % 360) * Math.PI / 180;
-    const r = plazaR * 0.2 + plazaR * 0.75 * (((i * 61) % 100) / 100);
-    plaza.fillRect(FOUNTAIN.x + Math.cos(a) * r - 1, FOUNTAIN.y + Math.sin(a) * r - 1, 2, 2);
+  // surface, a stone rim and shimmering water sparkles. The plaza band is
+  // plazaBand (computed above); a course without one skips the painting —
+  // the basin sprite still marks the spot when the course carries a
+  // fountain, and the mode menu lives off INTERACT.fountain.
+  if (plazaBand) {
+    const plaza = scene.add.graphics().setDepth(-28.5);
+    const plazaSurf = ROAD_SURFACES[plazaBand.surface] || ROAD_SURFACES.pavement;
+    plaza.fillStyle(plazaSurf.base, 1);
+    plaza.fillCircle(FOUNTAIN.x, FOUNTAIN.y, plazaR);
+    plaza.fillStyle(plazaSurf.grain, 1);
+    for (let i = 0; i < 70; i++) {
+      const a = ((i * 137) % 360) * Math.PI / 180;
+      const r = plazaR * 0.2 + plazaR * 0.75 * (((i * 61) % 100) / 100);
+      plaza.fillRect(FOUNTAIN.x + Math.cos(a) * r - 1, FOUNTAIN.y + Math.sin(a) * r - 1, 2, 2);
+    }
+    // stone rim around the plaza edge
+    plaza.lineStyle(4, 0x8d8172, 1);
+    plaza.strokeCircle(FOUNTAIN.x, FOUNTAIN.y, plazaR - 2);
+    plaza.lineStyle(1, 0x6d6154, 0.8);
+    plaza.strokeCircle(FOUNTAIN.x, FOUNTAIN.y, plazaR - 5);
   }
-  // stone rim around the plaza edge
-  plaza.lineStyle(4, 0x8d8172, 1);
-  plaza.strokeCircle(FOUNTAIN.x, FOUNTAIN.y, plazaR - 2);
-  plaza.lineStyle(1, 0x6d6154, 0.8);
-  plaza.strokeCircle(FOUNTAIN.x, FOUNTAIN.y, plazaR - 5);
-  scene.add.image(FOUNTAIN.x, FOUNTAIN.y, 'fountain').setDepth(3).setScale(1 / TEX_SCALE);
+  // basin sprite only when the course actually carries a fountain — without
+  // one FOUNTAIN still holds the built-in dust-valley point, and drawing it
+  // would drop a phantom plaza mid-course
+  if (INTERACT.fountain || plazaBand) {
+    scene.add.image(FOUNTAIN.x, FOUNTAIN.y, 'fountain').setDepth(3).setScale(1 / TEX_SCALE);
+  }
 
   // canyon walls
   const W = WORLD.wall;
@@ -288,28 +308,41 @@ function buildWorld(scene) {
     scene.add.image(p.x, p.y, p.key).setDepth(2).setScale(1 / TEX_SCALE);
   }
 
-  // mechanic forecourt: showroom pad, bay lines, tall GARAGE sign
+  // Mechanic forecourt: showroom pad, bay lines, tall GARAGE sign — all hung
+  // off the repair building, so a course without a garage draws none of it
+  // (dust-valley's forecourt is that building plus these offsets).
   const mech = BUILDINGS.find((b) => b.repair);
-  scene.add.rectangle(mech.x, 1602, 340, 100, 0x6b5540, 0.28).setDepth(-28.6);
-  const bays = scene.add.graphics().setDepth(-28.55);
-  bays.lineStyle(1, 0xd8b84a, 0.5);
-  for (const car of PARKED_CARS) {
-    if (car.y < 1550) continue;
-    bays.lineBetween(car.x - 15, 1576, car.x - 15, 1624);
-    bays.lineBetween(car.x + 15, 1576, car.x + 15, 1624);
+  if (mech) {
+    scene.add.rectangle(mech.x, mech.y + 102, 340, 100, 0x6b5540, 0.28).setDepth(-28.6);
+    scene.add.rectangle(mech.x - 44, mech.y - 39, 4, 14, 0x3d2c22).setDepth(3);
+    scene.add.rectangle(mech.x + 44, mech.y - 39, 4, 14, 0x3d2c22).setDepth(3);
+    scene.add.image(mech.x, mech.y - 59, 'garage_sign').setDepth(3).setScale(1 / TEX_SCALE);
   }
-  scene.add.rectangle(mech.x - 44, 1461, 4, 14, 0x3d2c22).setDepth(3);
-  scene.add.rectangle(mech.x + 44, 1461, 4, 14, 0x3d2c22).setDepth(3);
-  scene.add.image(mech.x, 1441, 'garage_sign').setDepth(3).setScale(1 / TEX_SCALE);
+
+  // Showroom bays: parking stalls around the display cars — anything that
+  // isn't street-parked scenery. A course with no showroom draws no bays.
+  const display = PARKED_CARS.filter((c) => c.key !== 'parked_car');
+  if (display.length) {
+    const bays = scene.add.graphics().setDepth(-28.55);
+    bays.lineStyle(1, 0xd8b84a, 0.5);
+    for (const car of display) {
+      bays.lineBetween(car.x - 15, car.y - 24, car.x - 15, car.y + 24);
+      bays.lineBetween(car.x + 15, car.y - 24, car.x + 15, car.y + 24);
+    }
+  }
 
   // painted arrow on the bottom road pointing into the garage driveway
-  const arrow = scene.add.graphics().setDepth(-28.5);
-  arrow.fillStyle(0xd8b84a, 0.6);
-  arrow.fillTriangle(1300, 1782, 1289, 1798, 1311, 1798);
-  arrow.fillRect(1295, 1798, 10, 16);
+  if (mech) {
+    const arrow = scene.add.graphics().setDepth(-28.5);
+    arrow.fillStyle(0xd8b84a, 0.6);
+    arrow.fillTriangle(mech.x, iy1 + 32, mech.x - 11, iy1 + 48, mech.x + 11, iy1 + 48);
+    arrow.fillRect(mech.x - 5, iy1 + 48, 10, 16);
+  }
 
   // gas pump
-  scene.add.image(INTERACT.gas.x, INTERACT.gas.y, 'pump').setDepth(3).setScale(1 / TEX_SCALE);
+  if (INTERACT.gas) {
+    scene.add.image(INTERACT.gas.x, INTERACT.gas.y, 'pump').setDepth(3).setScale(1 / TEX_SCALE);
+  }
 }
 
 // ---------------------------------------------------------------- fountain plaza menu (§6.2)
@@ -556,12 +589,14 @@ function handleInteractions(scene, local, dt) {
   const interact = inp.down('interact') || inp.down('interactAlt')
     || !!(local.aiCmd && local.aiCmd.interact); // AI driver holds it at service stops
 
-  const dGas = Math.hypot(px - INTERACT.gas.x, py - INTERACT.gas.y);
-  const dMech = Math.hypot(px - INTERACT.mechanic.x, py - INTERACT.mechanic.y);
-  const dBurger = Math.hypot(px - INTERACT.burger.x, py - INTERACT.burger.y);
-  const nearGas = dGas < INTERACT.gas.r;
-  const nearMech = dMech < INTERACT.mechanic.r;
-  const nearBurger = dBurger < INTERACT.burger.r;
+  // Services a course carries are optional: a missing pump/shop/counter is
+  // simply never near, rather than a crash inside the update loop
+  const dGas = INTERACT.gas ? Math.hypot(px - INTERACT.gas.x, py - INTERACT.gas.y) : Infinity;
+  const dMech = INTERACT.mechanic ? Math.hypot(px - INTERACT.mechanic.x, py - INTERACT.mechanic.y) : Infinity;
+  const dBurger = INTERACT.burger ? Math.hypot(px - INTERACT.burger.x, py - INTERACT.burger.y) : Infinity;
+  const nearGas = dGas < (INTERACT.gas ? INTERACT.gas.r : 0);
+  const nearMech = dMech < (INTERACT.mechanic ? INTERACT.mechanic.r : 0);
+  const nearBurger = dBurger < (INTERACT.burger ? INTERACT.burger.r : 0);
 
   const binds = DustKeys.bindsFor(local.seat);
   const interactName = prettyKeyName(binds.interact.code);
@@ -571,7 +606,8 @@ function handleInteractions(scene, local, dt) {
 
   // Fountain plaza (§6.2): proximity opens the mode menu and 1-4 become its
   // selectors, so the car-switch press drain must not run near the fountain
-  const nearFountain = Math.hypot(px - FOUNTAIN.x, py - FOUNTAIN.y) < INTERACT.fountain.r;
+  const nearFountain = !!INTERACT.fountain &&
+    Math.hypot(px - FOUNTAIN.x, py - FOUNTAIN.y) < INTERACT.fountain.r;
   if (nearFountain) {
     updateFountainMenu(scene, local, dt, speed, hud);
     return;
@@ -602,7 +638,7 @@ function handleInteractions(scene, local, dt) {
   // empty tank away from the pump: free tow back to the gas station
   // (soft-fail recovery). Checked before the shop/burger branches so a car
   // that ran dry while parked at a building can still call the tow.
-  if (car.fuel <= 0 && speed < 10) {
+  if (INTERACT.gas && car.fuel <= 0 && speed < 10) {
     if (interact) {
       player.towTimer += dt;
       const pct = Math.min(100, Math.round((player.towTimer / 2) * 100));
@@ -750,9 +786,9 @@ class DustValleyScene extends Phaser.Scene {
     this.gateFx = GATE_LINES.map((ln, i) => {
       const gfx = this.add.graphics().setDepth(2).setVisible(false);
       if (i > 0) {
-        gfx.lineStyle(5, 0xf0e2c0, 0.14);          // soft halo
+        gfx.lineStyle(5, 0xffe066, 0.16);          // soft halo
         gfx.lineBetween(ln.x1, ln.y1, ln.x2, ln.y2);
-        gfx.lineStyle(2.5, 0xf0e2c0, 0.85);        // crisp core
+        gfx.lineStyle(2.5, 0xffe066, 0.85);        // crisp gold core
         gfx.lineBetween(ln.x1, ln.y1, ln.x2, ln.y2);
       }
       return gfx;
@@ -1032,6 +1068,44 @@ class DustValleyScene extends Phaser.Scene {
     }
     net.on('offline', () => this.onNetOffline(seat));
     if (seat === 0) net.on('offline-mode', () => this.enterOfflineMode());
+    // admin channel (§16): the marshal dock handles admin_ack/admin_error/
+    // admin_note (js/admin.js); this seat applies state directives —
+    // admin_apply writes the roster + car position, force_drive flips the
+    // driver mode the way the bind panel's cycle button would
+    net.on('admin-message', (msg) => this.onAdminMessage(seat, msg));
+  }
+
+  onAdminMessage(seat, msg) {
+    const local = this.locals[seat];
+    if (!local) return;
+    if (msg.t === 'admin_apply') {
+      const roster = local.roster;
+      if (!roster) return;
+      // fuel/damage/boost live on the roster entry for the seat's car; the
+      // marshal may have set any of them, so clamp whatever arrives
+      const car = roster[local.current];
+      if (car) {
+        if (Number.isFinite(msg.fuel)) car.fuel = Phaser.Math.Clamp(msg.fuel, 0, 1);
+        if (Number.isFinite(msg.damage)) car.damage = Phaser.Math.Clamp(msg.damage, 0, 1);
+        if (Number.isFinite(msg.boost)) car.boost = Phaser.Math.Clamp(msg.boost, 0, 1);
+      }
+      if (Number.isFinite(msg.x) && Number.isFinite(msg.y)) {
+        const player = local.player;
+        player.container.x = msg.x;
+        player.container.y = msg.y;
+        player.vx = 0;
+        player.vy = 0;
+      }
+      return;
+    }
+    if (msg.t === 'force_drive') {
+      const mode = msg.mode;
+      if (mode !== 'manual' && mode !== 'assist' && mode !== 'kid') return;
+      window.DustHandling.setMode(seat, mode);
+      // keep the on-screen bind panel in step with the forced mode
+      if (typeof renderBindsPanel === 'function') renderBindsPanel();
+      return;
+    }
   }
 
   onNetBlast(msg) {
@@ -1046,7 +1120,7 @@ class DustValleyScene extends Phaser.Scene {
     // the shooter already saw its own burst at detonate time — only emit the
     // visual here for everyone else
     const mine = this.locals.some((l) => l.net && l.net.playerId === msg.by);
-    if (!mine && this.blastBurst) this.blastBurst.emitParticleAt(x, y, 20);
+    if (!mine) blastBurstFx(this, x, y);
     // §13: a remote blast booms too, placed like a relayed crash — the
     // shooter's own boom already played at its detonate time
     if (!mine && window.DustAudio && DustAudio.boom) {
@@ -1848,6 +1922,16 @@ async function bootGame() {
     applyCourse(parsed);
   } catch (err) {
     console.warn(`[course] assets/courses/${file} unavailable, using built-in constants:`, err);
+  }
+  // HUD pixel font (js/hud.js): load RacerHud before the first scene so every
+  // canvas text object rasterizes with it from frame one. On failure the style
+  // chain falls back to monospace — same layout, slightly softer glyphs.
+  try {
+    const face = new FontFace('RacerHud', "url(assets/fonts/PressStart2P-Regular.ttf)");
+    await face.load();
+    document.fonts.add(face);
+  } catch (err) {
+    console.warn('[hud] RacerHud font unavailable, falling back to monospace:', err);
   }
   window.dustValley = new Phaser.Game(config);
 }

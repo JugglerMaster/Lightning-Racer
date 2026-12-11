@@ -77,11 +77,48 @@ export function tire(color = TIRE, radius = WHEEL_R, width = WHEEL_W, segments =
   return paint(new THREE.CylinderGeometry(radius, radius, width, segments).rotateZ(Math.PI / 2), color);
 }
 
+/** A treaded tyre: the same silhouette as tire(), but the tread surface is
+ *  built as circumferential lug bands -- rib / groove / base / groove per
+ *  `lugs` lugs, with a rib centred at the top of the tyre -- so the top-down
+ *  bakes (tools/bake-car-sprites.mjs) read as tread instead of a flat colour
+ *  band. Each band is its own partial cylinder (crisp colour edges through
+ *  the bake's box filter, no vertex-colour smear) painted like the rest of
+ *  the kit, so the result merges with slab()/rbox() parts. The bands run
+ *  across the tyre (perpendicular to the rolling direction), which is what
+ *  shows in a top view; the cap faces sit edge-on to that view and never
+ *  read. */
+export function treadTire(color = TIRE, radius = WHEEL_R, width = WHEEL_W, lugs = 8) {
+  const D = (Math.PI * 2) / lugs; // one lug of circumference
+  // [phi0, phi1, hex] within one lug; phi = 0 is the tyre top, the pattern
+  // is symmetric about it (rib centred on the top, grooves flanking it)
+  const bands = [
+    [-0.12 * D, 0.12 * D, '#454545'],
+    [0.12 * D, 0.30 * D, '#171717'],
+    [0.30 * D, 0.70 * D, color],
+    [0.70 * D, 0.88 * D, '#171717'],
+  ];
+  const geos = [];
+  for (let k = 0; k < lugs; k++) {
+    const phiC = k * D; // this lug's centre (rib sits here)
+    for (const [a, b, hex] of bands) {
+      // CylinderGeometry runs theta around +Y before rotateZ(pi/2), which
+      // maps theta -> phi as phi = pi/2 - theta: thetaStart/Length mirror
+      const g = new THREE.CylinderGeometry(
+        radius, radius, width, 2, 1, false,
+        Math.PI / 2 - (phiC + b), b - a,
+      ).rotateZ(Math.PI / 2);
+      geos.push(paint(g, hex));
+    }
+  }
+  return merge(geos);
+}
+
 /** The four wheels as named groups at the given axle z positions; add them to the root.
  *  opts.x sets the track (wheel-centre |x|), opts.front / opts.rear set per-axle
- *  { r, w } so each car family can carry its own rubber: slim fronts + wide rear
- *  slicks for the racers, tall off-road rubber for the jeep, small tucked wheels
- *  for the sedan. Defaults are the original shared tyre at the shared track. */
+ *  { r, w } so a car family can carry its own rubber: tall off-road tyres for
+ *  the jeep, big pickup rubber for Ridge. Defaults are the original shared tyre
+ *  at the shared track -- the 22 px sprite rim lands at x + w/2 = 0.99 m, flush
+ *  with the crop, so the bake never squashes the body sideways. */
 export function wheels(mat, zFront, zRear, opts = {}) {
   const x = opts.x ?? WHEEL_X;
   const groups = [];

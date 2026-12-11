@@ -77,8 +77,10 @@ function trafficBrainUpdate(ai, scene, traffic, dt) {
   const x = ai.container.x;
   const y = ai.container.y;
   const speed = ai.speed || 0;
-  const dGas = Math.hypot(x - INTERACT.gas.x, y - INTERACT.gas.y);
-  const dMech = Math.hypot(x - INTERACT.mechanic.x, y - INTERACT.mechanic.y);
+  // Services are optional per course: a missing pump / shop reads as Infinity
+  // so its errand never triggers, instead of crashing the brain every frame
+  const dGas = INTERACT.gas ? Math.hypot(x - INTERACT.gas.x, y - INTERACT.gas.y) : Infinity;
+  const dMech = INTERACT.mechanic ? Math.hypot(x - INTERACT.mechanic.x, y - INTERACT.mechanic.y) : Infinity;
   b.servicing = false;
 
   // Service stops come from the road graph; a map without a pump / garage
@@ -100,7 +102,10 @@ function trafficBrainUpdate(ai, scene, traffic, dt) {
         b.goal = gasStop ? gasStop.name : null;
         b.route = null;
       }
-    } else if (b.mode !== 'tow') {
+    } else if (b.mode !== 'tow' && aiServiceStop('refuel')) {
+      // tow needs a pump to land at (this brain teleports the car itself —
+      // unlike the player autopilot, which waits for the game's tow); a
+      // course without one simply strands the dry car instead of crashing
       b.mode = 'tow';
       b.towTimer = 0;
     }
@@ -147,6 +152,13 @@ function trafficBrainUpdate(ai, scene, traffic, dt) {
         b.towTimer += dt;
         if (b.towTimer >= TRAF_TOW_HOLD) {
           const pump = aiServiceStop('refuel');
+          if (!pump) {
+            // the pump vanished mid-tow — drop the errand rather than deref
+            b.mode = 'patrol';
+            b.goal = null;
+            ai.cap = 1;
+            break;
+          }
           ai.container.x = pump.x;
           ai.container.y = pump.y;
           // face away from the road the errand edge came in on (the fixed
@@ -169,6 +181,14 @@ function trafficBrainUpdate(ai, scene, traffic, dt) {
     case 'refuel':
     case 'repair': {
       const stop = aiServiceStop(b.mode);
+      if (!stop) {
+        // this course carries no service for the errand — give up on it
+        b.mode = 'patrol';
+        b.route = null;
+        b.goal = null;
+        b.postService = null;
+        break;
+      }
       const done = b.mode === 'refuel' ? ai.fuel >= 0.999 : ai.damage <= 0.004;
       if (done) {
         // Serviced: rejoin the patrol loop via the road graph's exit route —
