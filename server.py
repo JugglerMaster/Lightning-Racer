@@ -1478,8 +1478,9 @@ class Game:
         self.pairs: dict[str, dict[str, float]] = {}
         self.crash_queue: list[tuple[float, float, float, str]] = []
 
-        # ---- fountain plaza mode state (§6.2-6.5) ----
-        # None | 'race' | 'tag'; phase: stage / countdown / racing / results
+        # ---- fountain plaza mode state (§6.2-6.5, §14) ----
+        # None | 'race' | 'tag' | 'dance'; phase: stage / countdown / racing
+        # (dance goes straight to 'racing' — no staging, no laps)
         self.mode: str | None = None
         self.mode_phase: str | None = None
         self.mode_at = 0.0          # monotonic time the mode started
@@ -1563,6 +1564,8 @@ class Game:
             data["phase"] = self.mode_phase
             if self.mode == "tag":
                 data["it"] = self.it
+            elif self.mode == "dance":
+                pass  # §14: dance carries no extra state — the flag is all
             else:
                 data["stageSlots"] = self.stage_slot_payload()
                 if self.mode_phase == "countdown":
@@ -1731,6 +1734,17 @@ class Game:
             "it": self.it,
         })
 
+    async def _start_dance(self, now: float):
+        """§14 DANCE: the fountain party. No staging, no countdown, no laps
+        and no 2-player minimum — the mode is a single on/off flag the whole
+        room shares, and it ends only when someone at the fountain presses
+        STOP (or DANCE again, which the client maps to stop)."""
+        self.stage_slots = {}
+        self.mode = "dance"
+        self.mode_phase = "racing"
+        self.mode_at = now
+        await self.broadcast_msg({"t": "mode", "mode": "dance", "phase": "racing"})
+
     async def _end_mode(self, now: float):
         self.mode = None
         self.mode_phase = None
@@ -1751,6 +1765,8 @@ class Game:
             await self._start_race(now)
         elif self.mode == "tag":
             await self._start_tag(now)
+        # dance has nothing to restart — it's already running and ends only
+        # via stop, so RESTART during a dance is a no-op
 
     async def handle_mode(self, player: Player, data):
         """{t:'mode', action:'start'|'stop'|'restart', mode} from the fountain."""
@@ -1770,6 +1786,8 @@ class Game:
                 await self._start_race(now)
             elif mode == "tag":
                 await self._start_tag(now)
+            elif mode == "dance":
+                await self._start_dance(now)
         elif action == "stop":
             if self.mode is not None:
                 await self._end_mode(now)
@@ -2107,7 +2125,9 @@ class Game:
         contacts."""
         if self.mode is None:
             return
-        if len(self.joined_players()) < 2:
+        # §14: dance runs with anyone joined — the <2 auto-end below is for
+        # the competitive modes only
+        if self.mode != "dance" and len(self.joined_players()) < 2:
             # not enough drivers left — free roam again
             await self._end_mode(now)
             return

@@ -80,6 +80,7 @@ another agent's server.
 | 8233 | gust probe | dedicated isolation server (fuel-probe errands pollute the shared world), auto-started/stopped per run |
 | 8234 | checkpoint-pointer probe | dedicated server (a race needs >=2 players and mode start is global state), auto-started/stopped per run |
 | 8235 | sound probe | dedicated server (remote-sound assertions need a private two-tab world), auto-started/stopped per run |
+| 8237 | dance probe | dedicated server (dance state is per-world and a sibling race/tag would block the start), auto-started/stopped per run |
 
 ## Adding a new car — checklist
 

@@ -392,6 +392,10 @@ function updateHud(hud, local, traffic, dt, remotes, netInfo) {
       hud.tagText
         .setText('IT — ' + String(name).toUpperCase())
         .setVisible(true);
+    } else if (info && info.kind === 'dance') {
+      // §14: the party banner — no standings, no timer, just the flag. The
+      // strobe and roof lamps carry the visuals; this is the only readout.
+      hud.tagText.setText('DANCE MODE').setVisible(true);
     }
 
     // 3-2-1 countdown, then the GO flash (§6.3)

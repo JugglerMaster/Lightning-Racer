@@ -1371,7 +1371,7 @@ Double-check every car and every ability has a sound, and that sounds play
 
 ---
 
-## 14. Dance mode — the fountain party `[ ]`
+## 14. Dance mode — the fountain party `[x]`
 
 A new fountain menu entry (**5 DANCE**): a global party mode. Disco music,
 one big strobe above the fountain, red emergency-style lights above every
@@ -1406,14 +1406,50 @@ player, high turning speed, and everyone drives on dirt at max speed.
   fuel still burns and the pump still works (the errand brains are
   untouched).
 
-### Open questions (need user input)
+### Open questions — resolved (defaults, 2026-12-11)
 
-- Solo allowed, or 2+ drivers like race / tag? (Lean solo-OK — it's a toy
-  mode.)
-- Auto-end after N minutes, or only manual STOP / DANCE toggle?
-- "Dirt at max speed" = no terrain penalty + max top speed (the interpretation
-  above), or literally force every car's handling onto the dirt profile?
-- Strobe colour: white pulse or colour-cycling disco?
+- **Solo allowed** — the party needs no second driver. The server starts a
+  dance with anyone joined (`update_mode` skips the `<2` auto-end for dance),
+  and the fountain menu never shows the solo driver `NEED 2+ DRIVERS` for the
+  DANCE or STOP entries — a solo dancer must always be able to start AND end
+  the party.
+- **Manual stop only** — no auto-end timer. DANCE again (the menu maps the
+  entry to `stop` while dancing) or the STOP entry ends it; so does a dropped
+  connection (`enterOfflineMode` stops the music).
+- **"Dirt at max speed"** = no sand penalty + the top-speed cap lifted to the
+  car's raw maximum (damage stoppers included) — the same exemption shape as
+  `charging`. No forced dirt handling profile.
+- **Colour-cycling disco strobe** — one additive glow sprite over the basin,
+  pulsing on the 124 BPM beat and cycling hue over 8 bars.
+
+### As built
+
+- **Server**: `dance` joins `race`/`tag` in the mode state. `_start_dance`
+  broadcasts `{t:'mode', mode:'dance', phase:'racing'}` — no staging slots, no
+  countdown, no player minimum; mid-join handoff carries the flag; RESTART
+  during a dance is a no-op (the mode ends only via stop).
+- **Menu**: fifth entry `5 DANCE` (index 4) in `FM_LABELS` + both HTML files;
+  touch relabel `DNC`; keys 1-5 select, key 6 drains. The STOP entry moved
+  ahead of the `online < 2` gate so solo works for both off switches.
+- **Music**: `DustAudio.startMusic()`/`stopMusic()` — procedural ~124 BPM
+  disco loop (four-on-the-floor kick, off-beat hats, clap on 2/4, octave-
+  jumping synth bass, 16th arpeggio through a filter-wobble LFO; chords
+  Am–F–C–G over 4 bars) driven by a look-ahead scheduler off the audio clock.
+  Routed through a dedicated bus into the compressor so mute applies; ducks
+  and resyncs when the tab is hidden. Every client runs its own copy off the
+  mode message — no sync packets.
+- **Visuals**: `updateDanceFx` (js/main.js) paints the fountain strobe and a
+  red ADD-blend roof lamp above every car — local seats directly, remotes via
+  `remotes.danceLights()` (lazy per-player circles, 4 Hz flash) — all pure
+  client render from mode state + the local clock.
+- **Handling** (`updatePlayer`): `dancing` lifts the sand penalty (with the
+  `charging`/`flying` exemptions), skips both damage top-speed stoppers, and
+  multiplies turn authority ×2.5 on top of the brake-slide bonus. Abilities,
+  AI traffic and the fuel errand are untouched.
+- **Probe**: `tests/dance-probe.spec.js` (dedicated server :8237, one tab) —
+  solo menu start, banner, music flag, strobe + lamp, seeded sand runs
+  (cap 350 vs 192.5, terminal climb, 2.5x turn carve), DANCE-again stop,
+  menu restart, STOP-entry stop.
 
 ---
 
@@ -1670,8 +1706,9 @@ proper, authenticated command set.
     top-row wrap/reshape + contrast)
 14. ~~**12 checkpoint pointer**~~ — done (two-tab probe, dedicated :8234)
 15. ~~**13 sounds audit**~~ — done (ability-sound gaps + remote-sound probe)
-16. **14 dance mode** — fountain party mode (music / strobe / lights /
-    handling); resolve the open questions before starting
+16. ~~**14 dance mode**~~ — done (fountain party: solo-OK server flag, 5 DANCE
+     entry + DANCE-again/STOP off switches, procedural disco loop, strobe +
+     red roof lamps, sand/no-cap/×2.5-turn handling; dedicated :8237 probe)
 17. **15 map creator** — ~~Phase 1~~ done (registry + rooms + map list at
     join — shipped, verified), then the grid editor, then publish validation
 18. ~~**16 server admin tools**~~ — done (marshal dock: password lock, kick /

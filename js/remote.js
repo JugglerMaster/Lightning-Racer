@@ -56,6 +56,9 @@ function createRemoteManager(scene) {
       // timers; snapTimer suppresses effects right after a respawn teleport
       sk: false, dmg: 0, ab: false,
       dustTimer: 0, skidTimer: 0, smokeTimer: 0, snapTimer: 0,
+      // DANCE (§14): the red roof lamp — lazy created on the first dance,
+      // shown only while the mode is up (the update loop flips it at 4 Hz)
+      light: null,
       // GUST cloud line (§7): the baked 44x128 cloud riding a remote
       // Sparkle's nose — lazy created on the first gusting window, shown
       // only while the ab flag is up (mirrors the local car in cars.js)
@@ -444,6 +447,28 @@ function createRemoteManager(scene) {
     return [...players.values()].map((p) => ({ id: p.id, x: p.x, y: p.y, name: p.name }));
   }
 
+  // DANCE (§14): red roof lamps over every remote car — the same 4 Hz
+  // police-style flash the local seats get, so the dance floor reads the
+  // same from every tab. Lamps are lazy-created on the first dance frame
+  // (nobody pays for them otherwise) and ride the car container.
+  function danceLights(on, t) {
+    const lit = on && Math.floor(t * 4) % 2 === 0;
+    for (const entity of players.values()) {
+      if (on && !entity.light) {
+        entity.light = scene.add.circle(0, -24, 5, 0xff2d20, 1)
+          .setBlendMode(Phaser.BlendModes.ADD);
+        entity.container.add(entity.light);
+      }
+      if (entity.light) entity.light.setVisible(lit);
+    }
+  }
+
+  // DANCE (§14): every remote car's position for the lamp sweep in
+  // main.js — local seats are appended by the caller
+  function danceList() {
+    return [...players.values()].map((p) => ({ x: p.container.x, y: p.container.y }));
+  }
+
   function aiDots() {
     return [...ai.values()].map((a) => ({ x: a.x, y: a.y }));
   }
@@ -504,6 +529,8 @@ function createRemoteManager(scene) {
     aiBoxes,
     playerBoxes,
     gustList,
+    danceLights,
+    danceList,
     clear,
     get playerCount() { return players.size; },
     get aiCount() { return ai.size; },

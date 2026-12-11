@@ -351,6 +351,11 @@ function updatePlayer(scene, local, dt) {
   // GUST surge window (§7, Sparkle): the 1.2 s abilityActive right after
   // firing — top speed and accel pick up the burst multipliers below
   const gusting = player.abilityActive > 0 && car.ability && car.ability.kind === 'gust';
+  // DANCE (§14): the fountain party is on. Handling loosens for every seat —
+  // turn rate climbs 2.5x, the sand penalty lifts and the top-speed cap rises
+  // to the car's raw maximum (damage stoppers included, mirroring how CHARGE
+  // ignores the terrain). Abilities stay fully usable; AI traffic is untouched.
+  const dancing = !!scene.modeInfo && scene.modeInfo.kind === 'dance';
   // Boulder's static scoop (§6.6): the fixed blade rides the nose only while
   // CHARGE is up and is gone the instant the charge ends — no particles
   player.scoop.setVisible(charging);
@@ -401,16 +406,20 @@ function updatePlayer(scene, local, dt) {
   let accel = car.accel;
   let grip = car.grip;
   // airborne Blaze skips the sand penalty entirely (§9): dirt never touches
-  // a flying car's speed
-  if (terrain === 'sand' && !charging && !flying) {
+  // a flying car's speed — and neither does it touch a dancer (§14)
+  if (terrain === 'sand' && !charging && !flying && !dancing) {
     maxSpeed *= car.sandSpeed;
     grip *= car.sandGrip;
   }
   const dmg = car.damage;
-  maxSpeed *= 1 - dmg * 0.30;
-  // the last 10% of the damage bar costs an extra 20% of top speed
-  const critical = Phaser.Math.Clamp((dmg - 0.9) / 0.1, 0, 1);
-  maxSpeed *= 1 - critical * 0.20;
+  // DANCE (§14): the party cap is the car's raw maximum — damage stoppers
+  // step aside while the music plays (they bite again the moment it stops)
+  if (!dancing) {
+    maxSpeed *= 1 - dmg * 0.30;
+    // the last 10% of the damage bar costs an extra 20% of top speed
+    const critical = Phaser.Math.Clamp((dmg - 0.9) / 0.1, 0, 1);
+    maxSpeed *= 1 - critical * 0.20;
+  }
   // FLIGHT (§9, Blaze): the sky is clean air — terrain and damage never touch
   // a flyer's top speed, and the 30% bonus makes the arc a real escape
   if (flying) maxSpeed = car.maxSpeed * FLIGHT_SPEED_BONUS;
@@ -535,9 +544,11 @@ function updatePlayer(scene, local, dt) {
     // lerp from the dulled rate to 1.0 (never sharper than the old constant);
     // SILK RIDE corners at the full turn rate — no speed dulling at all.
     // The brake slide multiplies turn authority: a tighter turning radius
-    // than steering alone can give at any speed — a boost, not a spin
+    // than steering alone can give at any speed — a boost, not a spin.
+    // DANCE (§14) adds its own 2.5x on top: the floor is greased
     const turnMul = (silk ? 1 : speedDull + charge * (1 - speedDull))
-      * (sliding ? 1.25 : 1);
+      * (sliding ? 1.25 : 1)
+      * (dancing ? 2.5 : 1);
     player.heading += steer * car.turn * sens * Math.min(1, speedAbs / 90) * turnMul * dir * dt;
   } else {
     player.steerHold = 0;

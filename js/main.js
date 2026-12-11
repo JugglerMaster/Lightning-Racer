@@ -347,15 +347,16 @@ function buildWorld(scene) {
 
 // ---------------------------------------------------------------- fountain plaza menu (§6.2)
 
-const FM_LABELS = ['RACE', 'TAG', 'STOP', 'RESTART'];
+const FM_LABELS = ['RACE', 'TAG', 'STOP', 'RESTART', 'DANCE'];
 
 // the touch overlay's 1-6 buttons double as menu selectors while the panel
 // is open — relabel them so the mapping is obvious on a phone. The fountain
-// menu keeps 1-4 mode selectors; the fifth and sixth buttons go inert (blank)
-// while the panel is open, and their presses are drained in updateFountainMenu
+// menu keeps 1-5 mode selectors (DANCE joined in §14); the sixth button goes
+// inert (blank) while the panel is open and its presses are drained in
+// updateFountainMenu
 function relabelTouchCars(open) {
   if (!document.documentElement.classList.contains('touch-mode')) return;
-  const labels = open ? ['RACE', 'TAG', 'STOP', 'RST', '', ''] : ['1', '2', '3', '4', '5', '6'];
+  const labels = open ? ['RACE', 'TAG', 'STOP', 'RST', 'DNC', ''] : ['1', '2', '3', '4', '5', '6'];
   for (let i = 0; i < 6; i++) {
     const el = document.querySelector('[data-touch="car' + (i + 1) + '"]');
     if (el) el.textContent = labels[i];
@@ -516,18 +517,17 @@ function updateFountainMenu(scene, local, dt, speed, hud) {
     relabelTouchCars(true);
   }
 
-  // keys 1-4 select menu items — the shop's press-drain is skipped while the
+  // keys 1-5 select menu items — the shop's press-drain is skipped while the
   // menu is open, so these presses arrive here
-  const carKeys = ['car1', 'car2', 'car3', 'car4'];
+  const carKeys = ['car1', 'car2', 'car3', 'car4', 'car5'];
   for (let i = 0; i < carKeys.length; i++) {
     if (inp.pressed(carKeys[i]) && local.fmSel !== i) {
       local.fmSel = i;
       if (window.DustAudio) DustAudio.blip(560 + i * 70, { level: 0.14, duration: 0.05 });
     }
   }
-  // the fifth and sixth keys aren't menu selectors — drain them so the
-  // presses can't leak out and swap cars the moment the menu closes
-  inp.pressed('car5');
+  // the sixth key isn't a menu selector — drain it so the press can't leak
+  // out and swap cars the moment the menu closes
   inp.pressed('car6');
 
   const binds = DustKeys.bindsFor(local.seat);
@@ -539,7 +539,31 @@ function updateFountainMenu(scene, local, dt, speed, hud) {
 
   let hint;
   let canActivate = false;
-  if (online < 2) {
+  const dancing = modeActive && scene.modeInfo.kind === 'dance';
+  if (sel === 2) {
+    // STOP ends whatever is running — and unlike starting a mode it never
+    // needed a second driver: a solo dancer must always be able to call the
+    // party off (§14), so it sits ahead of the online gate
+    if (!stopped) {
+      hint = 'STOP AT THE PLAZA';
+    } else if (!modeActive) {
+      hint = 'NO MODE RUNNING';
+    } else {
+      hint = 'PRESS ' + interactName + ' — STOP';
+      canActivate = true;
+    }
+  } else if (sel === 4) {
+    // DANCE (§14) is the one mode that works solo — the party needs no second
+    // driver — and pressing DANCE again ends it
+    if (!stopped) {
+      hint = 'STOP AT THE PLAZA';
+    } else if (modeActive && !dancing) {
+      hint = 'MODE ALREADY RUNNING';
+    } else {
+      hint = 'PRESS ' + interactName + (dancing ? ' — END DANCE' : ' — DANCE');
+      canActivate = true;
+    }
+  } else if (online < 2) {
     // MP-only: a solo driver at the fountain gets the refusal, not a mode
     hint = 'NEED 2+ DRIVERS';
   } else if (!stopped) {
@@ -565,9 +589,14 @@ function updateFountainMenu(scene, local, dt, speed, hud) {
     renderFountainMenu(scene);
     const net = local.net;
     if (net) {
+      // sel 4 (DANCE) doubles as the off switch: pressing it while the party
+      // is up sends stop, same as the STOP entry (§14)
+      const action = sel === 2 ? 'stop'
+        : sel === 3 ? 'restart'
+          : sel === 4 ? (dancing ? 'stop' : 'start') : 'start';
       net.sendMode(
-        sel === 2 ? 'stop' : sel === 3 ? 'restart' : 'start',
-        sel === 0 ? 'race' : sel === 1 ? 'tag' : null
+        action,
+        sel === 0 ? 'race' : sel === 1 ? 'tag' : sel === 4 ? 'dance' : null
       );
     }
     if (window.DustAudio) DustAudio.blip(880, { level: 0.3, duration: 0.2 });
@@ -832,6 +861,24 @@ class DustValleyScene extends Phaser.Scene {
     }
     this.cpPointers = [];
     this.goFlash = 0;
+
+    // §14 DANCE strobe: a soft radial glow over the fountain basin, generated
+    // here (same reason as cpArrow — no new asset file) and tinted per frame
+    // by the colour cycle. Hidden until a dance is up.
+    if (!this.textures.exists('danceGlow')) {
+      const size = 128;
+      const tex = this.textures.createCanvas('danceGlow', size, size);
+      const c = tex.context;
+      const grad = c.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+      grad.addColorStop(0, 'rgba(255,255,255,0.95)');
+      grad.addColorStop(0.35, 'rgba(255,255,255,0.4)');
+      grad.addColorStop(1, 'rgba(255,255,255,0)');
+      c.fillStyle = grad;
+      c.fillRect(0, 0, size, size);
+      tex.refresh();
+    }
+    this.danceGlow = this.add.image(FOUNTAIN.x, FOUNTAIN.y, 'danceGlow')
+      .setDepth(6).setBlendMode(Phaser.BlendModes.ADD).setVisible(false);
 
     // warm golden-hour wash over the world, under the HUD. One rect per seat
     // viewport: camera zoom pivots about each viewport's centre, so a single
@@ -1163,8 +1210,8 @@ class DustValleyScene extends Phaser.Scene {
 
   // ------------------------------------------------- fountain mode state (§6.2–6.5)
 
-  // {mode:'race'|'tag', phase} — the server never sends a null mode; endings
-  // come as 'modeEnd'
+  // {mode:'race'|'tag'|'dance', phase} — the server never sends a null mode;
+  // endings come as 'modeEnd'
   onNetMode(msg) {
     if (!msg || !msg.mode) { this.onNetModeEnd(); return; }
     if (msg.mode === 'tag') {
@@ -1182,6 +1229,19 @@ class DustValleyScene extends Phaser.Scene {
       renderRaceResults(this);
       // staging slots arrive in the 'stage' message that follows; phase
       // changes here must not disturb the armed convoy drivers
+    } else if (msg.mode === 'dance') {
+      // §14: the fountain party — no staging, no countdown, no laps, just the
+      // flag. The disco loop starts here on every client off its own clock.
+      this.modeInfo = { kind: 'dance', phase: msg.phase || 'racing' };
+      this.tagIt = null;
+      this.raceSlots = null;
+      this.raceTotal = 0;
+      this.countdown = null;
+      this.goFlash = 0;
+      this.raceResults = null;
+      renderRaceResults(this);
+      for (const local of this.locals) this.disarmStaging(local);
+      if (window.DustAudio) DustAudio.startMusic();
     }
     this.updateGateFx();
   }
@@ -1269,6 +1329,9 @@ class DustValleyScene extends Phaser.Scene {
     }
     renderRaceResults(this);
     this.updateGateFx();
+    // §14: the party's over — fade the disco loop out (strobe and roof lamps
+    // follow modeInfo on the next frame)
+    if (window.DustAudio) DustAudio.stopMusic();
     if (window.DustAudio) DustAudio.blip(392, { level: 0.2, duration: 0.25 });
   }
 
@@ -1326,6 +1389,40 @@ class DustValleyScene extends Phaser.Scene {
     if (this.gateGantry) this.gateGantry.setVisible(on);
     if (on) this.drawGantry();
     if (!on && this.gatePulse) this.gatePulse.clear();
+  }
+
+  // §14 DANCE visuals: the fountain strobe and the red roof lamps over every
+  // car. Pure client render — mode state plus the local clock, so every tab
+  // paints the same beat without a sync packet. The strobe pulses on the 124
+  // BPM beat (the same rate the disco loop runs at) and cycles colour slowly;
+  // the lamps flash police-style at 4 Hz.
+  updateDanceFx(time) {
+    const dancing = !!this.modeInfo && this.modeInfo.kind === 'dance';
+    const t = time / 1000;
+    if (this.danceGlow) {
+      this.danceGlow.setVisible(dancing);
+      if (dancing) {
+        const beat = t * (124 / 60);
+        const pulse = 1 - (beat % 1);          // sharp attack, smooth decay
+        const hue = (beat * 0.125) % 1;        // full colour cycle every 8 bars
+        this.danceGlow.setScale(2.4 + pulse * 1.4);
+        this.danceGlow.setAlpha(0.22 + pulse * 0.45);
+        this.danceGlow.setTint(Phaser.Display.Color.HSLToColor(hue, 0.9, 0.62).color);
+      }
+    }
+    if (this.remotes) this.remotes.danceLights(dancing, t);
+    // local seats get the same lamp — lazy circles riding above each car
+    const lit = Math.floor(t * 4) % 2 === 0;
+    for (const local of this.locals) {
+      if (!local.danceLight) {
+        local.danceLight = this.add.circle(0, 0, 5, 0xff2d20, 1)
+          .setDepth(13).setBlendMode(Phaser.BlendModes.ADD);
+      }
+      const p = local.player;
+      local.danceLight
+        .setPosition(p.container.x, p.container.y - 26)
+        .setVisible(dancing && lit);
+    }
   }
 
   // the gantries (§6.4 rework): one post pair per gate on the snapped line's
@@ -1666,6 +1763,16 @@ class DustValleyScene extends Phaser.Scene {
         if (convoy) this.armStaging(l);
         else this.disarmStaging(l);
       }
+    } else if (msg.mode === 'dance') {
+      // §14: joining mid-party picks up the flag and starts the disco loop
+      this.modeInfo = { kind: 'dance', phase: msg.phase || 'racing' };
+      this.tagIt = null;
+      this.raceSlots = null;
+      this.raceTotal = 0;
+      this.raceResults = null;
+      renderRaceResults(this);
+      for (const l of this.locals) this.disarmStaging(l);
+      if (window.DustAudio) DustAudio.startMusic();
     }
     this.updateGateFx();
 
@@ -1806,6 +1913,8 @@ class DustValleyScene extends Phaser.Scene {
     renderRaceResults(this);
     for (const local of this.locals) this.disarmStaging(local);
     this.updateGateFx();
+    // §14: a dropped connection ends the party too — no modeEnd is coming
+    if (window.DustAudio) DustAudio.stopMusic();
     // clicking "play offline instead" drops straight into the game — the old
     // flow left the player staring at the title screen waiting for an
     // ENTER/SPACE press that the focused name input could swallow
@@ -1904,6 +2013,7 @@ class DustValleyScene extends Phaser.Scene {
     this.updateRaceFx();
     this.drawGantry();
     this.updateRaceBeeps();
+    this.updateDanceFx(time);
     if (!this.multiplayer) updateTraffic(this, this.traffic, this.locals, dt);
 
     for (const local of this.locals) {

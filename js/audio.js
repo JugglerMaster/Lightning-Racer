@@ -24,6 +24,12 @@ const DustAudio = (() => {
   const MASTER_LEVEL = 0.72;
   const VOLUME_STEP = 0.1;
 
+  // DANCE (§14) disco loop constants
+  const MUSIC_BPM = 124;
+  const MUSIC_BUS_LEVEL = 0.42;   // musicBus gain while the party is up
+  const MUSIC_LOOKAHEAD_MS = 25;  // scheduler wake interval
+  const MUSIC_AHEAD_S = 0.14;     // how far ahead of the clock to schedule
+
   const PROFILES = {
     car_comet: {
       name: 'Comet',
@@ -126,6 +132,20 @@ const DustAudio = (() => {
   let volumeLevel = 1;
   let engineWanted = false;
   const lastCrashAt = new Map(); // car key -> last crash time (per-car limiter)
+
+  // ---- DANCE (§14): procedural disco loop ---------------------------------
+  // A look-ahead scheduler steps a 16th-note grid a little ahead of the audio
+  // clock, so timing stays sample-accurate even when the main thread hitches.
+  // Everything hangs off musicBus -> compressor -> master, so mute/volume apply
+  // and the tab-hidden duck below can fade the whole loop from one gain.
+  let compNode = null;          // shared compressor (musicBus joins the bus)
+  let musicBus = null;          // disco loop gain bus
+  let musicTimer = null;        // setInterval handle for the scheduler
+  let musicPlaying = false;
+  let musicStep = 0;            // 16th-note step within the 4-bar loop (0..63)
+  let musicNextTime = 0;        // ctx time the next step lands on
+  let musicLfo = null;          // filter-wobble LFO (one per running loop)
+  let musicLfoGain = null;
 
   const clamp = (value, low, high) => (value < low ? low : value > high ? high : value);
 
@@ -276,6 +296,7 @@ const DustAudio = (() => {
     }
 
     const compressor = ctx.createDynamicsCompressor();
+    compNode = compressor;   // kept so the dance music bus can join the mix
     compressor.threshold.value = -14;
     compressor.knee.value = 22;
     compressor.ratio.value = 6;
@@ -1060,15 +1081,198 @@ const DustAudio = (() => {
     }
   }
 
+  // ---------------------------------------------------------------- DANCE (§14)
+  // A procedural disco loop: four-on-the-floor kick, off-beat hats, a clap on
+  // the backbeat, an octave-jumping synth bass and a 16th-note arpeggio with a
+  // wobbling lowpass. Chords cycle Am - F - C - G over four bars. No assets and
+  // no clock sync: every client runs its own copy off the mode message.
+
+  const midiHz = (m) => 440 * Math.pow(2, (m - 69) / 12);
+
+  // four bars of A-minor disco: i - VI - III - VII (bass root + arp chord)
+  const MUSIC_CHORDS = [
+    { bass: 45, notes: [57, 60, 64, 69] }, // Am — A2 | A3 C4 E4 A4
+    { bass: 41, notes: [53, 57, 60, 65] }, // F  — F2 | F3 A3 C4 F4
+    { bass: 48, notes: [55, 60, 64, 67] }, // C  — C3 | G3 C4 E4 G4
+    { bass: 43, notes: [55, 59, 62, 67] }, // G  — G2 | G3 B3 D4 G4
+  ];
+
+  function musicKick(time) {
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(150, time);
+    osc.frequency.exponentialRampToValueAtTime(46, time + 0.10);
+    gain.gain.setValueAtTime(0.85, time);
+    gain.gain.exponentialRampToValueAtTime(0.001, time + 0.24);
+    osc.connect(gain);
+    gain.connect(musicBus);
+    osc.start(time);
+    osc.stop(time + 0.26);
+  }
+
+  function musicClap(time) {
+    const src = ctx.createBufferSource();
+    src.buffer = whiteNoise;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = 1900;
+    bp.Q.value = 1.1;
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.4, time);
+    gain.gain.exponentialRampToValueAtTime(0.001, time + 0.16);
+    src.connect(bp);
+    bp.connect(gain);
+    gain.connect(musicBus);
+    src.start(time, Math.random() * 0.5);
+    src.stop(time + 0.18);
+  }
+
+  function musicHat(time, open) {
+    const src = ctx.createBufferSource();
+    src.buffer = whiteNoise;
+    const hp = ctx.createBiquadFilter();
+    hp.type = 'highpass';
+    hp.frequency.value = 7500;
+    const gain = ctx.createGain();
+    const len = open ? 0.11 : 0.035;
+    gain.gain.setValueAtTime(open ? 0.22 : 0.13, time);
+    gain.gain.exponentialRampToValueAtTime(0.001, time + len);
+    src.connect(hp);
+    hp.connect(gain);
+    gain.connect(musicBus);
+    src.start(time, Math.random() * 0.5);
+    src.stop(time + len + 0.02);
+  }
+
+  function musicBass(time, midi) {
+    const osc = ctx.createOscillator();
+    osc.type = 'sawtooth';
+    osc.frequency.value = midiHz(midi);
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.Q.value = 5;
+    lp.frequency.setValueAtTime(950, time);
+    lp.frequency.exponentialRampToValueAtTime(240, time + 0.16);
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, time);
+    gain.gain.exponentialRampToValueAtTime(0.30, time + 0.01);
+    gain.gain.exponentialRampToValueAtTime(0.001, time + 0.19);
+    osc.connect(lp);
+    lp.connect(gain);
+    gain.connect(musicBus);
+    osc.start(time);
+    osc.stop(time + 0.21);
+  }
+
+  function musicArp(time, midi) {
+    const osc = ctx.createOscillator();
+    osc.type = 'square';
+    osc.frequency.value = midiHz(midi);
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = 1300;          // centre; the wobble LFO swings it
+    lp.Q.value = 9;
+    if (musicLfoGain) musicLfoGain.connect(lp.frequency);
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, time);
+    gain.gain.exponentialRampToValueAtTime(0.10, time + 0.006);
+    gain.gain.exponentialRampToValueAtTime(0.001, time + 0.10);
+    osc.connect(lp);
+    lp.connect(gain);
+    gain.connect(musicBus);
+    osc.start(time);
+    osc.stop(time + 0.12);
+  }
+
+  // one 16th-note step of the loop
+  function musicStepPlay(step, time) {
+    const bar = (step >> 4) % MUSIC_CHORDS.length;
+    const beat = step & 15;
+    const chord = MUSIC_CHORDS[bar];
+    if (beat % 4 === 0) musicKick(time);                 // four on the floor
+    if (beat === 4 || beat === 12) musicClap(time);      // clap on 2 and 4
+    if (beat % 2 === 0) musicHat(time, beat % 4 === 2);  // 8ths, open off-beat
+    if (beat % 2 === 0) musicBass(time, chord.bass + (beat % 4 === 2 ? 12 : 0));
+    musicArp(time, chord.notes[step % chord.notes.length] + 12); // 16th shimmer
+  }
+
+  // look-ahead scheduler: step the grid a touch ahead of the audio clock
+  function musicPump() {
+    if (!musicPlaying || !ctx) return;
+    const stepDur = 60 / MUSIC_BPM / 4;
+    while (musicNextTime < ctx.currentTime + MUSIC_AHEAD_S) {
+      musicStepPlay(musicStep, musicNextTime);
+      musicNextTime += stepDur;
+      musicStep = (musicStep + 1) % 64;
+    }
+  }
+
+  function startMusic() {
+    if (!ensureContext()) return;
+    if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+    if (musicPlaying) return;
+    if (!musicBus) {
+      musicBus = ctx.createGain();
+      musicBus.gain.value = 0;
+      musicBus.connect(compNode || master);
+    }
+    musicPlaying = true;
+    musicStep = 0;
+    musicNextTime = ctx.currentTime + 0.08;
+    // the filter-wobble LFO: one slow sine feeding every arp note's cutoff
+    musicLfo = ctx.createOscillator();
+    musicLfo.type = 'sine';
+    musicLfo.frequency.value = (MUSIC_BPM / 60) * 0.5; // wobble every two beats
+    musicLfoGain = ctx.createGain();
+    musicLfoGain.gain.value = 700;
+    musicLfo.connect(musicLfoGain);
+    musicLfo.start();
+    musicBus.gain.cancelScheduledValues(ctx.currentTime);
+    musicBus.gain.setValueAtTime(0, ctx.currentTime);
+    musicBus.gain.linearRampToValueAtTime(
+      document.hidden ? 0 : MUSIC_BUS_LEVEL, ctx.currentTime + 0.4);
+    if (musicTimer) clearInterval(musicTimer);
+    musicTimer = setInterval(musicPump, MUSIC_LOOKAHEAD_MS);
+    musicPump();
+  }
+
+  function stopMusic() {
+    if (!musicPlaying) return;
+    musicPlaying = false;
+    if (musicTimer) { clearInterval(musicTimer); musicTimer = null; }
+    if (musicLfo) {
+      try { musicLfo.stop(); } catch { /* already stopped */ }
+      musicLfo = null;
+    }
+    musicLfoGain = null;
+    if (musicBus && ctx) {
+      // fade the bus so the few steps already scheduled ring out cleanly
+      musicBus.gain.cancelScheduledValues(ctx.currentTime);
+      musicBus.gain.setValueAtTime(musicBus.gain.value, ctx.currentTime);
+      musicBus.gain.linearRampToValueAtTime(0, ctx.currentTime + 0.25);
+    }
+  }
+
   function boot() {
     muted = readMuted();
     volumeLevel = readVolume();
     window.addEventListener('pointerdown', unlock, { passive: true });
     window.addEventListener('keydown', unlock);
     document.addEventListener('visibilitychange', () => {
-      if (!ctx || !voices.length) return;
-      if (document.hidden) glide(engineBus.gain, 0, 0.08);
-      else if (engineWanted) glide(engineBus.gain, 1, 0.2);
+      if (!ctx) return;
+      if (document.hidden) {
+        if (voices.length) glide(engineBus.gain, 0, 0.08);
+        if (musicPlaying && musicBus) glide(musicBus.gain, 0, 0.12);
+      } else {
+        if (engineWanted) glide(engineBus.gain, 1, 0.2);
+        if (musicPlaying && musicBus) {
+          // the hidden tab throttles timers — resync the scheduler so it
+          // doesn't dump a burst of missed steps the moment we're back
+          musicNextTime = ctx.currentTime + 0.06;
+          glide(musicBus.gain, MUSIC_BUS_LEVEL, 0.25);
+        }
+      }
     });
   }
 
@@ -1093,6 +1297,9 @@ const DustAudio = (() => {
     crack,
     boom,
     finish,
+    startMusic,
+    stopMusic,
+    get musicPlaying() { return musicPlaying; },
     setMuted,
     toggleMute,
     setVolume,
