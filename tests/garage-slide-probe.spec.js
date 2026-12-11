@@ -133,14 +133,17 @@ test('brake + steer at speed engages the slide', async ({ page }) => {
 
   // wind up to speed first — poll the speed instead of a fixed hold: under
   // suite load the page simulates slower (clamped dt per frame), so a fixed
-  // 1.6 s can end the ramp at half speed and starve the slide assertion
+  // 1.6 s can end the ramp at half speed and starve the slide assertion.
+  // 30 s window: below ~10 fps the 0.05 s dt clamp turns sim seconds into
+  // wall seconds, and the ramp alone can eat 15 s (it did, once, under
+  // 4-worker load — the suite's tightest physics wait).
   await page.keyboard.down('ArrowUp');
   await page.waitForFunction(
     () => {
       const p = window.dustValley.scene.scenes[0].locals[0].player;
       return Math.hypot(p.vx, p.vy) > 220;
     },
-    null, { timeout: 15000 },
+    null, { timeout: 30000 },
   );
   await page.keyboard.up('ArrowUp');
 

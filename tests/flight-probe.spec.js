@@ -27,7 +27,10 @@ const { startDedicatedServer, stopDedicatedServer } = require('./dedicated-serve
 
 const DEDICATED_PORT = 8236;
 
-test.setTimeout(120_000);
+// 240 s: two tabs x (joinGame <= 40 s + waitPlaying <= 60 s) plus the flight
+// phases; the join windows also ride out a dropout/reconnect cycle under
+// suite load (see waitPlaying)
+test.setTimeout(240_000);
 
 let dedicated;
 
@@ -60,7 +63,12 @@ async function waitPlaying(page) {
   // the join handshake's welcome is processed synchronously with net.joined,
   // so this resolves the instant joinGame does — a timeout here means the
   // handshake stalled or the listener threw, so surface the page's own view
-  // of it instead of a bare waitForFunction message
+  // of it instead of a bare waitForFunction message.
+  // 60 s, not 45: under 4-worker load the server's aiohttp heartbeat can
+  // close a healthy-but-starved socket (the client's pong sits unread in the
+  // buffer while the event loop is blocked); net.js reconnects 1.8 s after
+  // the close and re-joins, landing back on 'playing' — the window has to
+  // cover that whole cycle.
   try {
     await page.waitForFunction(
       () => {
@@ -68,7 +76,7 @@ async function waitPlaying(page) {
         const s = g && g.scene && g.scene.scenes[0];
         return !!(s && s.state && s.state.mode === 'playing');
       },
-      null, { timeout: 45000 },
+      null, { timeout: 60000 },
     );
   } catch (e) {
     const diag = await page.evaluate(() => {
@@ -79,6 +87,7 @@ async function waitPlaying(page) {
         mode: s && s.state && s.state.mode,
         joined: !!(l && l.net && l.net.joined),
         wsOpen: !!(l && l.net && l.net.ws && l.net.ws.readyState === 1),
+        reconnecting: !!(l && l.net && l.net._reconnectTimer),
       };
     }).catch(() => ({ diag: 'evaluate failed' }));
     throw new Error(`waitPlaying timed out: ${JSON.stringify(diag)}`);

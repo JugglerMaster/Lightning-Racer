@@ -252,7 +252,7 @@ test('cannon probe: shot relay, visual shell flight, blast damage + knockback, s
       const row = window.dustValley.scene.scenes[0].remotes.row(want);
       return !!(row && row.car === 'car_ridge');
     },
-    host.id, { timeout: 15000 },
+    host.id, { timeout: 30000 },
   );
 
   // ---- line the shot up ----
@@ -272,7 +272,10 @@ test('cannon probe: shot relay, visual shell flight, blast damage + knockback, s
 
   // both server rows must agree with the settled cars before firing: the
   // shooter's hit test reads the target's synced row, and the server clamps
-  // the shot against its own view of the shooter's position
+  // the shot against its own view of the shooter's position. 30 s, not 10:
+  // under 4-worker suite load a stalled rAF delays both the relay send and
+  // the row render, and this row-sync wait was the suite's tightest flake
+  // window (the far-witness twin below follows the same rule).
   await rival.waitForFunction(
     ({ hostId, rivId, tx, ty }) => {
       const s = window.dustValley.scene.scenes[0];
@@ -282,7 +285,7 @@ test('cannon probe: shot relay, visual shell flight, blast damage + knockback, s
         && Math.hypot(a.x - 700, a.y - 1000) < 8
         && Math.hypot(b.x - tx, b.y - ty) < 8);
     },
-    { hostId: host.id, rivId: riv.id, tx: T.x, ty: T.y }, { timeout: 10000 },
+    { hostId: host.id, rivId: riv.id, tx: T.x, ty: T.y }, { timeout: 30000 },
   );
 
   // ---- fire (retry: keep tapping until the shot actually goes out — the
@@ -350,9 +353,11 @@ test('cannon probe: shot relay, visual shell flight, blast damage + knockback, s
     'the shell flew most of its 240 px range').toBeGreaterThan(200);
 
   // ---- the burst lands on the target ----
+  // relayed burst: generous window — the relay round trip + the rival's rAF
+  // both stretch under suite load (same rule as the row-sync waits)
   await rival.waitForFunction(
     () => window.__blastSnap !== null,
-    null, { timeout: 10000 },
+    null, { timeout: 25000 },
   );
   const snap = await rival.evaluate(() => window.__blastSnap);
   expect(snap.byId, 'the blast is credited to the shooter').toBe(host.id);
@@ -458,7 +463,7 @@ test('cannon probe: shot relay, visual shell flight, blast damage + knockback, s
         && Math.hypot(a.x - 700, a.y - 1000) < 8
         && Math.hypot(b.x - wx, b.y - wy) < 8);
     },
-    { hostId: host.id, rivId: riv.id, wx: W.x, wy: W.y }, { timeout: 10000 },
+    { hostId: host.id, rivId: riv.id, wx: W.x, wy: W.y }, { timeout: 30000 },
   );
 
   const shells2 = await rival.evaluate(() => window.__shells.length);
@@ -480,7 +485,7 @@ test('cannon probe: shot relay, visual shell flight, blast damage + knockback, s
 
   await rival.waitForFunction(
     () => window.__blastSnap !== null,
-    null, { timeout: 10000 },
+    null, { timeout: 25000 },
   );
   const snap2 = await rival.evaluate(() => window.__blastSnap);
   expect(snap2.damage, 'the far witness took no damage').toBeCloseTo(dmgBefore, 2);
