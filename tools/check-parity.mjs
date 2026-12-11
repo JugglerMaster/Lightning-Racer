@@ -76,9 +76,11 @@ function loadClient(json) {
   // must not leak into the fallback measurement.
   const worldSrc = read('js/world.js');
   const roadSrc = read('js/roadgraph.js');
+  const gateSrc = read('js/gate-snap.js');
   const runWorld = (tail) => {
     const ctx = vm.createContext({ console, Math, __course: parsed });
     vm.runInNewContext(roadSrc, ctx, { filename: 'js/roadgraph.js' });
+    vm.runInNewContext(gateSrc, ctx, { filename: 'js/gate-snap.js' });
     return vm.runInNewContext(
       `${worldSrc}\n${tail}`,
       ctx,
@@ -132,6 +134,27 @@ function compare({ parsed, geometry, applied, error }, server) {
     }
   }
   add('gates', gateProblems, `${gatePts.length} by index`);
+
+  // ---- gate lines: the snapped race geometry both sides credit with. Each
+  // line's endpoints snap to the white guide paths (js/gate-snap.js vs
+  // server.py _snap_gate_lines) and nx/ny is the forward normal the server's
+  // crossing test measures against — divergence means one side grants gate
+  // passes the other doesn't (or credits the wrong side of a corner gate).
+  const lineProblems = [];
+  const cl = geometry.GATE_LINES;
+  const sl = server.gate_lines || [];
+  if (cl.length !== sl.length) {
+    lineProblems.push(`count: client ${cl.length} vs server ${sl.length}`);
+  }
+  for (let i = 0; i < Math.min(cl.length, sl.length); i++) {
+    const c = [cl[i].x1, cl[i].y1, cl[i].x2, cl[i].y2, cl[i].nx, cl[i].ny];
+    const s = sl[i];
+    if (!c.every((v, k) => close(v, s[k]))) {
+      const fmt = (a) => `(${a.map((v) => v.toFixed(2)).join(', ')})`;
+      lineProblems.push(`#${i}: client ${fmt(c)} vs server ${fmt(s.map(Number))}`);
+    }
+  }
+  add('gate-lines', lineProblems, `${cl.length} snapped lines + normals`);
 
   // ---- road graph (Phase B): the AI routing backbone. js/roadgraph.js and
   // the server.py port must derive the SAME patrol loop, route table and

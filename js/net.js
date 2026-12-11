@@ -16,7 +16,10 @@
 
 const DustNet = (() => {
   const COOKIE_AGE = 60 * 60 * 24 * 365;
-  const VALID_CARS = new Set(['car_comet', 'car_boulder', 'car_mosey', 'car_ridge', 'car_sparkle', 'car_blaze']);
+  // Derived from js/cars.js ROSTER — index.html loads cars.js before this
+  // script and classic scripts share the global scope (js/trafficbrain.js
+  // reads ROSTER the same way), so the client keeps exactly one car list.
+  const VALID_CARS = new Set(ROSTER.map((c) => c.key));
   const SEAT_SETTING_KEY = 'dv_local_players';
   const COURSE_STORAGE_KEY = 'dv_course';
 

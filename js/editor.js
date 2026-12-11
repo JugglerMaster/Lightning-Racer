@@ -626,18 +626,63 @@
       ctx.stroke();
     }
 
-    // gates: diamonds, index label, finish flagged
-    if (state.layers.gates) for (const g of doc.gates) {
-      const isSel = state.sel && state.sel.kind === 'gate' && state.sel.ref === g;
-      const s = line(11);
-      ctx.fillStyle = isSel ? '#ffffff' : (g.kind === 'finish' ? '#f2ead0' : '#e8c34a');
-      ctx.beginPath();
-      ctx.moveTo(g.x, g.y - s); ctx.lineTo(g.x + s, g.y);
-      ctx.lineTo(g.x, g.y + s); ctx.lineTo(g.x - s, g.y);
-      ctx.closePath(); ctx.fill();
-      ctx.strokeStyle = '#7a5a1a';
-      ctx.lineWidth = line(1.5);
-      ctx.stroke();
+    // gates: diamonds, index label, finish flagged — plus the snapped
+    // gantry preview. The game derives every line from the gate point alone
+    // (js/gate-snap.js), so the preview shows exactly where a placed point
+    // lands: the line on the white edge paths, post dots on their sand side,
+    // crossbar hoisted above. Placement stays point-only — the geometry is
+    // never stored, only drawn.
+    if (state.layers.gates) {
+      const ringB = (n) => doc.bands.find((b) => b.band === n);
+      const snapRoad = {
+        top: ringB('top'), bottom: ringB('bottom'),
+        left: ringB('left'), right: ringB('right'),
+      };
+      if (snapRoad.top && snapRoad.bottom && snapRoad.left && snapRoad.right) {
+        const snap = GateSnap.all(
+          doc.gates, snapRoad,
+          doc.bands.filter((b) => b.band === 'driveway'),
+          doc.bands.filter((b) => b.band === 'fountain'),
+        );
+        const posts = gatePostsFor(snap, snapRoad);
+        for (let i = 0; i < snap.length; i++) {
+          const ln = snap[i];
+          const isFinish = doc.gates[i].kind === 'finish';
+          ctx.strokeStyle = isFinish ? '#f2ead0' : '#e8c34a';
+          ctx.lineWidth = line(isFinish ? 2 : 1.5);
+          ctx.beginPath();
+          ctx.moveTo(ln.x1, ln.y1);
+          ctx.lineTo(ln.x2, ln.y2);
+          ctx.stroke();
+          const p1 = posts[i * 2], p2 = posts[i * 2 + 1];
+          if (p1 && p2) {
+            ctx.strokeStyle = '#3d2c22';
+            ctx.lineWidth = line(2.5);
+            ctx.beginPath();
+            ctx.moveTo(p1.x, p1.y - 6);
+            ctx.lineTo(p2.x, p2.y - 6);
+            ctx.stroke();
+            ctx.fillStyle = '#3d2c22';
+            for (const p of [p1, p2]) {
+              ctx.beginPath();
+              ctx.arc(p.x, p.y, p.r * 0.8, 0, Math.PI * 2);
+              ctx.fill();
+            }
+          }
+        }
+      }
+      for (const g of doc.gates) {
+        const isSel = state.sel && state.sel.kind === 'gate' && state.sel.ref === g;
+        const s = line(11);
+        ctx.fillStyle = isSel ? '#ffffff' : (g.kind === 'finish' ? '#f2ead0' : '#e8c34a');
+        ctx.beginPath();
+        ctx.moveTo(g.x, g.y - s); ctx.lineTo(g.x + s, g.y);
+        ctx.lineTo(g.x, g.y + s); ctx.lineTo(g.x - s, g.y);
+        ctx.closePath(); ctx.fill();
+        ctx.strokeStyle = '#7a5a1a';
+        ctx.lineWidth = line(1.5);
+        ctx.stroke();
+      }
     }
 
     // hover affordance: with Select, outline what a click would grab

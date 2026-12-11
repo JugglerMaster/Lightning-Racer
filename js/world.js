@@ -68,28 +68,51 @@ let RACE_GATES = [
   { x: 1400, y: 400, kind: 'finish' },  // G0 finish / start
   { x: 2950, y: 400, kind: 'checkpoint' },
   { x: 2950, y: 1800, kind: 'checkpoint' },
-  { x: 1600, y: 1800, kind: 'checkpoint' },
+  // clear of the fountain spur mouth (1550..1650) and the mechanic driveway
+  // (1250..1350): the snapped line lands on the unbroken bottom rim between
+  // the two mouths, so the gantry posts never block either mouth
+  { x: 1400, y: 1800, kind: 'checkpoint' },
   { x: 350,  y: 1800, kind: 'checkpoint' },
   { x: 350,  y: 400, kind: 'checkpoint' },
 ];
 
-// Course markings (§6.4): each gate is drawn as a straight marking across the
-// road instead of a ring. Mid-leg gates (G0 finish, G3 checkpoint) run
-// perpendicular to travel across the full road band; corner gates (G1, G2,
-// G4, G5) are diagonal bands cutting across the 100x100 corner overlap,
-// outer corner to inner corner, so every leg is crossed exactly once.
-let GATE_LINES = [
-  { x1: 1400, y1: 350,  x2: 1400, y2: 450  }, // G0 finish: across the top road
-  { x1: 3000, y1: 350,  x2: 2900, y2: 450  }, // G1: top-right corner diagonal
-  { x1: 3000, y1: 1850, x2: 2900, y2: 1750 }, // G2: bottom-right corner diagonal
-  { x1: 1600, y1: 1750, x2: 1600, y2: 1850 }, // G3: across the bottom road
-  { x1: 300,  y1: 1850, x2: 400,  y2: 1750 }, // G4: bottom-left corner diagonal
-  { x1: 300,  y1: 350,  x2: 400,  y2: 450  }, // G5: top-left corner diagonal
-];
+// Course markings (§6.4 rework): each gate line is DERIVED from its point by
+// js/gate-snap.js — the endpoints snap to the outer edge line and the
+// mouth-broken inner rim (the white paths main.js paints), so every line
+// touches the white lines on both sides of the road and the cars drive under
+// the gantry whose posts stand on the endpoints. nx/ny is the unit forward
+// normal (chord rule: the perpendicular pointing along the race direction)
+// the server's crossing test credits with. Recomputed by applyCourse whenever
+// a course file swaps the gates or the road bands.
+let GATE_LINES = GateSnap.all(RACE_GATES, ROAD, DRIVEWAYS, FOUNTAIN_ROAD);
 
-// Finish band: ~one car thick (the sprite is 22x36) spanning the road width,
-// centred on the G0 line — a checkered strip of alternating dark/pale cells
-let FINISH_BAND = { x: 1384, y: 350, w: 32, h: 100, cellW: 16, cellH: 20 };
+// Finish band: ~one car thick (the sprite is 22x36) spanning the snapped G0
+// line — a checkered strip of alternating dark/pale cells (finishBandFor).
+let FINISH_BAND = finishBandFor(GATE_LINES[
+  Math.max(0, RACE_GATES.findIndex((g) => g.kind === 'finish'))]);
+
+// Gantry posts (§6.4 rework): one solid post per line endpoint, standing on
+// the SAND side of the white line — radially away from the loop's centre, so
+// the post's inner face meets the white line exactly and the drivable road
+// stays clear (cars collide with the posts in js/cars.js; a corner-cutter or
+// a car hugging the edge finds them solid). r is the half-size of the square
+// collider; the posts never overlap a driveway / spur mouth (the gate points
+// are placed clear of them, and the snap keeps the lines on unbroken rim).
+const GATE_POST_R = 7;
+function gatePostsFor(lines, road) {
+  const cx = (road.left.x + road.right.x + road.right.w) / 2;
+  const cy = (road.top.y + road.bottom.y + road.bottom.h) / 2;
+  const posts = [];
+  for (const ln of lines) {
+    for (const [px, py] of [[ln.x1, ln.y1], [ln.x2, ln.y2]]) {
+      const dx = px - cx, dy = py - cy;
+      const m = Math.hypot(dx, dy) || 1;
+      posts.push({ x: px + dx / m * GATE_POST_R, y: py + dy / m * GATE_POST_R, r: GATE_POST_R });
+    }
+  }
+  return posts;
+}
+let GATE_POSTS = gatePostsFor(GATE_LINES, ROAD);
 
 // 0,0 is centred on each building's texture.
 let BUILDINGS = [
@@ -224,33 +247,24 @@ let AI_SPAWN = [
 // tools/make-course-ldtk.mjs regenerates dust-valley from these constants.
 // If the fetch or parse fails, the constants above stand on their own.
 
-// Straight marking across the road at a gate (see the GATE_LINES notes):
-// mid-leg gates run perpendicular to travel across the full road band,
-// corner gates cut diagonally across the corner overlap, outer to inner.
-function gateLineFor(g) {
-  const vBand = [ROAD.left, ROAD.right].find((b) => g.x >= b.x && g.x <= b.x + b.w);
-  const hBand = [ROAD.top, ROAD.bottom].find((b) => g.y >= b.y && g.y <= b.y + b.h);
-  if (g.kind === 'corner' && vBand && hBand) {
-    const leftSide = vBand.x + vBand.w / 2 < WORLD.width / 2;
-    const topSide = hBand.y + hBand.h / 2 < WORLD.height / 2;
-    const outerX = leftSide ? vBand.x : vBand.x + vBand.w;
-    const innerX = leftSide ? vBand.x + vBand.w : vBand.x;
-    const outerY = topSide ? hBand.y : hBand.y + hBand.h;
-    const innerY = topSide ? hBand.y + hBand.h : hBand.y;
-    return { x1: outerX, y1: outerY, x2: innerX, y2: innerY };
+// Checkered finish strip spanning the finish gate's snapped line: ~one car
+// thick (the sprite is 22x36) across it, so the checkerwork runs exactly
+// between the white lines. A diagonal line (a corner gate used as the finish)
+// has no axis to span — it falls back to a car-thick box on the line's
+// midpoint, the old off-band default.
+function finishBandFor(ln) {
+  const vert = Math.abs(ln.x2 - ln.x1) < 0.01;
+  const horiz = Math.abs(ln.y2 - ln.y1) < 0.01;
+  if (vert) {
+    const y0 = Math.min(ln.y1, ln.y2), y1 = Math.max(ln.y1, ln.y2);
+    return { x: ln.x1 - 16, y: y0, w: 32, h: y1 - y0, cellW: 16, cellH: 20 };
   }
-  if (hBand) return { x1: g.x, y1: hBand.y, x2: g.x, y2: hBand.y + hBand.h };
-  if (vBand) return { x1: vBand.x, y1: g.y, x2: vBand.x + vBand.w, y2: g.y };
-  return { x1: g.x - 50, y1: g.y, x2: g.x + 50, y2: g.y };
-}
-
-// Checkered finish strip centred on the finish gate, spanning its road band.
-function finishBandFor(g) {
-  const hBand = [ROAD.top, ROAD.bottom].find((b) => g.y >= b.y && g.y <= b.y + b.h);
-  const vBand = [ROAD.left, ROAD.right].find((b) => g.x >= b.x && g.x <= b.x + b.w);
-  if (hBand) return { x: g.x - 16, y: hBand.y, w: 32, h: hBand.h, cellW: 16, cellH: 20 };
-  if (vBand) return { x: vBand.x, y: g.y - 16, w: vBand.w, h: 32, cellW: 20, cellH: 16 };
-  return { x: g.x - 16, y: g.y - 50, w: 32, h: 100, cellW: 16, cellH: 20 };
+  if (horiz) {
+    const x0 = Math.min(ln.x1, ln.x2), x1 = Math.max(ln.x1, ln.x2);
+    return { x: x0, y: ln.y1 - 16, w: x1 - x0, h: 32, cellW: 20, cellH: 16 };
+  }
+  const mx = (ln.x1 + ln.x2) / 2, my = (ln.y1 + ln.y2) / 2;
+  return { x: mx - 16, y: my - 50, w: 32, h: 100, cellW: 16, cellH: 20 };
 }
 
 function toBand(b) {
@@ -304,9 +318,10 @@ function applyCourse(c) {
   // kind rides along so screen-space renderers (the minimap's gate ticks)
   // can tell the finish line from a checkpoint on any course
   RACE_GATES = c.gates.map((g) => ({ x: g.x, y: g.y, kind: g.kind || 'checkpoint' }));
-  GATE_LINES = c.gates.map(gateLineFor);
-  const finish = c.gates.find((g) => g.kind === 'finish');
-  if (finish) FINISH_BAND = finishBandFor(finish);
+  GATE_LINES = GateSnap.all(c.gates, ROAD, DRIVEWAYS, FOUNTAIN_ROAD);
+  GATE_POSTS = gatePostsFor(GATE_LINES, ROAD);
+  const finishIdx = c.gates.findIndex((g) => g.kind === 'finish');
+  if (finishIdx >= 0) FINISH_BAND = finishBandFor(GATE_LINES[finishIdx]);
 
   BUILDINGS = c.buildings.map((b) => {
     const out = { key: b.key, x: b.x, y: b.y, w: b.w, h: b.h, label: b.label };
@@ -350,7 +365,7 @@ function terrainAt(x, y) {
 function world() {
   return {
     WORLD, ROAD, DRIVEWAYS, FOUNTAIN_ROAD, FOUNTAIN, BUILDINGS, INTERACT,
-    RACE_GATES, GATE_LINES, FINISH_BAND, PARKED_CARS, DESERT_PROPS,
+    RACE_GATES, GATE_LINES, GATE_POSTS, FINISH_BAND, PARKED_CARS, DESERT_PROPS,
     AI_GRAPH, AI_WAYPOINTS, AI_SPAWN,
     terrainAt, roadBands,
   };

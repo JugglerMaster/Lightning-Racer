@@ -777,12 +777,15 @@ class DustValleyScene extends Phaser.Scene {
 
     buildWorld(this);
 
-    // race course markings (§6.4): a straight marking across the road at
-    // every gate instead of a ring — mid-leg gates (G0, G3) run perpendicular
-    // to travel across the full road band, corner gates (G1, G2, G4, G5) cut
-    // the 100x100 corner overlaps diagonally. Hidden until a race runs; the
-    // next gate for any racer pulses (updateRaceFx). Gate 0 (finish / start)
-    // gets the checker band below instead of a plain line.
+    // race course markings (§6.4 rework): a straight marking across the road
+    // at every gate instead of a ring — the line is snapped to the white edge
+    // paths by js/gate-snap.js, so it touches both sides of the road and the
+    // gantry (posts on the endpoints, crossbar hoisted above, drawn at depth
+    // 6 in drawGantry) stands over it with the cars driving under. Hidden
+    // until a race runs; the next gate for any racer pulses (updateRaceFx).
+    // Gate 0 (finish / start) gets the checker band below instead of a plain
+    // gold line. Each gate also gets a soft shadow strip on the road under
+    // the crossbar, so the hoisted bar reads as floating.
     this.gateFx = GATE_LINES.map((ln, i) => {
       const gfx = this.add.graphics().setDepth(2).setVisible(false);
       if (i > 0) {
@@ -791,6 +794,8 @@ class DustValleyScene extends Phaser.Scene {
         gfx.lineStyle(2.5, 0xffe066, 0.85);        // crisp gold core
         gfx.lineBetween(ln.x1, ln.y1, ln.x2, ln.y2);
       }
+      gfx.lineStyle(7, 0x241c12, 0.18);            // gantry shadow
+      gfx.lineBetween(ln.x1, ln.y1 + 2, ln.x2, ln.y2 + 2);
       return gfx;
     });
     // checkered finish band: ~one car thick (the sprite is 22x36) spanning
@@ -800,6 +805,9 @@ class DustValleyScene extends Phaser.Scene {
     this.gateFinish = this.add.text(RACE_GATES[0].x, RACE_GATES[0].y - 70, 'FINISH', {
       fontFamily: 'monospace', fontSize: (9 * TEX_SCALE) + 'px', color: '#ffe066',
     }).setOrigin(0.5, 1).setDepth(3).setScale(1 / TEX_SCALE).setVisible(false);
+    // the gantry layer: posts + crossbars over every gate, above the cars
+    // (depth 6 vs 5) — drawGantry redraws it every frame while a race is up
+    this.gateGantry = this.add.graphics().setDepth(6).setVisible(false);
     // pulsing lines marking each seat's next gate during a race (§6.4)
     this.gatePulse = this.add.graphics().setDepth(2.4);
     // §12 checkpoint pointer: red triangle texture, generated here (not in
@@ -1307,15 +1315,55 @@ class DustValleyScene extends Phaser.Scene {
     g.strokeRect(b.x, b.y, b.w, b.h);
   }
 
-  // gate lines + checker band + FINISH sign: up for every race phase except
-  // staging
+  // gate lines + checker band + FINISH sign + gantry: up for every race phase
+  // except staging
   updateGateFx() {
     const info = this.modeInfo;
     const on = !!info && info.kind === 'race' && info.phase !== 'stage';
     for (const fx of this.gateFx) fx.setVisible(on);
     if (this.finishBand) this.finishBand.setVisible(on);
     this.gateFinish.setVisible(on);
+    if (this.gateGantry) this.gateGantry.setVisible(on);
+    if (on) this.drawGantry();
     if (!on && this.gatePulse) this.gatePulse.clear();
+  }
+
+  // the gantries (§6.4 rework): one post pair per gate on the snapped line's
+  // endpoints (GATE_POSTS — the same boxes js/cars.js collides cars against,
+  // so what you see is what blocks you) and a crossbar spanning the road
+  // above them, hoisted off the ground and bobbing slowly so the structure
+  // reads as something cars drive UNDER (depth 6 over the cars' 5). Finish
+  // gates take the pale-gold palette, checkpoints dark bronze with a gold top
+  // edge. Redrawn every frame while a race is up; posts stand on the sand
+  // side of the white lines, so the drivable road — and every driveway and
+  // spur mouth — stays clear.
+  drawGantry() {
+    const g = this.gateGantry;
+    if (!g || !g.visible) return;
+    g.clear();
+    const bob = Math.sin(performance.now() / 1000 * 1.7) * 1.5;
+    const hoist = 7 + bob;
+    for (let i = 0; i < GATE_LINES.length; i++) {
+      const p1 = GATE_POSTS[i * 2], p2 = GATE_POSTS[i * 2 + 1];
+      if (!p1 || !p2) continue;
+      const finish = RACE_GATES[i] && RACE_GATES[i].kind === 'finish';
+      for (const p of [p1, p2]) {
+        g.fillStyle(0x3d2c22, 1);                  // dark upright
+        g.fillCircle(p.x, p.y, p.r);
+        g.lineStyle(1.5, finish ? 0xfff3c4 : 0xffe066, 0.9);  // gold cap ring
+        g.strokeCircle(p.x, p.y, p.r);
+      }
+      const y1 = p1.y - hoist, y2 = p2.y - hoist;
+      g.lineStyle(2, 0x3d2c22, 1);                 // post-to-bar struts
+      g.lineBetween(p1.x, p1.y - 2, p1.x, y1);
+      g.lineBetween(p2.x, p2.y - 2, p2.x, y2);
+      g.lineStyle(6, 0x241c12, 1);                 // bar underside
+      g.lineBetween(p1.x, y1 + 1.5, p2.x, y2 + 1.5);
+      g.lineStyle(4, finish ? 0xf2e7cf : 0x5a4632, 1);
+      g.lineBetween(p1.x, y1, p2.x, y2);
+      g.lineStyle(1.5, finish ? 0xfff3c4 : 0xffe066, 0.95);   // gold top edge
+      g.lineBetween(p1.x, y1 - 2, p2.x, y2 - 2);
+    }
   }
 
   // pulsing lines on each seat's next gate (§6.4): drawn every frame from the
@@ -1349,11 +1397,13 @@ class DustValleyScene extends Phaser.Scene {
         g.lineStyle(2, cols[i] || cols[0], 0.45 + 0.5 * pulse);
         g.lineBetween(ln.x1, ln.y1, ln.x2, ln.y2);
       }
-      // §12: gate target is the pulsing line's midpoint (the gate point when
-      // the course has no line for it)
+      // §12: the pointer aims at the GATE POINT (where the editor places the
+      // gate), not the snapped line's midpoint — the snap pulls corner lines'
+      // centres off the point, and the arrow should lead drivers to the gate
+      // itself, the thing the server credits the crossing at
       const c = local.player.container;
-      const gx = ln ? (ln.x1 + ln.x2) / 2 : RACE_GATES[gi].x;
-      const gy = ln ? (ln.y1 + ln.y2) / 2 : RACE_GATES[gi].y;
+      const gx = RACE_GATES[gi].x;
+      const gy = RACE_GATES[gi].y;
       const dx = gx - c.x;
       const dy = gy - c.y;
       const dist = Math.hypot(dx, dy);
@@ -1852,6 +1902,7 @@ class DustValleyScene extends Phaser.Scene {
     collideLocals(this, this.locals);
     updateProjectiles(this, dt);
     this.updateRaceFx();
+    this.drawGantry();
     this.updateRaceBeeps();
     if (!this.multiplayer) updateTraffic(this, this.traffic, this.locals, dt);
 

@@ -114,8 +114,11 @@ One phone = one seat (Seat 0). Force the overlay on any device with
 
 ### Cars & abilities
 
-The roster is four cars (`js/cars.js`, `ROSTER`) — one is yours to drive,
-the other three are the AI/traffic roster:
+The roster is six cars (`js/cars.js`, `ROSTER`) — every car is drivable by a
+seat and reused for AI traffic. The server derives its validated car lists
+from a manifest generated off the same ROSTER (`assets/cars/roster.json`,
+regenerate with `node tools/dump-car-roster.mjs`; `npm run check:roster`
+fails the suite on drift):
 
 | Car | Stats | Ability |
 | --- | --- | --- |
@@ -123,9 +126,11 @@ the other three are the AI/traffic roster:
 | **Boulder** | slow, tough, low fuel | **CHARGE** — ~1s unstoppable burst (200% speed, steering only), `cd 7s` |
 | **Mosey** | balanced, sips fuel | **SILK RIDE** — 5s of drift speed retention, passes through objects, `cd 8s` |
 | **Ridge** | jeep, owns the sand | **CANNON** — 240px shell with a 40px blast, ~0.22 damage + knockback, `cd 6s` |
+| **Sparkle** | fast, gusty, light | **GUST** — 1.2s wind corridor ahead: +35% top speed, +50% accel, pushes cars |
+| **Blaze** | loose, loud, flies | **FLIGHT** — 3s airborne over cars and objects, immune to every damage path, `cd 7s` |
 
 Abilities fire via the seat's ability bind (`F` seat 0, `G` seat 1),
-or via the touch ability button - not via the car-select keys (`1`-`4`),
+or via the touch ability button - not via the car-select keys (`1`-`6`),
 which are car-select buttons outside the fountain menu and act as
 fountain-menu selectors while it is open. Most modes are also reachable
 via the fountain plaza menu.

@@ -33,6 +33,10 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const ctx = vm.createContext({ console, Math });
 vm.runInNewContext(readFileSync(path.join(ROOT, 'js', 'roadgraph.js'), 'utf8'), ctx,
   { filename: 'js/roadgraph.js' });
+// gate-snap.js loads before world.js (classic-script order): world.js derives
+// its default GATE_LINES from GateSnap at load
+vm.runInNewContext(readFileSync(path.join(ROOT, 'js', 'gate-snap.js'), 'utf8'), ctx,
+  { filename: 'js/gate-snap.js' });
 const src = readFileSync(path.join(ROOT, 'js', 'world.js'), 'utf8');
 const W = vm.runInNewContext(`${src}\n;({ ...world(), ROAD_GRAPH_DEFAULT });`, ctx,
   { filename: 'js/world.js' });

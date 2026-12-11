@@ -1,0 +1,65 @@
+{
+  "_comment": "Generated from js/cars.js by tools/dump-car-roster.mjs — do not edit. Regenerate: node tools/dump-car-roster.mjs (npm run check:roster fails on drift).",
+  "cars": [
+    {
+      "key": "car_comet",
+      "name": "Comet",
+      "fuelDrain": 0.007,
+      "abilityKind": "nitro",
+      "half": {
+        "hw": 11,
+        "hl": 18
+      }
+    },
+    {
+      "key": "car_boulder",
+      "name": "Boulder",
+      "fuelDrain": 0.0085,
+      "abilityKind": "charge",
+      "half": {
+        "hw": 11,
+        "hl": 18
+      }
+    },
+    {
+      "key": "car_mosey",
+      "name": "Mosey",
+      "fuelDrain": 0.0042,
+      "abilityKind": "silk",
+      "half": {
+        "hw": 11,
+        "hl": 18
+      }
+    },
+    {
+      "key": "car_ridge",
+      "name": "Ridge",
+      "fuelDrain": 0.0052,
+      "abilityKind": "cannon",
+      "half": {
+        "hw": 11,
+        "hl": 18
+      }
+    },
+    {
+      "key": "car_sparkle",
+      "name": "Sparkle",
+      "fuelDrain": 0.0065,
+      "abilityKind": "gust",
+      "half": {
+        "hw": 11,
+        "hl": 18
+      }
+    },
+    {
+      "key": "car_blaze",
+      "name": "Blaze",
+      "fuelDrain": 0.0058,
+      "abilityKind": "flight",
+      "half": {
+        "hw": 5.5,
+        "hl": 18
+      }
+    }
+  ]
+}

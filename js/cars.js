@@ -581,6 +581,7 @@ function updatePlayer(scene, local, dt) {
   if (player.crashCooldown > 0) player.crashCooldown -= dt;
 
   collideBuildings(scene, local, player);
+  collideGatePosts(scene, local, player);
   collideFountain(scene, local, player);
   collideCars(scene, local);
   clampToWorld(scene, local, player);
@@ -1368,6 +1369,45 @@ function collideBuildings(scene, local, player) {
     const dot = player.vx * ux + player.vy * uy;
     // nitro i-frames: the car is pushed out of the wall but keeps its speed —
     // it slides along instead of bouncing off
+    if (dot < 0 && !noKnock) {
+      player.vx -= dot * ux * 1.3;
+      player.vy -= dot * uy * 1.3;
+    }
+    endCharge(scene, local, player);
+    if (impact > 90) {
+      crash(scene, local, player, impact * 0.9,
+        player.container.x - ux * len * 0.5, player.container.y - uy * len * 0.5);
+    }
+  }
+}
+
+// Gantry posts (§6.4 rework): the uprights on the snapped gate-line
+// endpoints — the very boxes main.js draws (GATE_POSTS), so the collision
+// matches the picture. They only exist while a race is up (the gantry layer
+// is hidden otherwise, so free-roam cars never meet an invisible post), and
+// staging ghosts / silk-riders phase through them like the buildings. The
+// posts stand on the sand side of the white lines: a car on the road clears
+// them, a corner-cutter or an edge-hugger finds them solid — and the gate
+// points are placed clear of every driveway / spur mouth, so no mouth is
+// ever blocked (the fountain spur stays drivable).
+function collideGatePosts(scene, local, player) {
+  if (!scene.gateGantry || !scene.gateGantry.visible) return;
+  // SILK RIDE / staging ghosts phase straight through the posts
+  if (player.phase) return;
+  const noKnock = isInvulnerable(local, player);
+  const ch = carHalf(local.roster[local.current].key);
+  for (const p of GATE_POSTS) {
+    const mtv = obbMTV(
+      { x: p.x, y: p.y, h: 0, hw: p.r, hl: p.r },
+      { x: player.container.x, y: player.container.y, h: player.heading, hw: ch.hw, hl: ch.hl },
+    );
+    if (!mtv) continue;
+    player.container.x += mtv.x;
+    player.container.y += mtv.y;
+    const len = Math.hypot(mtv.x, mtv.y);
+    const ux = mtv.x / len, uy = mtv.y / len;
+    const impact = Math.hypot(player.vx, player.vy);
+    const dot = player.vx * ux + player.vy * uy;
     if (dot < 0 && !noKnock) {
       player.vx -= dot * ux * 1.3;
       player.vy -= dot * uy * 1.3;

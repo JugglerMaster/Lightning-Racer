@@ -8,7 +8,7 @@
 const { test, expect } = require('@playwright/test');
 
 // The built-in course geometry (js/world.js constants == dust-valley.ldtk contents).
-const GATES = [[1400, 400], [2950, 400], [2950, 1800], [1600, 1800], [350, 1800], [350, 400]];
+const GATES = [[1400, 400], [2950, 400], [2950, 1800], [1400, 1800], [350, 1800], [350, 400]];
 
 async function join(page, name) {
   await page.goto('/');
@@ -43,6 +43,7 @@ test('boots, joins and exposes the course geometry', async ({ page }) => {
     return {
       gates: w.RACE_GATES.map((g) => [g.x, g.y]),
       gateLines: w.GATE_LINES.length,
+      gatePosts: w.GATE_POSTS.length,
       finish: w.FINISH_BAND,
       bands: w.roadBands().length,
       props: w.DESERT_PROPS.length,
@@ -61,7 +62,9 @@ test('boots, joins and exposes the course geometry', async ({ page }) => {
 
   expect(world.gates).toEqual(GATES);
   expect(world.gateLines).toBe(6);
-  expect(world.finish).toEqual({ x: 1384, y: 350, w: 32, h: 100, cellW: 16, cellH: 20 });
+  // one post per line endpoint, both sides of the road
+  expect(world.gatePosts).toBe(12);
+  expect(world.finish).toEqual({ x: 1384, y: 351.5, w: 32, h: 98.5, cellW: 16, cellH: 20 });
   expect(world.bands).toBe(11);
   expect(world.props).toBe(24);
   // 6 showroom models on the garage pad + 4 street-parked scenery

@@ -43,6 +43,20 @@ TICK_DT = 1.0 / TICK_HZ
 # Wall / teleport clamp radius (kept circular — a conservative bound for
 # the course walls, not a car-to-car hitbox).
 PLAYER_RADIUS = 14
+# Car roster manifest: generated from js/cars.js (ROSTER + CAR_HALF) by
+# tools/dump-car-roster.mjs — the server can't import the client's JS, so
+# the validated car lists below derive from this checked-in manifest (the
+# assets/courses/courses.json pattern) instead of hand-copied constants
+# that drift. `npm run check:roster` fails the suite on a stale manifest.
+# Regenerate by hand after editing ROSTER: node tools/dump-car-roster.mjs
+_CARS_PATH = BASE / "assets" / "cars" / "roster.json"
+try:
+    _ROSTER_MANIFEST = json.loads(_CARS_PATH.read_text("utf-8"))["cars"]
+except (OSError, ValueError, KeyError, TypeError) as _exc:
+    raise SystemExit(
+        f"car roster manifest unreadable ({_CARS_PATH}): {_exc} — "
+        "run: node tools/dump-car-roster.mjs")
+
 # Car footprints: every car bakes to a 22 x 36 world grid and Blaze alone
 # is half-width 11 x 36 (js/car-sprites.js header). Car-to-car contact is
 # an oriented box matching the sprite exactly — nose to tail, bumper to
@@ -50,15 +64,33 @@ PLAYER_RADIUS = 14
 # INSIDE the leader's tail (seen online: four AI ~30 px apart, bumpers
 # interleaved); the tuned 42 px AI_RR circle hack that papered over it for
 # AI pairs goes with the boxes. Mirrors CAR_HALF + obbMTV in js/cars.js.
-CAR_HL = 18.0           # half-length along the heading (all cars)
 CAR_HW_DEFAULT = 11.0   # half-width (22 px grid)
-CAR_HW = {"car_blaze": 5.5, "ai_blaze": 5.5}
-CAR_REACH = math.hypot(CAR_HW_DEFAULT, CAR_HL)  # worst-case corner reach
+CAR_HL_DEFAULT = 18.0   # half-length along the heading
+CAR_HALF_BY_KEY = {}    # car_* and ai_* keys -> (half-width, half-length)
+for _c in _ROSTER_MANIFEST:
+    _half = _c["half"]
+    _extents = (float(_half["hw"]), float(_half["hl"]))
+    CAR_HALF_BY_KEY[_c["key"]] = _extents
+    _ai_key = "ai_" + _c["key"][len("car_"):]
+    CAR_HALF_BY_KEY[_ai_key] = _extents
+CAR_REACH = max((math.hypot(hw, hl) for hw, hl in CAR_HALF_BY_KEY.values()),
+                default=math.hypot(CAR_HW_DEFAULT, CAR_HL_DEFAULT))  # worst-case corner reach
+
+
+def _car_half(key):
+    """(half-width, half-length) of a car key — player cars arrive car_*,
+    AI traffic ai_*; unknown keys get the default 22 x 36 footprint."""
+    return CAR_HALF_BY_KEY.get(str(key or ""), (CAR_HW_DEFAULT, CAR_HL_DEFAULT))
 
 
 def car_hw(key) -> float:
-    """Half-width of a car key — player cars arrive car_*, AI traffic ai_*."""
-    return CAR_HW.get(str(key or ""), CAR_HW_DEFAULT)
+    """Half-width of a car key."""
+    return _car_half(key)[0]
+
+
+def car_hl(key) -> float:
+    """Half-length of a car key."""
+    return _car_half(key)[1]
 
 
 def _obb_proj_radius(h, hw, hl, ax, ay):
@@ -98,9 +130,11 @@ CRASH_RADIUS = 650
 # ---- fountain plaza modes (§6 of PLAN.md) ----
 # Fallback plaza gate; a course file's services layer overrides it when present.
 FOUNTAIN_X, FOUNTAIN_Y, FOUNTAIN_R = 1600, 1200, 130
-# the dirt loop, clockwise — gate 0 is the finish / start line
-_RACE_GATES_DEFAULT = [(1400, 400), (2950, 400), (2950, 1800), (1600, 1800), (350, 1800), (350, 400)]
-GATE_R = 90
+# the dirt loop, clockwise — gate 0 is the finish / start line. G3 sits at
+# (1400, 1800) on the unbroken bottom rim between the mechanic driveway mouth
+# (1250..1350) and the fountain spur mouth (1550..1650), so its gantry posts
+# never block either mouth. Mirrors js/world.js RACE_GATES.
+_RACE_GATES_DEFAULT = [(1400, 400), (2950, 400), (2950, 1800), (1400, 1800), (350, 1800), (350, 400)]
 LAPS = 3
 GATE_MIN_GAP = 1.2      # seconds — anti-teleport sanity between gate passes
 STAGE_TIMEOUT = 20.0    # seconds to fill the grid before the countdown runs
@@ -123,8 +157,14 @@ RACE_RESULT_HOLD = 6.0  # seconds the results stay up before free roam
 # Cars whose active ability phases them through traffic (§6.6 Mosey SILK
 # RIDE, §9 Blaze FLIGHT): the server skips all player <-> AI and player <->
 # player contact for them, mirroring the client's collideCars early-return on
-# player.phase
-PHASING_CARS = frozenset({"car_mosey", "car_blaze"})
+# player.phase. Derived from the roster manifest: a car phases while an
+# ability of a kind listed here is up. A brand-new ability kind still needs
+# its own server-side contact rules, so the kind mapping lives beside the
+# server behaviour it encodes rather than in the client's roster.
+PHASING_ABILITIES = frozenset({"silk", "flight"})
+PHASING_CARS = frozenset(
+    _c["key"] for _c in _ROSTER_MANIFEST
+    if _c.get("abilityKind") in PHASING_ABILITIES)
 # Sparkle's GUST wind corridor (§7): a sustained push on AI traffic while a
 # Sparkle window is up, replacing the old one-shot gust relay. These mirror
 # the client constants in js/cars.js (GUST_REACH / GUST_HALF_W / GUST_ACC /
@@ -581,9 +621,12 @@ def _course_ldtk(path):
                 elif name == "roads":
                     # RoadBand rects pivot at (0, 0), so px is the top-left
                     # corner: the band is (px, width, height), not centred.
+                    # pad marks an apron/pad a car parks on — the gate snap
+                    # keeps pads out of the rim-mouth filter.
                     bands.append((inst["px"][0], inst["px"][1],
                                   inst["width"], inst["height"],
-                                  vals.get("band") or "driveway"))
+                                  vals.get("band") or "driveway",
+                                  bool(vals.get("pad"))))
                 elif name == "services":
                     # The fountain plaza gate: this kind='fountain'
                     # InteractPoint is what js/ldtk.js exposes as
@@ -648,12 +691,11 @@ def _course_ldtk(path):
 AI_SERVICE_DAMAGE = 0.30   # damage at which the car heads for the bay (client TRAF_DMG_TRIGGER)
 AI_SERVICE_RATE = 0.55     # fuel / damage per second in the bay (client TRAF_SERVICE_RATE)
 AI_FUEL_TRIGGER = 0.22     # fuel at which the car heads for the pump (client TRAF_FUEL_TRIGGER)
-# Per-second fuel burn, mirroring the drivable roster's fuelDrain values
+# Per-second fuel burn, derived from the roster manifest's fuelDrain values
 # (js/cars.js ROSTER — ai_comet -> car_comet); unknown car keys get the
 # client's trafficFuelDrain fallback.
 AI_FUEL_DRAIN = {
-    "ai_comet": 0.0070, "ai_boulder": 0.0085, "ai_mosey": 0.0042,
-    "ai_ridge": 0.0052, "ai_sparkle": 0.0065, "ai_blaze": 0.0058,
+    "ai_" + _c["key"][len("car_"):]: _c["fuelDrain"] for _c in _ROSTER_MANIFEST
 }
 AI_FUEL_DRAIN_DEFAULT = 0.006
 
@@ -769,32 +811,223 @@ def _ldtk_ai_defs(spawns):
 
 
 # Dirt road bands, mirroring js/world.js roadBands() (ring + driveways +
-# fountain spurs). Used by the road-adhesion term in update_ai. Built-in
-# fallback; the .ldtk roads layer overrides it when it parses (see
-# _course_ldtk). The first four entries MUST be the ring bands: update_ai
-# reads the course's first four bands for adhesion and lane logic.
+# fountain spurs). Used by the road-adhesion term in update_ai and by
+# _snap_gate_lines to derive the gate lines. Built-in fallback; the .ldtk
+# roads layer overrides it when it parses (see _course_ldtk). The first four
+# entries MUST be the ring bands: update_ai reads the course's first four
+# bands for adhesion and lane logic. Tuples are (px, py, w, h, name, pad) —
+# the name/pad tail feeds the rim-mouth filter of the gate snap.
 _ROAD_BANDS_DEFAULT = [
-    (300, 350, 2700, 100),    # top ring road
-    (300, 1750, 2700, 100),   # bottom ring road
-    (300, 350, 100, 1400),    # left ring road
-    (2900, 350, 100, 1400),   # right ring road
-    (1265, 450, 70, 350),     # driveway: top road -> gas pump
-    (1250, 780, 100, 90),     # gas pump apron
-    (1250, 1560, 100, 200),   # mechanic bay -> bottom road
-    (2165, 450, 70, 430),     # top road -> Burger Dog
-    (1550, 450, 100, 640),    # fountain spur (top)
-    (1550, 1310, 100, 440),   # fountain spur (bottom)
-    (1490, 1090, 220, 220),   # plaza band around the fountain
+    (300, 350, 2700, 100, "top", False),       # top ring road
+    (300, 1750, 2700, 100, "bottom", False),   # bottom ring road
+    (300, 350, 100, 1400, "left", False),      # left ring road
+    (2900, 350, 100, 1400, "right", False),    # right ring road
+    (1250, 450, 100, 350, "driveway", False),  # driveway: top road -> gas pump
+    (1250, 780, 100, 90, "driveway", True),    # gas pump apron
+    (1250, 1560, 100, 200, "driveway", False), # mechanic bay -> bottom road
+    (2165, 450, 70, 430, "driveway", False),   # top road -> Burger Dog
+    (1550, 450, 100, 640, "fountain", False),  # fountain spur (top)
+    (1550, 1310, 100, 440, "fountain", False), # fountain spur (bottom)
+    (1490, 1090, 220, 220, "fountain", False), # plaza band around the fountain
 ]
 
 
 def _ldtk_road_bands(parsed):
-    """Strip the band names and put the four ring bands (top, bottom, left,
-    right) first, then every other band in file order."""
+    """Put the four ring bands (top, bottom, left, right) first, then every
+    other band in file order, keeping the full (px, py, w, h, name, pad)
+    tuples: Course splits them into course.bands (the 4-tuple rects every
+    consumer unpacks) and the name/pad tail _snap_gate_lines needs."""
     rings = ("top", "bottom", "left", "right")
     ring = [b for n in rings for b in parsed if b[4] == n]
     rest = [b for b in parsed if b[4] not in rings]
-    return [b[:4] for b in ring + rest]
+    return ring + rest
+
+
+# ---- gate snap (mirror of js/gate-snap.js) ----
+# Gate-line geometry derives from the gate point alone: the endpoints snap to
+# the two white guide paths main.js paints — the outer edge line (the rounded
+# rect inset half a line width inside the road rim, corner radius 90) and the
+# inner rim (50 px corner fillets, broken at the driveway / fountain-spur
+# mouths by the same filters). The forward normal comes from the chord rule:
+# the perpendicular pointing towards the next gate. _tick_race credits a car
+# only when its relayed position crosses a line from behind to front WITHIN
+# the line's span — the gate interior, not a radius around the point.
+_SNAP_INSET = 1.5
+_SNAP_OUTER_R = 90.0
+_SNAP_FIL = 50.0
+
+
+def _closest_on_seg(ax, ay, bx, by, px, py):
+    dx, dy = bx - ax, by - ay
+    len2 = dx * dx + dy * dy
+    if len2 < 1e-18:
+        return (ax, ay)
+    t = ((px - ax) * dx + (py - ay) * dy) / len2
+    t = max(0.0, min(1.0, t))
+    return (ax + dx * t, ay + dy * t)
+
+
+def _closest_on_arc(cx, cy, r, a0, a1, px, py):
+    dx, dy = px - cx, py - cy
+    if dx * dx + dy * dy < 1e-18:
+        return (cx + math.cos(a0) * r, cy + math.sin(a0) * r)
+    a = math.atan2(dy, dx)
+    while a < a0:
+        a += 2 * math.pi
+    if a <= a1:
+        return (cx + math.cos(a) * r, cy + math.sin(a) * r)
+    e0 = (cx + math.cos(a0) * r, cy + math.sin(a0) * r)
+    e1 = (cx + math.cos(a1) * r, cy + math.sin(a1) * r)
+    d0 = (px - e0[0]) ** 2 + (py - e0[1]) ** 2
+    d1 = (px - e1[0]) ** 2 + (py - e1[1]) ** 2
+    return e0 if d0 <= d1 else e1
+
+
+def _snap_outer_elements(bands):
+    # bands[0] / bands[1] are the top / bottom ring bands: the outer path is
+    # the same rounded rect main.js strokes (strokeRoundedRect)
+    tx, ty, tw, _ = bands[0][:4]
+    by, bh = bands[1][1], bands[1][3]
+    x0, y0 = tx + _SNAP_INSET, ty + _SNAP_INSET
+    w = tw - 2 * _SNAP_INSET
+    h = by + bh - ty - 2 * _SNAP_INSET
+    r = _SNAP_OUTER_R
+    half = math.pi / 2
+    return [
+        ("seg", (x0 + r, y0), (x0 + w - r, y0)),
+        ("arc", (x0 + w - r, y0 + r), r, -half, 0.0),
+        ("seg", (x0 + w, y0 + r), (x0 + w, y0 + h - r)),
+        ("arc", (x0 + w - r, y0 + h - r), r, 0.0, half),
+        ("seg", (x0 + w - r, y0 + h), (x0 + r, y0 + h)),
+        ("arc", (x0 + r, y0 + h - r), r, half, math.pi),
+        ("seg", (x0, y0 + h - r), (x0, y0 + r)),
+        ("arc", (x0 + r, y0 + r), r, math.pi, 1.5 * math.pi),
+    ]
+
+
+def _snap_rim_elements(bands):
+    tx, ty, tw, th = bands[0][:4]   # top
+    lx, ly, lw, lh = bands[2][:4]   # left
+    rx = bands[3][0]                # right
+    by, bh = bands[1][1], bands[1][3]  # bottom
+    ix0, iy0, ix1, iy1 = lx + lw, ty + th, rx, by
+    fil = _SNAP_FIL
+
+    def mouths(top_only):
+        """Rim-mouth spans [(x0, x1), ...]: non-pad driveways and fountain
+        bands opening onto the top rim (y === iy0) or reaching the bottom rim
+        (y < iy1 and y + h >= iy1) — the filters main.js paints the breaks
+        with. Left/right rims get no breaks, the plaza band is not a mouth."""
+        out = []
+        for b in bands[4:]:
+            bx, byy, bw, bh2, name, pad = b
+            if pad or name not in ("driveway", "fountain"):
+                continue
+            if (byy == iy0) if top_only else (byy < iy1 and byy + bh2 >= iy1):
+                out.append((bx, bx + bw))
+        out.sort()
+        return out
+
+    def subtract(lo, hi, cuts):
+        out, cur = [], lo
+        for a, b in cuts:
+            if b <= lo or a >= hi:
+                continue
+            a, b = max(a, lo), min(b, hi)
+            if a > cur:
+                out.append((cur, a))
+            cur = max(cur, b)
+        if cur < hi:
+            out.append((cur, hi))
+        return out
+
+    elems = []
+    for lo, hi in subtract(ix0 + fil, ix1 - fil, mouths(True)):
+        elems.append(("seg", (lo, iy0), (hi, iy0)))
+    elems.append(("seg", (ix1, iy0 + fil), (ix1, iy1 - fil)))
+    for lo, hi in subtract(ix0 + fil, ix1 - fil, mouths(False)):
+        elems.append(("seg", (lo, iy1), (hi, iy1)))
+    elems.append(("seg", (ix0, iy1 - fil), (ix0, iy0 + fil)))
+    elems.append(("arc", (ix1 - fil, iy0 + fil), fil, -math.pi / 2, 0.0))
+    elems.append(("arc", (ix1 - fil, iy1 - fil), fil, 0.0, math.pi / 2))
+    elems.append(("arc", (ix0 + fil, iy1 - fil), fil, math.pi / 2, math.pi))
+    elems.append(("arc", (ix0 + fil, iy0 + fil), fil, math.pi, 1.5 * math.pi))
+    return elems
+
+
+def _snap_closest(elems, px, py):
+    best, best_d = None, float("inf")
+    for e in elems:
+        if e[0] == "seg":
+            q = _closest_on_seg(*e[1], *e[2], px, py)
+        else:
+            _, c, r, a0, a1 = e
+            q = _closest_on_arc(c[0], c[1], r, a0, a1, px, py)
+        d = (q[0] - px) ** 2 + (q[1] - py) ** 2
+        if d < best_d:
+            best_d, best = d, q
+    return best
+
+
+def _snap_gate_lines(gates, bands):
+    """Derive every gate line from its point alone (mirror of js/gate-snap.js
+    GateSnap.all). gates: [(x, y), ...] in race order; bands: the full
+    (px, py, w, h, name, pad) tuples with the four ring bands first. Returns
+    [(x1, y1, x2, y2, nx, ny), ...]: endpoint 1 on the outer edge line,
+    endpoint 2 on the mouth-broken inner rim, (nx, ny) the unit forward
+    normal (chord rule)."""
+    outer = _snap_outer_elements(bands)
+    rim = _snap_rim_elements(bands)
+    n = len(gates)
+    lines = []
+    for i, (gx, gy) in enumerate(gates):
+        o = _snap_closest(outer, gx, gy)
+        r = _snap_closest(rim, gx, gy)
+        lx, ly = r[0] - o[0], r[1] - o[1]
+        # travel direction: towards the next gate, falling back to the
+        # previous / next-next gates when a neighbour coincides, east when
+        # every gate sits on one point
+        tx = ty = None
+        for k in (1, -1, 2, -2, 3, -3):
+            ox, oy = gates[(i + k) % n]
+            dx, dy = ox - gx, oy - gy
+            if dx * dx + dy * dy > 1e-18:
+                tx, ty = dx, dy
+                break
+        if tx is None:
+            tx, ty = 1.0, 0.0
+        nx, ny = -ly, lx
+        if nx * tx + ny * ty < 0:
+            nx, ny = -nx, -ny
+        m = math.hypot(nx, ny) or 1.0
+        lines.append((o[0], o[1], r[0], r[1], nx / m, ny / m))
+    return lines
+
+
+def _crossed_gate(line, x0, y0, x1, y1):
+    """True when the segment (x0, y0)->(x1, y1) crosses `line` (a
+    _snap_gate_lines entry) from behind to front WITHIN the line's span:
+    the previous relayed position is strictly behind, the current one on or
+    ahead (a teleport landing exactly on the line credits), and the crossing
+    point lies on the finite segment — outside the span is off the road, not
+    a pass."""
+    lx1, ly1, lx2, ly2, nx, ny = line
+    ex, ey = lx2 - lx1, ly2 - ly1
+    if ex * ex + ey * ey < 1e-18:
+        return False
+    s0 = (x0 - lx1) * nx + (y0 - ly1) * ny
+    s1 = (x1 - lx1) * nx + (y1 - ly1) * ny
+    # strictly behind -> on or ahead, with real forward displacement: a car
+    # that teleported onto the line (s1 == 0) credits, a car parked ON the
+    # line (s0 == s1) does not. The epsilon covers the s=0 noise of a
+    # diagonal line's midpoint (atan2/cos round to +-1e-14, not exactly 0)
+    if s0 > 1e-9 or s1 < -1e-9 or s1 - s0 <= 1e-9:
+        return False
+    t = s0 / (s0 - s1)
+    qx = x0 + (x1 - x0) * t
+    qy = y0 + (y1 - y0) * t
+    u = ((qx - lx1) * ex + (qy - ly1) * ey) / (ex * ex + ey * ey)
+    return -1e-9 <= u <= 1.0 + 1e-9
 
 
 def road_at(course, x, y):
@@ -888,7 +1121,11 @@ class Course:
         # otherwise (source flags say which side won, for the parity dump)
         self.gates = _RACE_GATES_DEFAULT
         self.w, self.h, self.wall = WORLD_W, WORLD_H, WALL
-        self.bands = _ROAD_BANDS_DEFAULT
+        # band_full keeps the (px, py, w, h, name, pad) tail the gate snap's
+        # rim-mouth filter needs; bands is the (px, py, w, h) rect view every
+        # other consumer (road_at, _ring_frame, update_ai) unpacks
+        self.band_full = list(_ROAD_BANDS_DEFAULT)
+        self.bands = [b[:4] for b in self.band_full]
         self.ai_defs = _AI_DEFS_DEFAULT
         self.fountain = (FOUNTAIN_X, FOUNTAIN_Y, FOUNTAIN_R)
         self.source = {"course": False, "bands": False,
@@ -900,7 +1137,8 @@ class Course:
             self.w, self.h, self.wall = w, h, wall
             self.source["course"] = True
             if bands:
-                self.bands = _ldtk_road_bands(bands)
+                self.band_full = _ldtk_road_bands(bands)
+                self.bands = [b[:4] for b in self.band_full]
                 self.source["bands"] = True
             if spawns:
                 self.ai_defs = _ldtk_ai_defs(spawns)
@@ -930,6 +1168,10 @@ class Course:
             "refuel": _service_geometry(self, "refuel"),
         }
         self.grid = self._derive_grid()
+        # gate lines: each gate's line snapped to the white guide paths + the
+        # forward normal _tick_race's crossing test credits with (mirror of
+        # js/gate-snap.js — tools/check-parity.mjs diffs the two)
+        self.gate_lines = _snap_gate_lines(self.gates, self.band_full)
         # Player spawn points: no course file carries them yet (§15 Phase 2
         # grows its own placement), so every course uses the built-in ring.
         self.spawns = _SPAWNS_DEFAULT
@@ -1050,7 +1292,7 @@ else:
 ADMIN_MAX_STRIKES = 5
 
 
-VALID_CARS = {"car_comet", "car_boulder", "car_mosey", "car_ridge", "car_sparkle", "car_blaze"}
+VALID_CARS = frozenset(_c["key"] for _c in _ROSTER_MANIFEST)
 
 
 def clamp(value: float, low: float, high: float) -> float:
@@ -1110,6 +1352,7 @@ class Player:
         "id", "name", "car", "slot", "ws", "x", "y", "heading", "vx", "vy",
         "joined", "bump_ready", "hit_ready", "sk", "dmg", "ab",
         "pos", "gate", "lap", "fin", "ft", "arrived", "last_gate_at",
+        "px", "py",
         # server admin (§16): the connection is marked admin by a correct
         # admin_login; strikes count wrong passwords toward the rate limit
         "admin", "admin_strikes",
@@ -1152,6 +1395,10 @@ class Player:
         self.ft = 0.0         # finish time, seconds since GO
         self.arrived = False  # staging: reached the assigned slot
         self.last_gate_at = 0.0  # anti-teleport sanity between gate passes
+        # last relayed position: _tick_race credits a gate only when the
+        # (px, py) -> (x, y) segment crosses the gate line from behind —
+        # the gate interior, not a radius around the gate point
+        self.px, self.py = self.x, self.y
 
     def public(self):
         return {
@@ -1434,8 +1681,7 @@ class Game:
         return (p.lap - 1) * gates + (gates if p.gate == 0 else p.gate)
 
     def _reset_race_fields(self, p: Player, now: float):
-        # the grid sits behind the start/finish band, but its front columns
-        # are still inside gate 0's 90 px radius — preset gate=1 so the
+        # the grid sits behind the start/finish line — preset gate=1 so the
         # finish line can't false-pass before a lap is actually driven
         p.gate = 1
         p.lap = 1
@@ -1444,6 +1690,9 @@ class Game:
         p.pos = 0
         p.arrived = False
         p.last_gate_at = now
+        # the crossing test measures from the last relayed position: start
+        # the segment at wherever the car is now, not from a stale spot
+        p.px, p.py = p.x, p.y
 
     async def _start_race(self, now: float):
         racers = self.joined_players()
@@ -1735,6 +1984,9 @@ class Game:
             ty = clamp(ty, course.wall + PLAYER_RADIUS,
                        course.h - course.wall - PLAYER_RADIUS)
             print(f"[admin] TELEPORT {log}: ({tx:.1f}, {ty:.1f})", flush=True)
+            # keep the pre-teleport spot as the crossing-test's prev: a
+            # teleport that hops a gate line counts, same as a relayed drive
+            target.px, target.py = target.x, target.y
             target.x, target.y = tx, ty
             await self.send(target.ws, {
                 "t": "admin_apply", "x": round(tx, 1), "y": round(ty, 1),
@@ -1920,8 +2172,11 @@ class Game:
             # legacy one-gate file and would raise IndexError every tick (a
             # bricked room). Publish now refuses <2 gates; this keeps old
             # files from doing the same damage.
-            gx, gy = self.course.gates[p.gate % len(self.course.gates)]
-            if math.hypot(p.x - gx, p.y - gy) > GATE_R:
+            # credit = the relayed motion crossed THIS line's finite span from
+            # behind to front: clipping a corner outside the white lines, or
+            # stopping short of the road, passes nothing
+            line = self.course.gate_lines[p.gate % len(self.course.gates)]
+            if not _crossed_gate(line, p.px, p.py, p.x, p.y):
                 continue
             p.last_gate_at = now
             if p.gate == 0:
@@ -2003,6 +2258,11 @@ class Game:
         if not player.joined or not isinstance(data, dict):
             return
         course = self.course
+        # remember where the car was before this relay lands: the gate check
+        # credits a line only when (px, py) -> (x, y) crosses it, so a
+        # relayed drive across the line counts where a radius around the
+        # gate point never did
+        player.px, player.py = player.x, player.y
         player.x = clamp(number(data.get("x"), player.x), course.wall + PLAYER_RADIUS, course.w - course.wall - PLAYER_RADIUS)
         player.y = clamp(number(data.get("y"), player.y), course.wall + PLAYER_RADIUS, course.h - course.wall - PLAYER_RADIUS)
         player.heading = wrap_angle(number(data.get("heading"), player.heading))
@@ -2484,9 +2744,9 @@ class Game:
                     continue
                 mtv = _obb_mtv(
                     (first["x"], first["y"], first["heading"],
-                     car_hw(first["key"]), CAR_HL),
+                     car_hw(first["key"]), car_hl(first["key"])),
                     (second["x"], second["y"], second["heading"],
-                     car_hw(second["key"]), CAR_HL),
+                     car_hw(second["key"]), car_hl(second["key"])),
                 )
                 if mtv is None:
                     continue
@@ -2522,8 +2782,8 @@ class Game:
                 if dx * dx + dy * dy >= 4 * CAR_REACH * CAR_REACH:
                     continue
                 mtv = _obb_mtv(
-                    (first.x, first.y, first.heading, car_hw(first.car), CAR_HL),
-                    (second.x, second.y, second.heading, car_hw(second.car), CAR_HL),
+                    (first.x, first.y, first.heading, car_hw(first.car), car_hl(first.car)),
+                    (second.x, second.y, second.heading, car_hw(second.car), car_hl(second.car)),
                 )
                 if mtv is None:
                     continue
@@ -2651,9 +2911,9 @@ class Game:
                 # plow-through math below keep its signs
                 mtv = _obb_mtv(
                     (player.x, player.y, player.heading,
-                     car_hw(player.car), CAR_HL),
+                     car_hw(player.car), car_hl(player.car)),
                     (ai["x"], ai["y"], ai["heading"],
-                     car_hw(ai["key"]), CAR_HL),
+                     car_hw(ai["key"]), car_hl(ai["key"])),
                 )
                 if mtv is None:
                     continue

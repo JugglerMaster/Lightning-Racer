@@ -9,12 +9,12 @@
 //
 // Covers the §12 verification list:
 //   - arrow visible during a race, rotation matches the bearing from the car
-//     to its next gate's line midpoint, distance readout matches
+//     to its next gate's POINT, distance readout matches
 //   - hidden when the car is within the ~120 px near-gate radius (placed
-//     105 px off the gate point: inside 120, outside the server's 90 px
-//     GATE_R so the gate does not pass)
-//   - reappears after passing through the gate (teleport onto the gate
-//     point -> server passes it -> arrow points at the next gate, ~1400 px)
+//     105 px off the gate point: inside 120, and the teleport segment from
+//     the grid ends behind the snapped line, so no pass is credited)
+//   - reappears after passing through the gate (teleport across the line ->
+//     server credits the crossing -> arrow points at the next gate)
 //   - lineInView (the "gate line already on-screen" hide rule) checked
 //     white-box: the 100 px gate lines can never be both fully on-screen and
 //     >120 px from the car on corner gates, so the geometric case is only
@@ -74,7 +74,10 @@ async function placeCar(page, x, y) {
 }
 
 // The pointer state the probe asserts on: seat 0's arrow + readout, the
-// seat's car position, and the server row's gate index.
+// seat's car position, and the server row's gate index. The pointer target
+// is the GATE POINT (RACE_GATES[gi]), mirroring main.js updateRaceFx — not
+// the snapped line's midpoint (a corner line's centre sits ~21 px off the
+// point, which the phase-3 distance assertion pins).
 async function pointerState(page) {
   return page.evaluate(() => {
     const s = window.dustValley.scene.scenes[0];
@@ -83,9 +86,9 @@ async function pointerState(page) {
     const ptr = s.cpPointers[0];
     const c = l.player.container;
     const gi = row ? row.gate | 0 : -1;
-    const ln = gi >= 0 && gi < GATE_LINES.length ? GATE_LINES[gi] : null;
-    const gx = ln ? (ln.x1 + ln.x2) / 2 : (gi >= 0 && RACE_GATES[gi] ? RACE_GATES[gi].x : NaN);
-    const gy = ln ? (ln.y1 + ln.y2) / 2 : (gi >= 0 && RACE_GATES[gi] ? RACE_GATES[gi].y : NaN);
+    const g = gi >= 0 && gi < RACE_GATES.length ? RACE_GATES[gi] : null;
+    const gx = g ? g.x : NaN;
+    const gy = g ? g.y : NaN;
     return {
       gate: gi,
       carX: c.x, carY: c.y,
@@ -189,12 +192,13 @@ test('checkpoint pointer: arrow tracks the next gate, hides near it, returns aft
     .toBeGreaterThan(69);
 
   // ---- phase 2: hidden within the ~120 px near-gate radius ----
-  // 105 px off the gate point: inside the pointer's 120 px hide radius,
-  // outside the server's 90 px GATE_R so the gate does not pass. Due NORTH
-  // of the corner gate — due east would sit between the gate and the wall,
-  // and the server's world clamp (x <= 3036) drags any +x placement to 86 px
-  // from the gate, inside GATE_R. (2950, 295) is 55 px clear of the ring
-  // band's north edge, so no AI traffic shoves it either.
+  // 105 px off the gate point: inside the pointer's 120 px hide radius. The
+  // server no longer passes gates on proximity — a pass credits only when
+  // the relayed segment crosses the snapped line (js/gate-snap.js) within
+  // its span. (2950, 295) sits 74 px BEHIND the diagonal G1 line (x + y =
+  // 3350 there; the point sums to 3245) and 55 px clear of the ring band's
+  // north edge, so the grid -> here teleport never reaches the line and no
+  // AI traffic shoves it either.
   await placeCar(page, 2950, 295);
   await page.waitForTimeout(400);
   st = await pointerState(page);
@@ -203,9 +207,12 @@ test('checkpoint pointer: arrow tracks the next gate, hides near it, returns aft
   expect(st.textVisible).toBe(false);
 
   // ---- phase 3: passes through -> arrow returns, points at gate 2 ----
-  // 80 px off the gate point (inside the server's 90 px GATE_R) but still
-  // off the ring road, clear of AI traffic shoves
-  await placeCar(page, 3030, 400);
+  // Teleport across the line: (2850, 650) is 106 px AHEAD of G1's snapped
+  // line (x + y = 3500 vs 3350), on the plaza sand inside the loop's hole —
+  // 100 px clear of the AI patrol path (x = 2950) — so the relayed segment
+  // (2950, 295) -> (2850, 650) crosses G1 at ~73% of its span and the
+  // server credits the pass.
+  await placeCar(page, 2850, 650);
   await page.waitForFunction(
     () => {
       const s = window.dustValley.scene.scenes[0];
@@ -219,11 +226,13 @@ test('checkpoint pointer: arrow tracks the next gate, hides near it, returns aft
   expect(st.gate).toBe(2);
   expect(st.visible, 'arrow returns after passing').toBe(true);
   expect(st.textVisible).toBe(true);
-  // gate 2 is the bottom-right corner: the car sits just above it, so the
-  // bearing is ~south and the distance ~1400 px
+  // gate 2 is the bottom-right corner: the car sits ~1150 px above it, so
+  // the bearing is ~south. The target is the gate POINT (y 1800), not the
+  // snapped line's midpoint (y ~1778.75) — the 21 px gap is what the +-3 px
+  // window pins (main.js updateRaceFx aims at RACE_GATES[gi])
   const wantAng3 = Math.atan2(st.gateY - st.carY, st.gateX - st.carX);
   expect(angleDiff(st.rotation, wantAng3), 'rotation tracks gate 2').toBeLessThan(0.05);
-  expect(Math.abs(st.gateY - st.carY - 1400), 'gate 2 is ~1400 px below').toBeLessThan(3);
+  expect(Math.abs(st.gateY - st.carY - 1150), 'gate 2 is ~1150 px below').toBeLessThan(3);
   const wantDist3 = Math.hypot(st.gateX - st.carX, st.gateY - st.carY);
   expect(Math.abs(Number(st.text) - Math.round(wantDist3)), 'distance readout matches').toBeLessThanOrEqual(2);
 
@@ -235,10 +244,10 @@ test('checkpoint pointer: arrow tracks the next gate, hides near it, returns aft
     return {
       g0In: s.lineInView(
         { worldView: { x: 1300, y: 300, right: 1620, bottom: 500 } },
-        GATE_LINES[0]),            // (1400,350)-(1400,450): inside
+        GATE_LINES[0]),            // (1400,351.5)-(1400,450): inside
       g1Out: s.lineInView(
         { worldView: { x: 1300, y: 300, right: 1620, bottom: 500 } },
-        GATE_LINES[1]),            // x ~3000: far outside
+        GATE_LINES[1]),            // x ~2900: far outside
       g0Margin: s.lineInView(
         { worldView: { x: 1405, y: 300, right: 1620, bottom: 500 } },
         GATE_LINES[0]),            // endpoint 5 px left of the view: within

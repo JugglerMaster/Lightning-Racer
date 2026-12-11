@@ -35,7 +35,7 @@ are easy to spot.
 | File(s) | Agent | Started (UTC) | What | Status |
 |---------|-------|---------------|------|--------|
 | AGENT_NOTES.md, editor.html, js/editor.js, tests/editor-edit.spec.js | opencode (Qwen4-35B-A3B) | 2026-12-11 04:37 | Editor UX upgrade: hover highlight + edit hints, undo/redo, arrow nudge, duplicate/copy-paste, autosave draft, resize handles, edge re-routing, building/prop/parked-car tools + key dropdowns, .ldtk import, gate-index hard error + renumber | shipped (commit 31d3802; editor-edit.spec.js ships in the follow-up polish batch; 11/11 green, parity OK) |
-| editor.html, js/editor.js | opencode (big-pickle) | 2026-12-11 05:10 | Editor phase 2: WYSIWYG texture previews on canvas + thumbnails, asset browser/picker, AI driving-path overlay, error click-to-locate, drag-drop .ldtk, shortcut help, snap/align aids, road-graph UX/drivability lint | in progress |
+| editor.html, js/editor.js | opencode (big-pickle) | 2026-12-11 05:10 | Editor: WYSIWYG texture rendering on canvas (buildings/props/cars via textures.js + baked car-sprites.js), palette thumbnails + asset browser modal, AI driving-path overlay (compiled loop order + spawn attachment), click-to-locate validation issues + on-canvas markers, drag-drop .ldtk import, shortcut/help overlay (?), snap-to-entity toggle, deeper drivability lint (edge off-road samples/short edges/spawn distance/service-goal). 24/24 editor specs passing. | shipped (partial bundle) |
 | server.py, js/net.js, js/main.js, js/world.js, js/ldtk.js, index.html, tools/check-parity.mjs, tools/dump-course-state.py, tests/*, assets/courses/**, PLAN.md, AGENT_NOTES.md | opencode (Qwen4-35B-A3B) | 2026-12-10 15:53 | PLAN §15 Phase 1 — multi-course rooms: courses.json manifest, per-course server rooms, join carries course id, client map list | shipped (commit 11977f5, 22/22 suite green) |
 | editor.html, js/editor.js, js/ldtk-export.js, tools/make-course-ldtk.mjs, server.py, index.html, tests/editor.spec.js, PLAN.md, TOOLING.md, README.md | opencode (Qwen4-35B-A3B) | 2026-12-10 16:40 | PLAN §15 Phase 2 — map editor: js/ldtk-export.js single-source serializer (byte-identical dust-valley regen), /editor.html canvas editor (bands/gates/graph/spawns/services, live validation, load+fork, save/publish), server /api/publish (strict validation, immutable ids, in-memory registration), join-form link | shipped (commits 0d07b17 + 7212f6b, 30/30 suite green) |
 
@@ -80,6 +80,97 @@ another agent's server.
 | 8233 | gust probe | dedicated isolation server (fuel-probe errands pollute the shared world), auto-started/stopped per run |
 | 8234 | checkpoint-pointer probe | dedicated server (a race needs >=2 players and mode start is global state), auto-started/stopped per run |
 | 8235 | sound probe | dedicated server (remote-sound assertions need a private two-tab world), auto-started/stopped per run |
+
+## Adding a new car — checklist
+
+The client keeps exactly one car list (`js/cars.js` ROSTER); the server's
+validated lists derive from a generated manifest
+(`assets/cars/roster.json`), and the client's validation/footprint mirrors
+derive from ROSTER at load time. Remaining manual steps, in dependency
+order:
+
+**Definition & binds**
+
+1. `js/cars.js` — push the ROSTER entry: `key: 'car_<name>'`, name, color,
+   blurb, `maxSpeed/accel/grip/turn`, `fuelDrain/damageMult`,
+   `sandSpeed/sandGrip`, `ability { kind, letter, cd, name }`. Non-standard
+   sprite footprint (the 22×36 racer grid) needs a `CAR_HALF` entry — Blaze
+   is the only exception today (`{ hw: 5.5, hl: 18 }`). A new ability kind
+   needs its tuning constants beside the existing ones (`SPIN_TIME`,
+   `FLIGHT_SPEED_BONUS`, …).
+2. **Regenerate the server manifest**: `node tools/dump-car-roster.mjs`
+   (rewrites `assets/cars/roster.json`). The server's `VALID_CARS`,
+   `AI_FUEL_DRAIN`, `PHASING_CARS` and collision half-extents all derive
+   from it — no server.py list edits for a plain stat-block car.
+   `npm run check:roster` (wired into `npm test`) fails on a stale manifest.
+3. `js/main.js` — garage swap keys: extend the `carKeys` array
+   (`car1`…`car6`, ~:617) and the DustKeys binds behind them; the garage
+   popup string `PRESS 1-6 TO SWAP CARS - E TO REPAIR` is hardcoded (~:745);
+   the adaptive `swapRange` shorthand (~:692) only collapses to `1-6` for
+   exactly six Digit keys; the fountain menu drains `car5`/`car6` so presses
+   can't leak into a swap (~:530) — extend that drain too.
+
+   (`js/net.js` VALID_CARS and the `js/textures.js` footprint now derive
+   from ROSTER/carHalf — nothing to edit there.)
+
+**Sprites**
+
+4. `assets/cars/<name>.asset.js` (+ its `.skap`/`glb` source), then
+   `node tools/bake-car-sprites.mjs` (needs the `skap` CLI on PATH) to
+   re-bake `js/car-sprites.js`.
+5. `js/textures.js` — the procedural fallback's shape branch (~:690): give
+   the new car a silhouette name. Dimensions come from `carHalf` now, so a
+   non-standard footprint needs no edit here.
+
+**Server (behaviour, not lists)**
+
+6. `server.py` — only ability *behaviour* for a new ability kind: its
+   contact/propagation rules in `resolve_contacts` and friends (~:2000+,
+   ~:2550+, ~:2660+), and add the kind to `PHASING_ABILITIES` (~:140) if it
+   phases through objects. The four validated car lists are manifest-
+   derived (see step 2); `_SPAWNS_DEFAULT` (~:780) only if it should appear
+   as AI traffic (with a cruise speed).
+7. `js/trafficbrain.js` — nothing to change: `trafficFuelDrain` reads the
+   ROSTER directly (`ai_*` → `car_*`).
+
+**Sound & remote rendering**
+
+8. `js/audio.js` — a `PROFILES` engine profile per key (~:28+); a missing
+   key silently falls back to the Comet profile (~:325), so add one only
+   when the car should sound distinct.
+9. `js/remote.js` — per-ability remote effects (~:166-188 Mosey silk
+   alpha/shimmer, ~:384 Blaze flight wings): add branches when the new
+   ability needs remote visuals or sound.
+
+**Showroom & course**
+
+10. Add the parked display entity to the cars layer of
+    `assets/courses/dust-valley.ldtk` (source of truth) **and** the
+    `PARKED_CARS` fallback list in `js/world.js` (~:124). Geometry rules
+    (world.js:115-123): 60 px between labels; **Mosey (1223) and Ridge
+    (1345) hold the service-queue gap at (1300,1610) — never move them**;
+    labels are up to ~56 px wide (SPARKLE). A seventh car extends a cluster
+    outward or starts a new one — keep the garage driveway clear.
+11. `js/editor.js` — the `CAR_KEYS` palette list (~:88) and the dimension
+    branch (~:162): still manual — editor.html doesn't load cars.js. Fold
+    it onto ROSTER or the manifest when the editor work next changes.
+
+**Tests & docs**
+
+12. `tests/garage-slide-probe.spec.js` hardcodes the six-car roster (NAMES
+    list, numbers 1-6, `parked.length === 6`) on purpose — it is the drift
+    detector; update it deliberately on any roster change. Other probes pin
+    specific cars (tag: Blaze/Mosey/Ridge, flight: Blaze, cannon: Ridge,
+    gust: Sparkle; fuel/sound/rooms/admin too): audit for roster-size
+    assumptions.
+13. README.md "Cars & abilities" table — refresh when the roster changes.
+14. A new probe needs a dedicated port — claim a row in the Dev server
+    ports table above.
+
+Rule of thumb: grep for an existing car key (`car_blaze` is the least
+canonical — half-width, ability-special-cased) and every file that
+enumerates all six needs the seventh — except the manifest-derived ones,
+which the check:roster gate catches for you.
 
 ## Static-noise report — 2026-12-10
 

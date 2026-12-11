@@ -680,9 +680,13 @@ function carFallbackCanvas(w, h) {
 }
 
 function drawCarSprite(game, key, palette) {
-  // Blaze (§9) is half width: its own 11 x 36 grid for both the bake and the
-  // fallback, so the shared 22 x 36 stretch can't widen it back out
-  const [w, h] = key === 'car_blaze' ? [11, 36] : [22, 36];
+  // Footprint comes from cars.js's collision authority (CAR_HALF via
+  // carHalf): Blaze (§9) is half width, so its own 11 x 36 grid is used for
+  // both the bake and the fallback — the shared 22 x 36 stretch can't widen
+  // it back out. cars.js loads after this file, but every call here happens
+  // at boot, after all scripts are up.
+  const half = carHalf(key);
+  const [w, h] = [half.hw * 2, half.hl * 2];
   const baked = bakedCarCanvas(key, w, h);
   if (baked) return game.textures.addCanvas(key, baked);
   const base = key.startsWith('ai_') ? 'car_' + key.slice(3) : key;

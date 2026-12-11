@@ -59,6 +59,10 @@ for s in _services:
 print(json.dumps({
     "course": course.id,
     "gates": course.gates,
+    # the snapped race geometry: each line's endpoints (on the white guide
+    # paths) + the forward normal _tick_race's crossing test credits with
+    # (mirror of js/gate-snap.js — check-parity diffs the client's GATE_LINES)
+    "gate_lines": course.gate_lines,
     "waypoints": course.waypoints,
     "graph_source": course.graph_source,
     "loop": [[n["name"], n["x"], n["y"]] for n in _graph["nodes"]],
