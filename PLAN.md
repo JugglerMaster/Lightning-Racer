@@ -1748,11 +1748,10 @@ Two coupled changes, requested together:
 
 ### Open questions (need user input)
 
-- **Touch**: touch has no number keys. Options: (a) keep the DOM panel for
-  touch only, with `.fm-item` made tappable (tap = activate, no E step);
-  (b) keep arrows + TAP cycling for touch. Lean (a) — one less flow to
-  maintain, and tapping a labelled item is the natural touch equivalent of
-  pressing its number.
+- ~~**Touch**~~ — **resolved 2026-12-11 (user)**: touch gets tappable panel
+  items (tap = activate directly, no E step), and the six car buttons are
+  replaced by a single cycle button — see §18. The keyboard number-key
+  activation is unchanged.
 - **Item list rendering**: show all five items with blocked ones dimmed, or
   only the currently-available ones? Lean all-five-dimmed — it doubles as
   the key map and matches the panel's information density today.
@@ -1776,6 +1775,83 @@ Two coupled changes, requested together:
    `selectItem` + interact helpers change); new fountain-selection probe —
    direct activation per item, blocked-press refusals, strip renders per
    seat; screenshot check of the new strip on both services.
+
+---
+
+## 18. Touch fixes — car-switch toggle + zoom lock `[ ]`
+
+Two touch problems reported by the user (2026-12-11), both from driving on
+a phone:
+
+### A. Car switching: one cycle button, not six numbers
+
+The overlay carries six car buttons (`data-touch="car1..6"`, index.html),
+which double as fountain-menu selectors while the panel is open
+(`relabelTouchCars` swaps their labels to RACE/TAG/STOP/RST/DNC). That's
+six small targets doing two jobs — too many buttons, and the relabel flip
+is easy to miss mid-race.
+
+**Design**:
+
+- Replace the six car buttons with **one CYCLE button**: each tap advances
+  to the next car in the roster (wrapping), firing the same `switchCar`
+  path as the number keys (popup "NOW DRIVING …", net `setCar`, sounds).
+  The button shows the car it *will* swap to (or the current one — decide
+  at build time; lean showing the current car's name so the tap target
+  doubles as a readout).
+- `relabelTouchCars` goes away entirely: the fountain panel is tappable
+  (§17) and needs no button relabeling; the shop prompt line names the
+  cycle button instead of "PRESS 1-6".
+- Keep the buttons draggable/editable like the rest of the overlay
+  (saved layout, MOVE mode, healOverflow) — one button, same machinery.
+- Keyboard/desktop unaffected (1-6 stay); the cycle button is touch-only.
+- AI autopilot unaffected (it doesn't use touch).
+
+### B. Pinch-zoom: stops being zoomable (and can't un-zoom)
+
+Symptom: the screen sometimes zooms in and won't zoom back out. The game
+canvas is `Phaser.Scale.FIT` (letterboxed, no in-game zoom controls), so
+this is browser-level pinch zoom, not the camera. `index.html` already sets
+`maximum-scale=1, user-scalable=no` — but **iOS Safari has ignored that
+since iOS 10** (accessibility), and Android Chrome force-zooms too.
+`touch-action: none` on the canvas blocks page scrolling/panning but does
+**not** block the browser's pinch-zoom gesture. touch.js already reacts to
+zoom *after* it happens (visual-viewport re-anchoring + healOverflow);
+what's missing is prevention.
+
+**Design** (prevention first, recovery as backstop):
+
+- **Prevent the gesture** (index.html/sandbox.html + a touch.js init hook):
+  - `preventDefault` on `gesturestart` / `gesturechange` / `gestureend`
+    (WebKit-only events, fires before the zoom applies) — document-level;
+  - `preventDefault` on multi-finger `touchmove` / `touchstart` outside the
+    draggable-edit path (single-finger control touches keep working; the
+    overlay already preventDefaults its own buttons);
+  - suppress double-tap zoom (`touch-action: manipulation` on the page +
+    a two-tap guard if double-tap still slips through on some builds).
+- **Recover if zoom slips through** (accessibility settings, exotic
+  builds): when `visualViewport.scale` drifts above ~1.05, run the existing
+  re-anchor + heal pass immediately and surface the `?vvp=1` telemetry
+  strip hint; there is no public API to reset iOS zoom programmatically,
+  so prevention is the fix and healing only limits the damage.
+- **Diagnose before coding**: a forced-touch probe phase that pinch-zooms
+  (synthetic two-pointer gesture) and asserts `visualViewport.scale`
+  stays 1; if the gesture can't be synthesized headlessly, verify on a
+  real device via the user (same as the §11 touch audit).
+- Keep the existing visual-viewport machinery untouched — it's the safety
+  net for system-level zoom (Display Zoom, accessibility) that prevention
+  can't stop.
+
+### Build sketch
+
+1. index.html / sandbox.html: swap the six car buttons for one CYCLE
+   button; `touch-action` + viewport tweaks.
+2. js/touch.js: cycle-button wiring (tap → next car), gesture-prevention
+   hooks, heal trigger on scale drift.
+3. js/main.js: retire `relabelTouchCars`; touch shop/fountain prompts name
+   the cycle button; §17 tappable fountain items land here too.
+4. Tests: touch-probe gets a car-cycle assertion + a zoom-lock phase
+   (synthetic pinch if possible); existing touch probes keep passing.
 
 ---
 
@@ -1818,7 +1894,10 @@ Two coupled changes, requested together:
 19. **17 fountain & shop selection rework** — number-key direct activation
     (no E confirm), shared shop-style HUD action strip, smaller crisper
     text on a proper background for both services; resolve the open
-    questions (touch flow, dimmed-vs-hidden items, arrows) before starting
+    questions (dimmed-vs-hidden items, arrows) before starting
+20. **18 touch fixes** — single CYCLE button replaces the six car buttons,
+    tappable fountain items (§17), pinch-zoom prevention + recovery;
+    lands with or just before §17 (shared touch prompt rework)
 
 ## Verification checklist (per feature)
 
