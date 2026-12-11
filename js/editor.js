@@ -25,13 +25,19 @@
     doc: null,
     meta: { id: '', name: 'New Map', author: '', max: '', preview: '#d4a56a' },
     tool: 'select',
-    sel: null,            // {kind, ref, key?} — key only for services
+    sel: null,            // {kind, ref, key?} — key only for services (primary)
+    sels: [],             // multi-selection; includes primary when present
     view: { x: 0, y: 0, scale: 1 },
     snap: true,
+    snapEntity: false,
     labels: true,
+    showAiPath: true,
+    showTextures: true,
+    layers: { bands: true, decor: true, graph: true, gates: true, spawns: true, services: true },
     edgeFrom: null,       // pending edge source node (node tool flow)
-    drag: null,           // {ent, kind, startWX, startWY, ox, oy, moved}
+    drag: null,           // {ent, kind, startWX, startWY, ox, oy, moved, items?}
     bandDrag: null,       // {x0, y0, x1, y1} rubber band while painting
+    marquee: null,        // {x0,y0,x1,y1, additive} select-tool box selection
     pan: null,            // {startX, startY, vx, vy}
     spaceDown: false,
     hover: { x: 0, y: 0 },
@@ -46,6 +52,26 @@
 
   const SNAP = 10;
   const snap = (v) => (state.snap ? Math.round(v / SNAP) * SNAP : Math.round(v));
+  function snapPoint(x, y, excludeRef) {
+    let sx = snap(x), sy = snap(y);
+    if (!state.snapEntity) return { x: sx, y: sy };
+    const tol = 12 / state.view.scale;
+    let best = null;
+    const consider = (px, py) => {
+      const d = Math.hypot(px - x, py - y);
+      if (d <= tol && (!best || d < best.d)) best = { x: px, y: py, d };
+    };
+    const doc = state.doc;
+    for (const n of doc.graph.nodes) if (n !== excludeRef) consider(n.x, n.y);
+    for (const g of doc.gates) if (g !== excludeRef) consider(g.x, g.y);
+    for (const s of doc.spawns) if (s !== excludeRef) consider(s.x, s.y);
+    for (const k of Object.keys(doc.services)) { const s = doc.services[k]; if (s !== excludeRef) consider(s.x, s.y); }
+    if (doc.fountain && doc.fountain !== excludeRef) consider(doc.fountain.x, doc.fountain.y);
+    for (const b of doc.buildings) if (b !== excludeRef) consider(b.x, b.y);
+    for (const p of doc.props) if (p !== excludeRef) consider(p.x, p.y);
+    for (const c of doc.cars) if (c !== excludeRef) consider(c.x, c.y);
+    return best ? { x: best.x, y: best.y } : { x: sx, y: sy };
+  }
 
   // ----------------------------------------------------------- key registries
   // The textures the game can render, so palette dropdowns and property
@@ -67,6 +93,125 @@
   const AI_KEYS = ['ai_comet', 'ai_boulder', 'ai_mosey', 'ai_ridge'];
   // keep a stray key selectable instead of silently resetting it to the first option
   const withCurrent = (list, cur) => (list.includes(cur) ? list : [cur, ...list]);
+
+  // ---------------------------------------------------------- texture previews
+  // Pure-canvas previews (no Phaser). Procedural building/prop art reuses the
+  // draw* functions from js/textures.js; car art uses baked CAR_SPRITE_PIXELS.
+  const PREVIEW_CACHE = new Map();
+  function makeCanvasLocal(w, h) {
+    const c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    return c;
+  }
+  function decodeBakedSprite(key, w, h) {
+    if (typeof CAR_SPRITE_PIXELS === 'undefined' || !CAR_SPRITE_PIXELS[key]) return null;
+    const scale = (typeof CAR_SPRITE_SCALE === 'number' && CAR_SPRITE_SCALE > 0) ? CAR_SPRITE_SCALE : 1;
+    const bin = atob(CAR_SPRITE_PIXELS[key]);
+    const data = new Uint8ClampedArray(bin.length);
+    for (let i = 0; i < bin.length; i++) data[i] = bin.charCodeAt(i);
+    const cw = w * scale, ch = h * scale;
+    const c = makeCanvasLocal(cw, ch);
+    const cctx = c.getContext('2d');
+    const img = cctx.createImageData(cw, ch);
+    img.data.set(data);
+    cctx.putImageData(img, 0, 0);
+    return c;
+  }
+  function drawProcedural(key, w, h) {
+    const c = makeCanvasLocal(w, h);
+    const cctx = c.getContext('2d');
+    cctx.imageSmoothingEnabled = false;
+    const fn = {
+      cactus: typeof drawCactus === 'function' ? drawCactus : null,
+      rock: typeof drawRock === 'function' ? drawRock : null,
+      gas_station: typeof drawGasStation === 'function' ? drawGasStation : null,
+      mechanic_shop: typeof drawMechanic === 'function' ? drawMechanic : null,
+      diner: typeof drawDiner === 'function' ? drawDiner : null,
+      motel: typeof drawMotel === 'function' ? drawMotel : null,
+      water_tower: typeof drawWaterTower === 'function' ? drawWaterTower : null,
+      shop: typeof drawShop === 'function' ? drawShop : null,
+      burger_dog: typeof drawBurgerDog === 'function' ? drawBurgerDog : null,
+    }[key];
+    if (fn) { fn(cctx, w, h); return c; }
+    // generic fallback so unknown-but-placed keys still preview as a box
+    cctx.fillStyle = '#7a8a9a';
+    cctx.fillRect(0, 0, w, h);
+    cctx.strokeStyle = '#333';
+    cctx.strokeRect(0.5, 0.5, w - 1, h - 1);
+    return c;
+  }
+  function previewFor(kind, key) {
+    const cacheKey = kind + ':' + key;
+    if (PREVIEW_CACHE.has(cacheKey)) return PREVIEW_CACHE.get(cacheKey);
+    let canvas = null, w = 0, h = 0, label = key;
+    if (kind === 'building') {
+      const def = BUILDING_DEFAULTS[key] || { w: 64, h: 48 };
+      w = def.w; h = def.h;
+      canvas = drawProcedural(key, w, h);
+      if (!canvas) {
+        canvas = makeCanvasLocal(w, h);
+        const cctx = canvas.getContext('2d');
+        cctx.fillStyle = '#7a8a9a'; cctx.fillRect(0, 0, w, h);
+        cctx.strokeStyle = '#333'; cctx.strokeRect(0.5, 0.5, w - 1, h - 1);
+      }
+      label = `${key} (${w}×${h})`;
+    } else if (kind === 'prop') {
+      w = 16; h = 16;
+      canvas = drawProcedural(key, w, h) || makeCanvasLocal(w, h);
+      label = `${key} (${w}×${h})`;
+    } else if (kind === 'car') {
+      const base = key === 'parked_car' ? 'parked_car' : key;
+      const dims = key === 'car_blaze' ? [11, 36] : [22, 36];
+      w = dims[0]; h = dims[1];
+      canvas = decodeBakedSprite(base, w, h);
+      if (!canvas) {
+        // procedural fallback via drawCarShape when bake missing
+        const scale = (typeof CAR_SPRITE_SCALE === 'number' && CAR_SPRITE_SCALE > 0) ? CAR_SPRITE_SCALE : 1;
+        canvas = makeCanvasLocal(w * scale, h * scale);
+        const cctx = canvas.getContext('2d');
+        cctx.imageSmoothingEnabled = false;
+        cctx.scale(scale, scale);
+        const palette = { outline:'#2a2a2a', body:'#c04040', stripe:'#f0d8a8', window:'#3d5d6b', tire:'#1a1a1a', headlight:'#f8f0a0' };
+        if (typeof drawCarShape === 'function') drawCarShape(cctx, w, h, palette, 'sedan');
+        else { cctx.fillStyle = '#c04040'; cctx.fillRect(0,0,w,h); }
+      }
+      label = `${key} (${w}×${h})`;
+    } else if (kind === 'spawn') {
+      const dims = key === 'ai_blaze' ? [11, 36] : [22, 36];
+      w = dims[0]; h = dims[1];
+      const bakedKey = key; // ai_* keys exist in baked pixels
+      canvas = decodeBakedSprite(bakedKey, w, h) || decodeBakedSprite('car_' + key.slice(3), w, h);
+      if (!canvas) {
+        canvas = makeCanvasLocal(w, h);
+        const cctx = canvas.getContext('2d'); cctx.fillStyle = '#c08040'; cctx.fillRect(0,0,w,h);
+      }
+      label = `${key} (${w}×${h})`;
+    }
+    const out = { canvas, w, h, label };
+    PREVIEW_CACHE.set(cacheKey, out);
+    return out;
+  }
+  function renderPreviewBox(container, kind, key) {
+    if (!container) return;
+    container.textContent = '';
+    const info = previewFor(kind, key);
+    if (info && info.canvas) {
+      const thumb = makeCanvasLocal(Math.max(1, info.canvas.width), Math.max(1, info.canvas.height));
+      const tctx = thumb.getContext('2d');
+      tctx.imageSmoothingEnabled = false;
+      tctx.drawImage(info.canvas, 0, 0);
+      // scale down for UI
+      const max = 56;
+      const s = Math.min(1, max / Math.max(thumb.width, thumb.height));
+      thumb.style.width = Math.round(thumb.width * s) + 'px';
+      thumb.style.height = Math.round(thumb.height * s) + 'px';
+      container.append(thumb);
+    }
+    const meta = document.createElement('div');
+    meta.className = 'meta';
+    meta.textContent = info ? info.label : key;
+    container.append(meta);
+  }
   // hover memo: the canvas redraws only when the hovered entity actually changes
   let hoverRef = null;
   let hoverSeen = false;
@@ -110,6 +255,7 @@
     state.doc = top.doc;
     state.coalesce = null;
     state.sel = null;
+    state.sels = [];
     state.resize = null;
     state.edgeDrag = null;
     syncWorldInputs();
@@ -127,6 +273,7 @@
     state.doc = top.doc;
     state.coalesce = null;
     state.sel = null;
+    state.sels = [];
     state.resize = null;
     state.edgeDrag = null;
     syncWorldInputs();
@@ -298,7 +445,7 @@
     const doc = state.doc;
 
     // road bands
-    for (const b of doc.bands) {
+    if (state.layers.bands) for (const b of doc.bands) {
       ctx.fillStyle = surfaceColor(b.surface);
       ctx.fillRect(b.x, b.y, b.w, b.h);
       ctx.strokeStyle = 'rgba(0,0,0,0.25)';
@@ -323,46 +470,70 @@
     }
 
     // buildings / props / cars (decor carried through round-trips)
-    for (const b of doc.buildings) {
-      ctx.fillStyle = '#7a8a9a';
-      ctx.fillRect(b.x - b.w / 2, b.y - b.h / 2, b.w, b.h);
-      ctx.strokeStyle = 'rgba(0,0,0,0.3)';
-      ctx.lineWidth = line(1);
-      ctx.strokeRect(b.x - b.w / 2, b.y - b.h / 2, b.w, b.h);
-    }
-    for (const p of doc.props) {
-      ctx.fillStyle = '#6a8a4a';
-      ctx.beginPath(); ctx.arc(p.x, p.y, line(7), 0, Math.PI * 2); ctx.fill();
-    }
-    for (const c of doc.cars) {
-      ctx.fillStyle = '#c04040';
-      ctx.save();
-      ctx.translate(c.x, c.y);
-      ctx.rotate(c.rotation || 0);
-      ctx.fillRect(-line(9), -line(5), line(18), line(10));
-      ctx.restore();
+    if (state.layers.decor) {
+      for (const b of doc.buildings) {
+        const info = state.showTextures ? previewFor('building', b.key) : null;
+        if (info && info.canvas) {
+          ctx.drawImage(info.canvas, b.x - b.w / 2, b.y - b.h / 2, b.w, b.h);
+        } else {
+          ctx.fillStyle = '#7a8a9a';
+          ctx.fillRect(b.x - b.w / 2, b.y - b.h / 2, b.w, b.h);
+        }
+        ctx.strokeStyle = 'rgba(0,0,0,0.35)';
+        ctx.lineWidth = line(1);
+        ctx.strokeRect(b.x - b.w / 2, b.y - b.h / 2, b.w, b.h);
+      }
+      for (const p of doc.props) {
+        const info = state.showTextures ? previewFor('prop', p.key) : null;
+        if (info && info.canvas) {
+          ctx.drawImage(info.canvas, p.x - info.w / 2, p.y - info.h / 2, info.w, info.h);
+        } else {
+          ctx.fillStyle = '#6a8a4a';
+          ctx.beginPath(); ctx.arc(p.x, p.y, line(7), 0, Math.PI * 2); ctx.fill();
+        }
+      }
+      for (const c of doc.cars) {
+        const info = state.showTextures ? previewFor('car', c.key) : null;
+        ctx.save();
+        ctx.translate(c.x, c.y);
+        ctx.rotate(c.rotation || 0);
+        if (info && info.canvas) {
+          ctx.drawImage(info.canvas, -info.w / 2, -info.h / 2, info.w, info.h);
+        } else {
+          ctx.fillStyle = '#c04040';
+          ctx.fillRect(-line(9), -line(5), line(18), line(10));
+        }
+        ctx.restore();
+      }
     }
 
     // services (interaction radii)
-    for (const kind of Object.keys(doc.services)) {
-      const s = doc.services[kind];
-      ctx.strokeStyle = 'rgba(74,168,192,0.7)';
-      ctx.lineWidth = line(1.5);
-      ctx.setLineDash([line(8), line(8)]);
-      ctx.beginPath(); ctx.arc(s.x, s.y, s.r || 64, 0, Math.PI * 2); ctx.stroke();
-      ctx.setLineDash([]);
-      ctx.fillStyle = '#4aa8c0';
-      ctx.beginPath(); ctx.arc(s.x, s.y, line(7), 0, Math.PI * 2); ctx.fill();
-    }
-    if (doc.fountain) {
-      ctx.fillStyle = '#60a0c0';
-      ctx.beginPath(); ctx.arc(doc.fountain.x, doc.fountain.y, doc.fountain.r, 0, Math.PI * 2); ctx.fill();
+    if (state.layers.services) {
+      for (const kind of Object.keys(doc.services)) {
+        const s = doc.services[kind];
+        ctx.strokeStyle = 'rgba(74,168,192,0.7)';
+        ctx.lineWidth = line(1.5);
+        ctx.setLineDash([line(8), line(8)]);
+        ctx.beginPath(); ctx.arc(s.x, s.y, s.r || 64, 0, Math.PI * 2); ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = '#4aa8c0';
+        ctx.beginPath(); ctx.arc(s.x, s.y, line(7), 0, Math.PI * 2); ctx.fill();
+      }
+      if (doc.fountain) {
+        ctx.fillStyle = '#60a0c0';
+        ctx.beginPath(); ctx.arc(doc.fountain.x, doc.fountain.y, doc.fountain.r, 0, Math.PI * 2); ctx.fill();
+      }
     }
 
     // road graph: edges first (under nodes)
     const byName = {};
     for (const n of doc.graph.nodes) byName[n.name] = n;
-    for (const e of doc.graph.edges) {
+    let compiled = null;
+    if (state.showAiPath) {
+      const check = RoadGraph.validate(doc.graph);
+      if (check.ok) { try { compiled = RoadGraph.compile(doc.graph); } catch { compiled = null; } }
+    }
+    if (state.layers.graph) for (const e of doc.graph.edges) {
       const a = byName[e.from], b = byName[e.to];
       if (!a || !b) continue;
       const isSel = state.sel && state.sel.kind === 'edge' && state.sel.ref === e;
@@ -381,7 +552,52 @@
       ctx.lineTo(px + Math.cos(ang - 2.5) * hs, py + Math.sin(ang - 2.5) * hs);
       ctx.closePath(); ctx.fill();
     }
-    for (const n of doc.graph.nodes) {
+
+    // AI driving path overlay: compiled through-loop order + spawn attachments
+    if (state.layers.graph && compiled && compiled.nodes && compiled.nodes.length) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(80, 220, 140, 0.85)';
+      ctx.lineWidth = line(4);
+      ctx.setLineDash([line(10), line(8)]);
+      ctx.beginPath();
+      for (let i = 0; i < compiled.nodes.length; i++) {
+        const n = compiled.nodes[i];
+        if (i === 0) ctx.moveTo(n.x, n.y); else ctx.lineTo(n.x, n.y);
+      }
+      ctx.closePath();
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = 'rgba(80, 220, 140, 0.95)';
+      ctx.font = `bold ${12 / scale}px ui-monospace, monospace`;
+      for (let i = 0; i < compiled.nodes.length; i++) {
+        const n = compiled.nodes[i];
+        ctx.fillStyle = '#111';
+        ctx.beginPath(); ctx.arc(n.x, n.y, line(10), 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = 'rgba(80,220,140,0.95)';
+        ctx.lineWidth = line(1.5);
+        ctx.stroke();
+        ctx.fillStyle = '#7ff0b0';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(String(i), n.x, n.y);
+      }
+      // spawn -> nearest/wp node link
+      for (const s of doc.spawns) {
+        const idx = (Number.isInteger(s.wp) && s.wp >= 0 && s.wp < compiled.nodes.length)
+          ? s.wp : compiled.nearestIdx(s.x, s.y);
+        const n = compiled.nodes[idx];
+        if (!n) continue;
+        ctx.strokeStyle = 'rgba(255,180,90,0.8)';
+        ctx.lineWidth = line(1.5);
+        ctx.setLineDash([line(5), line(5)]);
+        ctx.beginPath(); ctx.moveTo(s.x, s.y); ctx.lineTo(n.x, n.y); ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = 'rgba(255,180,90,0.9)';
+        ctx.beginPath(); ctx.arc(n.x, n.y, line(3), 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.restore();
+    }
+    if (state.layers.graph) for (const n of doc.graph.nodes) {
       const isSel = state.sel && state.sel.kind === 'node' && state.sel.ref === n;
       ctx.beginPath();
       ctx.arc(n.x, n.y, line(8), 0, Math.PI * 2);
@@ -398,7 +614,7 @@
     }
 
     // traffic spawns
-    for (const s of doc.spawns) {
+    if (state.layers.spawns) for (const s of doc.spawns) {
       const isSel = state.sel && state.sel.kind === 'spawn' && state.sel.ref === s;
       ctx.fillStyle = isSel ? '#ffffff' : '#c08040';
       ctx.beginPath(); ctx.arc(s.x, s.y, line(7), 0, Math.PI * 2); ctx.fill();
@@ -411,7 +627,7 @@
     }
 
     // gates: diamonds, index label, finish flagged
-    for (const g of doc.gates) {
+    if (state.layers.gates) for (const g of doc.gates) {
       const isSel = state.sel && state.sel.kind === 'gate' && state.sel.ref === g;
       const s = line(11);
       ctx.fillStyle = isSel ? '#ffffff' : (g.kind === 'finish' ? '#f2ead0' : '#e8c34a');
@@ -432,7 +648,7 @@
     }
 
     // selection highlight
-    if (state.sel) drawSelection(state.sel);
+    for (const s of selectedList()) drawSelection(s);
 
     // resize + edge-endpoint handles (Select tool only)
     if (state.tool === 'select' && !state.drag && !state.resize && !state.pan) {
@@ -474,6 +690,42 @@
       ctx.strokeRect(b.x, b.y, b.w, b.h);
       ctx.setLineDash([]);
     }
+    if (state.marquee) {
+      const m = state.marquee;
+      const x = Math.min(m.x0,m.x1), y = Math.min(m.y0,m.y1), w = Math.abs(m.x1-m.x0), h = Math.abs(m.y1-m.y0);
+      ctx.fillStyle = 'rgba(212,165,106,0.12)';
+      ctx.fillRect(x, y, w, h);
+      ctx.strokeStyle = '#d4a56a';
+      ctx.lineWidth = line(1.5);
+      ctx.setLineDash([line(6), line(4)]);
+      ctx.strokeRect(x, y, w, h);
+      ctx.setLineDash([]);
+    }
+
+    // on-canvas error/warn markers (click issue list to focus; markers show where)
+    for (const issue of state.issues) {
+      const t = issue.target;
+      if (!t || !t.ref) continue;
+      const r = t.ref;
+      let x = r.x, y = r.y;
+      if (t.kind === 'edge') {
+        const byNameE = {};
+        for (const n of doc.graph.nodes) byNameE[n.name] = n;
+        const a = byNameE[r.from], b = byNameE[r.to];
+        if (!a || !b) continue;
+        x = (a.x + b.x) / 2; y = (a.y + b.y) / 2;
+      }
+      if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+      ctx.save();
+      ctx.strokeStyle = issue.level === 'error' ? 'rgba(255,80,70,0.95)' : 'rgba(255,210,80,0.9)';
+      ctx.lineWidth = line(2);
+      ctx.beginPath(); ctx.arc(x, y, line(13), 0, Math.PI * 2); ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(x - line(6), y - line(6)); ctx.lineTo(x + line(6), y + line(6));
+      ctx.moveTo(x + line(6), y - line(6)); ctx.lineTo(x - line(6), y + line(6));
+      ctx.stroke();
+      ctx.restore();
+    }
 
     // labels in screen space (constant size at any zoom)
     if (state.labels) drawLabels(dpr);
@@ -484,16 +736,22 @@
   function drawSelection(sel) {
     const line = (px) => px / state.view.scale;
     const pad = line(6);
-    ctx.strokeStyle = '#ffffff';
-    ctx.lineWidth = line(2);
-    ctx.setLineDash([line(6), line(4)]);
     const r = sel.ref;
+    const isPrimary = state.sel && state.sel.ref === sel.ref;
+    ctx.strokeStyle = isPrimary ? '#ffffff' : '#ffd070';
+    ctx.lineWidth = line(isPrimary ? 2 : 1.5);
+    ctx.setLineDash([line(6), line(4)]);
     if (sel.kind === 'band') {
       ctx.strokeRect(r.x - pad, r.y - pad, r.w + pad * 2, r.h + pad * 2);
     } else if (sel.kind === 'building') {
       ctx.strokeRect(r.x - r.w / 2 - pad, r.y - r.h / 2 - pad, r.w + pad * 2, r.h + pad * 2);
     } else if (sel.kind === 'service') {
       ctx.beginPath(); ctx.arc(r.x, r.y, (r.r || 64) + pad, 0, Math.PI * 2); ctx.stroke();
+    } else if (sel.kind === 'edge') {
+      const byName = {};
+      for (const n of state.doc.graph.nodes) byName[n.name] = n;
+      const a = byName[r.from], b = byName[r.to];
+      if (a && b) { ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke(); }
     } else if (sel.kind === 'fountain' || sel.kind === 'node' || sel.kind === 'spawn' ||
                sel.kind === 'prop' || sel.kind === 'car' || sel.kind === 'gate') {
       ctx.beginPath(); ctx.arc(r.x, r.y, line(16) + pad, 0, Math.PI * 2); ctx.stroke();
@@ -534,32 +792,34 @@
     const near = (x, y) => Math.hypot(wx - x, wy - y) <= tol + 4;
     const doc = state.doc;
     // point entities first (topmost by draw order, reversed)
-    for (const g of doc.gates) if (near(g.x, g.y)) return { kind: 'gate', ref: g };
-    for (const n of doc.graph.nodes) if (near(n.x, n.y)) return { kind: 'node', ref: n };
-    for (const s of doc.spawns) if (near(s.x, s.y)) return { kind: 'spawn', ref: s };
-    for (const kind of Object.keys(doc.services)) {
+    if (state.layers.gates) for (const g of doc.gates) if (near(g.x, g.y)) return { kind: 'gate', ref: g };
+    if (state.layers.graph) for (const n of doc.graph.nodes) if (near(n.x, n.y)) return { kind: 'node', ref: n };
+    if (state.layers.spawns) for (const s of doc.spawns) if (near(s.x, s.y)) return { kind: 'spawn', ref: s };
+    if (state.layers.services) for (const kind of Object.keys(doc.services)) {
       const s = doc.services[kind];
       if (near(s.x, s.y)) return { kind: 'service', ref: s, key: kind };
     }
-    if (doc.fountain && near(doc.fountain.x, doc.fountain.y)) return { kind: 'fountain', ref: doc.fountain };
-    for (const p of doc.props) if (near(p.x, p.y)) return { kind: 'prop', ref: p };
-    for (const c of doc.cars) if (near(c.x, c.y)) return { kind: 'car', ref: c };
+    if (state.layers.services && doc.fountain && near(doc.fountain.x, doc.fountain.y)) return { kind: 'fountain', ref: doc.fountain };
+    if (state.layers.decor) for (const p of doc.props) if (near(p.x, p.y)) return { kind: 'prop', ref: p };
+    if (state.layers.decor) for (const c of doc.cars) if (near(c.x, c.y)) return { kind: 'car', ref: c };
     // rectangles
-    for (const b of doc.buildings) {
+    if (state.layers.decor) for (const b of doc.buildings) {
       if (wx >= b.x - b.w / 2 - tol && wx <= b.x + b.w / 2 + tol &&
           wy >= b.y - b.h / 2 - tol && wy <= b.y + b.h / 2 + tol) {
         return { kind: 'building', ref: b };
       }
     }
     // edges (point-to-segment)
-    const byName = {};
-    for (const n of doc.graph.nodes) byName[n.name] = n;
-    for (const e of doc.graph.edges) {
-      const a = byName[e.from], b = byName[e.to];
-      if (!a || !b) continue;
-      if (distToSegment(wx, wy, a.x, a.y, b.x, b.y) <= tol + 3) return { kind: 'edge', ref: e };
+    if (state.layers.graph) {
+      const byName = {};
+      for (const n of doc.graph.nodes) byName[n.name] = n;
+      for (const e of doc.graph.edges) {
+        const a = byName[e.from], b = byName[e.to];
+        if (!a || !b) continue;
+        if (distToSegment(wx, wy, a.x, a.y, b.x, b.y) <= tol + 3) return { kind: 'edge', ref: e };
+      }
     }
-    for (const band of doc.bands) {
+    if (state.layers.bands) for (const band of doc.bands) {
       if (wx >= band.x && wx <= band.x + band.w && wy >= band.y && wy <= band.y + band.h) {
         return { kind: 'band', ref: band };
       }
@@ -718,6 +978,25 @@
   }
 
   // ---------------------------------------------------------------- tools
+  function sameSel(a, b) {
+    return !!(a && b && a.kind === b.kind && a.ref === b.ref && (a.key || null) === (b.key || null));
+  }
+  function setSelection(sel, additive = false) {
+    if (!sel) { state.sel = null; state.sels = []; return; }
+    if (!additive) { state.sel = sel; state.sels = [sel]; return; }
+    const idx = state.sels.findIndex((s) => sameSel(s, sel));
+    if (idx >= 0) {
+      state.sels.splice(idx, 1);
+      state.sel = state.sels[state.sels.length - 1] || null;
+    } else {
+      state.sels.push(sel);
+      setSelection(sel);
+    }
+  }
+  function selectedList() { return state.sels.length ? state.sels : (state.sel ? [state.sel] : []); }
+  function isSelected(ref) { return selectedList().some((s) => s.ref === ref); }
+  function primarySel() { return state.sel; }
+
   function setTool(tool) {
     state.tool = tool;
     state.edgeFrom = null;
@@ -738,31 +1017,32 @@
 
   function placeAt(tool, wx, wy) {
     const doc = state.doc;
-    const x = snap(wx), y = snap(wy);
+    const p = snapPoint(wx, wy);
+    const x = p.x, y = p.y;
     snapshot(`place ${tool}`);
     if (tool === 'gate') {
       const g = { index: doc.gates.length, kind: doc.gates.length ? 'checkpoint' : 'finish', x, y };
       doc.gates.push(g);
-      state.sel = { kind: 'gate', ref: g };
+      setSelection({ kind: 'gate', ref: g });
     } else if (tool === 'node') {
       let i = 1;
       const names = new Set(doc.graph.nodes.map((n) => n.name));
       while (names.has('n' + i)) i += 1;
       const n = { name: 'n' + i, kind: 'junction', goal: '', x, y };
       doc.graph.nodes.push(n);
-      state.sel = { kind: 'node', ref: n };
+      setSelection({ kind: 'node', ref: n });
     } else if (tool === 'spawn') {
       const s = { key: 'ai_comet', name: 'AI', x, y, heading: 0, cruise: 120, wp: 0 };
       doc.spawns.push(s);
-      state.sel = { kind: 'spawn', ref: s };
+      setSelection({ kind: 'spawn', ref: s });
     } else if (tool === 'service') {
       const kind = $('serviceKind').value;
       doc.services[kind] = { x, y, r: 64, label: kind.toUpperCase() };
-      state.sel = { kind: 'service', ref: doc.services[kind], key: kind };
+      setSelection({ kind: 'service', ref: doc.services[kind], key: kind });
     } else if (tool === 'fountain') {
       doc.fountain = { x, y, r: 45 };
       doc.services.fountain = { x, y, r: 130, label: 'FOUNTAIN PLAZA' };
-      state.sel = { kind: 'fountain', ref: doc.fountain };
+      setSelection({ kind: 'fountain', ref: doc.fountain });
     } else if (tool === 'building') {
       const key = $('buildingKind').value || 'gas_station';
       const def = BUILDING_DEFAULTS[key] || { w: 64, h: 48 };
@@ -771,15 +1051,15 @@
       if ($('buildingRepair').checked) b.repair = true;
       if ($('buildingFood').checked) b.food = true;
       doc.buildings.push(b);
-      state.sel = { kind: 'building', ref: b };
+      setSelection({ kind: 'building', ref: b });
     } else if (tool === 'prop') {
       const p = { key: $('propKind').value, x, y };
       doc.props.push(p);
-      state.sel = { kind: 'prop', ref: p };
+      setSelection({ kind: 'prop', ref: p });
     } else if (tool === 'car') {
       const c = { key: $('carKind').value, rotation: Number($('carRotation').value) || 0, x, y };
       doc.cars.push(c);
-      state.sel = { kind: 'car', ref: c };
+      setSelection({ kind: 'car', ref: c });
     }
     markDirty();
     renderProps();
@@ -788,28 +1068,30 @@
   }
 
   function deleteSel() {
-    const sel = state.sel;
-    if (!sel) return;
-    snapshot(`delete ${sel.kind}`);
+    const sels = selectedList();
+    if (!sels.length) return;
+    snapshot(sels.length > 1 ? `delete ${sels.length} items` : `delete ${sels[0].kind}`);
     const doc = state.doc;
-    const ref = sel.ref;
-    if (sel.kind === 'gate') doc.gates.splice(doc.gates.indexOf(ref), 1);
-    else if (sel.kind === 'node') {
-      doc.graph.nodes.splice(doc.graph.nodes.indexOf(ref), 1);
-      // edges referencing the node die with it
-      doc.graph.edges = doc.graph.edges.filter(
-        (e) => e.from !== ref.name && e.to !== ref.name);
-    } else if (sel.kind === 'edge') doc.graph.edges.splice(doc.graph.edges.indexOf(ref), 1);
-    else if (sel.kind === 'spawn') doc.spawns.splice(doc.spawns.indexOf(ref), 1);
-    else if (sel.kind === 'service') delete doc.services[sel.key];
-    else if (sel.kind === 'fountain') {
-      doc.fountain = null;
-      delete doc.services.fountain;
-    } else if (sel.kind === 'prop') doc.props.splice(doc.props.indexOf(ref), 1);
-    else if (sel.kind === 'car') doc.cars.splice(doc.cars.indexOf(ref), 1);
-    else if (sel.kind === 'building') doc.buildings.splice(doc.buildings.indexOf(ref), 1);
-    else if (sel.kind === 'band') doc.bands.splice(doc.bands.indexOf(ref), 1);
-    state.sel = null;
+    const seen = new Set();
+    for (const sel of sels) {
+      const ref = sel.ref;
+      if (!ref || seen.has(ref)) continue;
+      seen.add(ref);
+      if (sel.kind === 'gate') { const i = doc.gates.indexOf(ref); if (i >= 0) doc.gates.splice(i, 1); }
+      else if (sel.kind === 'node') {
+        const i = doc.graph.nodes.indexOf(ref);
+        if (i >= 0) doc.graph.nodes.splice(i, 1);
+        doc.graph.edges = doc.graph.edges.filter((e) => e.from !== ref.name && e.to !== ref.name);
+      } else if (sel.kind === 'edge') { const i = doc.graph.edges.indexOf(ref); if (i >= 0) doc.graph.edges.splice(i, 1); }
+      else if (sel.kind === 'spawn') { const i = doc.spawns.indexOf(ref); if (i >= 0) doc.spawns.splice(i, 1); }
+      else if (sel.kind === 'service') { if (sel.key) delete doc.services[sel.key]; }
+      else if (sel.kind === 'fountain') { doc.fountain = null; delete doc.services.fountain; }
+      else if (sel.kind === 'prop') { const i = doc.props.indexOf(ref); if (i >= 0) doc.props.splice(i, 1); }
+      else if (sel.kind === 'car') { const i = doc.cars.indexOf(ref); if (i >= 0) doc.cars.splice(i, 1); }
+      else if (sel.kind === 'building') { const i = doc.buildings.indexOf(ref); if (i >= 0) doc.buildings.splice(i, 1); }
+      else if (sel.kind === 'band') { const i = doc.bands.indexOf(ref); if (i >= 0) doc.bands.splice(i, 1); }
+    }
+    setSelection(null);
     markDirty();
     renderProps();
     validate();
@@ -856,54 +1138,131 @@
   }
 
   function duplicateSel() {
-    const sel = state.sel;
-    if (!sel) return;
-    const list = listFor(sel.kind);
-    if (!list) { setMsg(`can't duplicate a ${sel.kind}`, 'var(--dim)'); return; }
-    const copy = structuredClone(sel.ref);
-    copy.x += 20;
-    copy.y += 20;
-    if (sel.kind === 'node') copy.name = uniqueNodeName(sel.ref.name);
-    snapshot(`duplicate ${sel.kind}`);
-    list.push(copy);
-    state.sel = { kind: sel.kind, ref: copy, key: sel.key };
+    const sels = selectedList();
+    if (!sels.length) return;
+    const movable = sels.filter((s) => listFor(s.kind));
+    if (!movable.length) { setMsg(`can't duplicate selection`, 'var(--dim)'); return; }
+    snapshot(movable.length > 1 ? `duplicate ${movable.length} items` : `duplicate ${movable[0].kind}`);
+    const copies = [];
+    for (const sel of movable) {
+      const list = listFor(sel.kind);
+      const copy = structuredClone(sel.ref);
+      if (typeof copy.x === 'number') copy.x += 20;
+      if (typeof copy.y === 'number') copy.y += 20;
+      if (sel.kind === 'node') copy.name = uniqueNodeName(sel.ref.name);
+      list.push(copy);
+      copies.push({ kind: sel.kind, ref: copy, key: sel.key });
+    }
+    state.sels = copies;
+    state.sel = copies[copies.length - 1] || null;
     markDirty();
     renderProps();
     validate();
     draw();
-    setMsg(`duplicated ${sel.kind}`, '#7ab86a');
+    setMsg(`duplicated ${copies.length} item${copies.length === 1 ? '' : 's'}`, '#7ab86a');
+  }
+
+  function alignSelection(axis) {
+    const sels = selectedList().filter((s) => s.ref && typeof s.ref.x === 'number');
+    if (sels.length < 2) { setMsg('select 2+ items to align', 'var(--dim)'); return; }
+    snapshot(`align ${axis}`);
+    const target = sels[sels.length - 1].ref;
+    for (const s of sels) {
+      if (axis === 'left') s.ref.x = target.x;
+      if (axis === 'top') s.ref.y = target.y;
+      syncFountainPair(s);
+    }
+    markDirty(); renderProps(); validate(); draw();
+  }
+
+  function distributeSelection(axis) {
+    const sels = selectedList().filter((s) => s.ref && typeof s.ref.x === 'number');
+    if (sels.length < 3) { setMsg('select 3+ items to distribute', 'var(--dim)'); return; }
+    snapshot(`distribute ${axis}`);
+    const sorted = sels.slice().sort((a, b) => (axis === 'h' ? a.ref.x - b.ref.x : a.ref.y - b.ref.y));
+    const first = sorted[0].ref, last = sorted[sorted.length - 1].ref;
+    const span = axis === 'h' ? (last.x - first.x) : (last.y - first.y);
+    for (let i = 1; i < sorted.length - 1; i++) {
+      const t = i / (sorted.length - 1);
+      if (axis === 'h') sorted[i].ref.x = Math.round(first.x + span * t);
+      else sorted[i].ref.y = Math.round(first.y + span * t);
+      syncFountainPair(sorted[i]);
+    }
+    markDirty(); renderProps(); validate(); draw();
+  }
+
+  function reorderSelection(dir) {
+    const sels = selectedList().filter((s) => listFor(s.kind));
+    if (!sels.length) return;
+    // group by list identity; reorder each selected item within its own list
+    const byList = new Map();
+    for (const s of sels) {
+      const list = listFor(s.kind);
+      if (!list) continue;
+      let arr = byList.get(list);
+      if (!arr) { arr = []; byList.set(list, arr); }
+      arr.push(s.ref);
+    }
+    if (!byList.size) { setMsg(`can't reorder selection`, 'var(--dim)'); return; }
+    snapshot(`${dir} ${sels.length} item${sels.length === 1 ? '' : 's'}`);
+    for (const [list, refs] of byList.entries()) {
+      const uniq = refs.filter((r, i) => refs.indexOf(r) === i);
+      if (dir === 'front') {
+        // move in ascending index order so relative order preserved
+        const ordered = uniq.slice().sort((a,b) => list.indexOf(a) - list.indexOf(b));
+        for (const ref of ordered) {
+          const i = list.indexOf(ref); if (i < 0 || i >= list.length - 1) continue;
+          list.splice(i, 1); list.splice(i + 1, 0, ref);
+        }
+      } else {
+        const ordered = uniq.slice().sort((a,b) => list.indexOf(a) - list.indexOf(b));
+        for (const ref of ordered) {
+          const i = list.indexOf(ref); if (i <= 0) continue;
+          list.splice(i, 1); list.splice(i - 1, 0, ref);
+        }
+      }
+    }
+    markDirty(); draw();
   }
 
   function copySel() {
-    const sel = state.sel;
-    if (!sel) return;
-    if (!listFor(sel.kind)) { setMsg(`can't copy a ${sel.kind}`, 'var(--dim)'); return; }
-    state.clip = { kind: sel.kind, key: sel.key || null, data: structuredClone(sel.ref) };
-    setMsg(`copied ${sel.kind} — Ctrl+V pastes at the cursor`, '#9ad0e0');
+    const sels = selectedList().filter((s) => listFor(s.kind));
+    if (!sels.length) { setMsg(`can't copy selection`, 'var(--dim)'); return; }
+    state.clip = { multi: true, items: sels.map((sel) => ({ kind: sel.kind, key: sel.key || null, data: structuredClone(sel.ref) })) };
+    setMsg(`copied ${sels.length} item${sels.length === 1 ? '' : 's'} - Ctrl+V pastes at the cursor`, '#9ad0e0');
   }
 
   function pasteClip() {
     const clip = state.clip;
     if (!clip) { setMsg('clipboard is empty', 'var(--dim)'); return; }
-    const list = listFor(clip.kind);
-    if (!list) { state.clip = null; return; }
-    const copy = structuredClone(clip.data);
-    if (hoverSeen) {
-      copy.x = snap(state.hover.x);
-      copy.y = snap(state.hover.y);
-    } else {
-      copy.x += 40;
-      copy.y += 40;
+    const items = clip.multi ? (clip.items || []) : [{ kind: clip.kind, key: clip.key || null, data: clip.data }];
+    if (!items.length) { setMsg('clipboard is empty', 'var(--dim)'); return; }
+    snapshot(`paste ${items.length} item${items.length === 1 ? '' : 's'}`);
+    let dx = 40, dy = 40;
+    const first = items[0].data || {};
+    if (hoverSeen && typeof first.x === 'number' && typeof first.y === 'number') {
+      dx = snap(state.hover.x) - first.x;
+      dy = snap(state.hover.y) - first.y;
     }
-    if (clip.kind === 'node') copy.name = uniqueNodeName(copy.name);
-    snapshot(`paste ${clip.kind}`);
-    list.push(copy);
-    state.sel = { kind: clip.kind, ref: copy, key: clip.key || undefined };
+    const pasted = [];
+    for (const it of items) {
+      const list = listFor(it.kind);
+      if (!list || !it.data) continue;
+      const copy = structuredClone(it.data);
+      if (typeof copy.x === 'number') copy.x = snap(copy.x + dx);
+      if (typeof copy.y === 'number') copy.y = snap(copy.y + dy);
+      if (it.kind === 'node') copy.name = uniqueNodeName(copy.name);
+      list.push(copy);
+      pasted.push({ kind: it.kind, ref: copy, key: it.key || undefined });
+    }
+    if (!pasted.length) return;
+    state.sels = pasted;
+    state.sel = pasted[pasted.length - 1];
     markDirty();
     renderProps();
     validate();
     draw();
-    setMsg(`pasted ${clip.kind}`, '#7ab86a');
+    setMsg(`pasted ${pasted.length} item${pasted.length === 1 ? '' : 's'}`, '#7ab86a');
   }
 
   // ------------------------------------------------------------- pointer
@@ -952,15 +1311,27 @@
         }
       }
       const hit = hitTest(wx, wy);
-      state.sel = hit;
+      if (e.shiftKey) {
+        if (hit) setSelection(hit, true);
+        renderProps();
+        draw();
+        return;
+      }
       if (hit) {
+        // if clicking an already-selected item in a multi-selection, keep group
+        if (!isSelected(hit.ref)) setSelection(hit, false);
+        const items = selectedList().filter((s) => s.ref && typeof s.ref.x === 'number' && typeof s.ref.y === 'number');
         const r = hit.ref;
         state.drag = {
           sel: hit,
+          items: items.map((s) => ({ sel: s, ox: s.ref.x - wx, oy: s.ref.y - wy })),
           startWX: wx, startWY: wy,
           ox: r.x - wx, oy: r.y - wy,
           moved: false,
         };
+      } else {
+        if (!e.shiftKey) setSelection(null, false);
+        state.marquee = { x0: wx, y0: wy, x1: wx, y1: wy, additive: !!e.shiftKey };
       }
       renderProps();
       draw();
@@ -1004,7 +1375,7 @@
     if (tool === 'delete') {
       const hit = hitTest(wx, wy);
       if (hit) {
-        state.sel = hit;
+        setSelection(hit);
         deleteSel();
       }
     }
@@ -1050,23 +1421,36 @@
     if (state.drag) {
       const d = state.drag;
       if (!d.moved && Math.hypot(wpt.x - d.startWX, wpt.y - d.startWY) * state.view.scale < 3) return;
-      if (!d.moved) { d.moved = true; snapshot(`move ${d.sel.kind}`); }
-      const r = d.sel.ref;
-      if (d.sel.kind === 'service' || d.sel.kind === 'band' || d.sel.kind === 'building' ||
-          d.sel.kind === 'gate' || d.sel.kind === 'node' || d.sel.kind === 'spawn' ||
-          d.sel.kind === 'fountain' || d.sel.kind === 'prop' || d.sel.kind === 'car') {
-        r.x = snap(wpt.x + d.ox);
-        r.y = snap(wpt.y + d.oy);
-        syncFountainPair(d.sel);
-        markDirty();
-        renderProps();
-        draw();
+      if (!d.moved) { d.moved = true; snapshot(`move ${d.items && d.items.length > 1 ? 'selection' : d.sel.kind}`); }
+      const primary = d.sel;
+      const pr = primary.ref;
+      if (pr && typeof pr.x === 'number' && typeof pr.y === 'number') {
+        const sp = snapPoint(wpt.x + d.ox, wpt.y + d.oy, pr);
+        const dx = sp.x - pr.x;
+        const dy = sp.y - pr.y;
+        const items = (d.items && d.items.length) ? d.items : [{ sel: d.sel }];
+        for (const it of items) {
+          const r = it.sel.ref;
+          if (!r || typeof r.x !== 'number' || typeof r.y !== 'number') continue;
+          r.x += dx;
+          r.y += dy;
+          syncFountainPair(it.sel);
+        }
       }
+      markDirty();
+      renderProps();
+      draw();
       return;
     }
     if (state.bandDrag) {
       state.bandDrag.x1 = snap(wpt.x);
       state.bandDrag.y1 = snap(wpt.y);
+      draw();
+      return;
+    }
+    if (state.marquee) {
+      state.marquee.x1 = wpt.x;
+      state.marquee.y1 = wpt.y;
       draw();
       return;
     }
@@ -1115,7 +1499,7 @@
         const byName = {};
         for (const n of state.doc.graph.nodes) byName[n.name] = n;
         const n = byName[ed.edge[ed.end]];
-        if (n) { state.sel = { kind: 'node', ref: n }; renderProps(); }
+        if (n) { setSelection({ kind: 'node', ref: n }); renderProps(); }
       } else if (ed.wx != null) {
         const node = doc_graphNodeAt(ed.wx, ed.wy);
         const e2 = ed.edge;
@@ -1145,6 +1529,35 @@
       draw();
       return;
     }
+    if (state.marquee) {
+      const m = state.marquee;
+      state.marquee = null;
+      const box = { x: Math.min(m.x0,m.x1), y: Math.min(m.y0,m.y1), x2: Math.max(m.x0,m.x1), y2: Math.max(m.y0,m.y1) };
+      if (Math.abs(box.x2-box.x) > 2 || Math.abs(box.y2-box.y) > 2) {
+        const hits = [];
+        const add = (kind, ref, key) => { if (ref && Number.isFinite(ref.x) && Number.isFinite(ref.y) && ref.x>=box.x && ref.x<=box.x2 && ref.y>=box.y && ref.y<=box.y2) hits.push({kind,ref,key}); };
+        const doc = state.doc;
+        if (state.layers.gates) for (const g of doc.gates) add('gate', g);
+        if (state.layers.graph) for (const n of doc.graph.nodes) add('node', n);
+        if (state.layers.spawns) for (const s of doc.spawns) add('spawn', s);
+        if (state.layers.services) for (const k of Object.keys(doc.services)) add('service', doc.services[k], k);
+        if (state.layers.services && doc.fountain) add('fountain', doc.fountain);
+        if (state.layers.decor) for (const p of doc.props) add('prop', p);
+        if (state.layers.decor) for (const c of doc.cars) add('car', c);
+        if (state.layers.decor) for (const b of doc.buildings) { if (b.x>=box.x && b.x<=box.x2 && b.y>=box.y && b.y<=box.y2) hits.push({kind:'building',ref:b}); }
+        if (state.layers.bands) for (const b of doc.bands) { const cx=b.x+b.w/2, cy=b.y+b.h/2; if (cx>=box.x&&cx<=box.x2&&cy>=box.y&&cy<=box.y2) hits.push({kind:'band',ref:b}); }
+        if (m.additive) {
+          for (const h of hits) { if (!isSelected(h.ref)) state.sels.push(h); }
+          state.sel = state.sels[state.sels.length-1] || state.sel;
+        } else {
+          state.sels = hits;
+          state.sel = hits[hits.length-1] || null;
+        }
+        renderProps();
+      }
+      draw();
+      return;
+    }
     if (state.bandDrag) {
       const b = normRect(state.bandDrag);
       state.bandDrag = null;
@@ -1157,7 +1570,7 @@
           x: b.x, y: b.y, w: b.w, h: b.h,
         };
         state.doc.bands.push(band);
-        state.sel = { kind: 'band', ref: band };
+        setSelection({ kind: 'band', ref: band });
         markDirty();
         renderProps();
         validate();
@@ -1219,10 +1632,9 @@
       e.preventDefault();
       const step = e.shiftKey ? SNAP : 1;
       const [dx, dy] = NUDGE[e.key];
-      snapshot(`nudge ${state.sel.kind}`, `nudge:${entityId(state.sel.ref)}:${dx},${dy}`);
-      state.sel.ref.x += dx * step;
-      state.sel.ref.y += dy * step;
-      syncFountainPair(state.sel);
+      const sels = selectedList().filter((ss) => ss.ref && typeof ss.ref.x === 'number');
+      snapshot(`nudge ${sels.length > 1 ? 'selection' : state.sel.kind}`, `nudge:${sels.map((ss)=>entityId(ss.ref)).join(',')}:${dx},${dy}`);
+      for (const ss of sels) { ss.ref.x += dx * step; ss.ref.y += dy * step; syncFountainPair(ss); }
       markDirty();
       renderProps();
       validate();
@@ -1235,9 +1647,17 @@
     const tool = toolKeys[e.key.toLowerCase()];
     if (tool) { setTool(tool); return; }
     if (e.key === 'Delete' || e.key === 'Backspace') { deleteSel(); return; }
+    if (e.key === '?' || (e.shiftKey && e.code === 'Slash')) {
+      e.preventDefault();
+      const help = $('helpModal');
+      if (help && help.classList.contains('open')) closeModal('helpModal'); else openHelp();
+      return;
+    }
     if (e.key === 'Escape') {
+      if ($('assetBrowser').classList.contains('open')) { closeModal('assetBrowser'); return; }
+      if ($('helpModal').classList.contains('open')) { closeModal('helpModal'); return; }
       state.edgeFrom = null;
-      state.sel = null;
+      setSelection(null);
       state.resize = null;
       state.edgeDrag = null;
       renderProps();
@@ -1274,11 +1694,14 @@
         { key: 'x', label: 'x', type: 'num', get: () => r.x, set: (v) => { r.x = v; } },
         { key: 'y', label: 'y', type: 'num', get: () => r.y, set: (v) => { r.y = v; } },
       ];
-      case 'edge': return [
-        { key: 'from', label: 'from', type: 'text', readonly: true, get: () => r.from, set: () => {} },
-        { key: 'to', label: 'to', type: 'text', readonly: true, get: () => r.to, set: () => {} },
-        { key: 'through', label: 'loop edge', type: 'check', get: () => !!r.through, set: (v) => { r.through = v; } },
-      ];
+      case 'edge': {
+        const nodeNames = state.doc.graph.nodes.map((n) => n.name);
+        return [
+          { key: 'from', label: 'from', type: 'select', options: withCurrent(nodeNames, r.from), get: () => r.from, set: (v) => { r.from = v; } },
+          { key: 'to', label: 'to', type: 'select', options: withCurrent(nodeNames, r.to), get: () => r.to, set: (v) => { r.to = v; } },
+          { key: 'through', label: 'loop edge', type: 'check', get: () => !!r.through, set: (v) => { r.through = v; } },
+        ];
+      }
       case 'spawn': return [
         { key: 'key', label: 'car key', type: 'select', options: withCurrent(AI_KEYS, r.key), get: () => r.key, set: (v) => { r.key = v; } },
         { key: 'name', label: 'name', type: 'text', get: () => r.name, set: (v) => { r.name = v; } },
@@ -1338,15 +1761,188 @@
     }
   }
 
+  function graphStats() {
+    const doc = state.doc;
+    const byName = {};
+    for (const n of doc.graph.nodes) byName[n.name] = n;
+    let loopEdges = 0, spurEdges = 0, badEdges = 0, serviceNodes = 0;
+    const used = new Set();
+    for (const e of doc.graph.edges) {
+      if (e.through) loopEdges++; else spurEdges++;
+      if (!byName[e.from] || !byName[e.to]) badEdges++;
+      used.add(e.from); used.add(e.to);
+    }
+    let orphanNodes = 0;
+    for (const n of doc.graph.nodes) {
+      if (n.kind === 'service') serviceNodes++;
+      if (!used.has(n.name)) orphanNodes++;
+    }
+    let loopCount = 0;
+    try {
+      const rg = RoadGraph.compile(doc.graph);
+      loopCount = (rg && rg.nodes && rg.nodes.length) ? 1 : 0;
+    } catch { loopCount = 0; }
+    return { nodes: doc.graph.nodes.length, edges: doc.graph.edges.length, loopEdges, spurEdges, badEdges, serviceNodes, loopCount, orphanNodes };
+  }
+
+  function renderGraphStats() {
+    const el = $('graphStats');
+    if (!el) return;
+    const gs = graphStats();
+    el.textContent = '';
+    const lines = [
+      `nodes: ${gs.nodes} (${gs.serviceNodes} service, ${gs.orphanNodes} orphan)`,
+      `edges: ${gs.edges} (${gs.loopEdges} loop / ${gs.spurEdges} spur)`,
+      `compiled loops: ${gs.loopCount}`,
+      `bad edge refs: ${gs.badEdges}`,
+    ];
+    for (const line of lines) {
+      const d = document.createElement('div');
+      d.textContent = line;
+      if (line.includes('bad edge refs') && gs.badEdges > 0) d.style.color = '#d05545';
+      el.append(d);
+    }
+    renderGraphInspect();
+  }
+
+  // Inspector for the selected node/edge: degree, loop membership, edge
+  // length and loop-leg position. Pure read-only derivations from the same
+  // RoadGraph.compile the AI overlay uses, so what the editor shows here is
+  // exactly what the brains will route on.
+  function renderGraphInspect() {
+    const el = $('graphInspect');
+    if (!el) return;
+    el.textContent = '';
+    const sel = state.sel;
+    if (!sel || (sel.kind !== 'node' && sel.kind !== 'edge')) return;
+    const doc = state.doc;
+    const byName = {};
+    for (const n of doc.graph.nodes) byName[n.name] = n;
+    let compiled = null;
+    try {
+      if (RoadGraph.validate(doc.graph).ok) compiled = RoadGraph.compile(doc.graph);
+    } catch { compiled = null; }
+    const lines = [];
+    if (sel.kind === 'node') {
+      const n = sel.ref;
+      const outE = doc.graph.edges.filter((e) => e.from === n.name);
+      const inE = doc.graph.edges.filter((e) => e.to === n.name);
+      lines.push(`node '${n.name}' — ${n.kind}${n.kind === 'service' ? ` · goal ${n.goal || '?'}` : ''}`);
+      lines.push(`degree: ${outE.length} out / ${inE.length} in`);
+      if (compiled && compiled.loopIdx[n.name] !== undefined) {
+        const i = compiled.loopIdx[n.name];
+        const flags = [];
+        if (compiled.sharp[i]) flags.push('sharp corner');
+        if (compiled.merges.includes(n.name)) flags.push('merge point');
+        lines.push(`loop: #${i} of ${compiled.nodes.length}${flags.length ? ' · ' + flags.join(' · ') : ''}`);
+      } else {
+        lines.push('loop: not on the patrol loop');
+      }
+      if (!outE.length && !inE.length) lines.push('⚠ no edges touch this node');
+    } else {
+      const e = sel.ref;
+      const a = byName[e.from], b = byName[e.to];
+      lines.push(`edge ${e.from} -> ${e.to}`);
+      lines.push(`type: ${e.through ? 'through (loop)' : 'spur (waypoint-only)'}`);
+      if (a && b) lines.push(`length: ${Math.round(Math.hypot(b.x - a.x, b.y - a.y))} px`);
+      else lines.push('⚠ endpoint missing');
+      if (compiled && compiled.loopIdx[e.from] !== undefined) {
+        lines.push(`loop leg: #${compiled.loopIdx[e.from]} -> #${(compiled.loopIdx[e.from] + 1) % compiled.nodes.length}`);
+      }
+    }
+    for (const line of lines) {
+      const d = document.createElement('div');
+      d.textContent = line;
+      if (line.startsWith('⚠')) d.style.color = '#d05545';
+      el.append(d);
+    }
+  }
+
+  function selectGraphEdges(predicate, label) {
+    const hits = [];
+    for (const e of state.doc.graph.edges) {
+      if (predicate(e)) hits.push({ kind: 'edge', ref: e });
+    }
+    if (!hits.length) { setMsg(`no ${label} edges`, 'var(--dim)'); return; }
+    state.sels = hits;
+    state.sel = hits[hits.length - 1];
+    renderProps();
+    draw();
+    setMsg(`selected ${hits.length} ${label} edge${hits.length === 1 ? '' : 's'}`, '#9ad0e0');
+  }
+
+  function focusSelection() {
+    const sels = selectedList();
+    if (!sels.length) { setMsg('nothing selected', 'var(--dim)'); return; }
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    let found = false;
+    const addPt = (x, y, pad = 0) => { minX = Math.min(minX, x - pad); minY = Math.min(minY, y - pad); maxX = Math.max(maxX, x + pad); maxY = Math.max(maxY, y + pad); found = true; };
+    for (const s of sels) {
+      const r = s.ref;
+      if (!r) continue;
+      if (s.kind === 'band') { addPt(r.x, r.y); addPt(r.x + r.w, r.y + r.h); }
+      else if (s.kind === 'building') { addPt(r.x - r.w / 2, r.y - r.h / 2); addPt(r.x + r.w / 2, r.y + r.h / 2); }
+      else if (typeof r.x === 'number' && typeof r.y === 'number') { addPt(r.x, r.y, Math.max(20, r.r || 0)); }
+      else if (s.kind === 'edge') {
+        const byName = {}; for (const n of state.doc.graph.nodes) byName[n.name] = n;
+        const a = byName[r.from], b = byName[r.to];
+        if (a) addPt(a.x, a.y, 10); if (b) addPt(b.x, b.y, 10);
+      }
+    }
+    if (!found) return;
+    const pad = 60;
+    const cx = (minX + maxX) / 2;
+    const cy = (minY + maxY) / 2;
+    const w = Math.max(120, (maxX - minX) + pad * 2);
+    const h = Math.max(120, (maxY - minY) + pad * 2);
+    const scale = Math.min(cv.clientWidth / w, cv.clientHeight / h, 2);
+    state.view.scale = Math.max(0.04, Math.min(8, scale));
+    state.view.x = cx - (cv.clientWidth / state.view.scale) / 2;
+    state.view.y = cy - (cv.clientHeight / state.view.scale) / 2;
+    $('zoomLabel').textContent = Math.round(state.view.scale * 100) + '%';
+    draw();
+  }
+
+  function selectByType(kind) {
+    const doc = state.doc;
+    const hits = [];
+    if (kind === 'gate') for (const g of doc.gates) hits.push({ kind: 'gate', ref: g });
+    else if (kind === 'spawn') for (const s of doc.spawns) hits.push({ kind: 'spawn', ref: s });
+    else if (kind === 'prop') for (const p of doc.props) hits.push({ kind: 'prop', ref: p });
+    else if (kind === 'building') for (const b of doc.buildings) hits.push({ kind: 'building', ref: b });
+    else if (kind === 'car') for (const c of doc.cars) hits.push({ kind: 'car', ref: c });
+    else if (kind === 'node') for (const n of doc.graph.nodes) hits.push({ kind: 'node', ref: n });
+    else if (kind === 'band') for (const b of doc.bands) hits.push({ kind: 'band', ref: b });
+    else if (kind === 'edge') for (const e of doc.graph.edges) hits.push({ kind: 'edge', ref: e });
+    if (!hits.length) { setMsg(`no ${kind} items`, 'var(--dim)'); return; }
+    state.sels = hits;
+    state.sel = hits[hits.length - 1];
+    renderProps();
+    draw();
+    setMsg(`selected ${hits.length} ${kind}${hits.length === 1 ? '' : 's'}`, '#9ad0e0');
+  }
+
   function renderProps() {
     const box = $('props');
     box.textContent = '';
+    const sels = selectedList();
     const sel = state.sel;
+    renderGraphInspect();
     if (!sel) {
       const div = document.createElement('div');
       div.className = 'none';
       div.textContent = 'click something with Select';
       box.append(div);
+      const gs = graphStats();
+      const g = document.createElement('div');
+      g.style.cssText = 'margin-top:10px;font-size:11px;color:var(--dim);line-height:1.7;';
+      g.innerHTML = `<div style="color:var(--accent);margin-bottom:4px;">Road graph</div>
+        <div>nodes: ${gs.nodes} (${gs.serviceNodes} service)</div>
+        <div>edges: ${gs.edges} (${gs.loopEdges} loop / ${gs.spurEdges} spur)</div>
+        <div>compiled loops: ${gs.loopCount}</div>
+        <div>bad edge refs: ${gs.badEdges}</div>
+        <div style="margin-top:6px;color:#8a8278;">Tip: drag box to multi-select. Shift-click toggles.</div>`;
+      box.append(g);
       return;
     }
     const head = document.createElement('div');
@@ -1354,11 +1950,32 @@
     let headText = sel.kind;
     if (sel.kind === 'gate') headText = `gate ${sel.ref.index}`;
     else if (sel.kind === 'node') headText = `node '${sel.ref.name}'`;
+    else if (sel.kind === 'edge') headText = `edge ${sel.ref.from} -> ${sel.ref.to}`;
     else if (sel.kind === 'spawn') headText = `spawn '${sel.ref.name || sel.ref.key}'`;
     else if (sel.key) headText = `${sel.kind} (${sel.key})`;
+    if (sels.length > 1) headText = `${sels.length} items selected (primary: ${headText})`;
     head.textContent = headText;
     box.append(head);
+    // preview for texture-bearing entities
+    const previewKind = (sel.kind === 'building' || sel.kind === 'prop' || sel.kind === 'car' || sel.kind === 'spawn') ? sel.kind : null;
+    const previewKey = previewKind ? sel.ref.key : null;
+    if (previewKind && previewKey) {
+      const pv = document.createElement('div');
+      pv.className = 'assetPreview';
+      pv.style.marginBottom = '8px';
+      renderPreviewBox(pv, previewKind, previewKey);
+      box.append(pv);
+    }
+    const sameKind = sels.length > 1 && sels.every((s) => s.kind === sel.kind);
+    if (sameKind) {
+      const note = document.createElement('div');
+      note.style.cssText = 'margin:0 0 8px;font-size:11px;color:var(--dim);';
+      note.textContent = 'Batch edit applies to all selected items of this kind (name/index excluded).';
+      box.append(note);
+    }
+    const batchSkip = new Set(['name', 'index', 'from', 'to', 'kind_service']);
     for (const row of propRows(sel)) {
+      if (sameKind && (batchSkip.has(row.key) || row.readonly)) continue;
       const div = document.createElement('div');
       div.className = 'row';
       const lbl = document.createElement('label');
@@ -1393,14 +2010,21 @@
         const v = row.type === 'check' ? input.checked
           : row.type === 'num' ? Number(input.value)
             : input.value;
+        const targets = (sameKind ? sels.filter((s) => s.kind === sel.kind) : [sel]);
         // one undo step per edited field: consecutive edits of the same
         // property on the same entity coalesce, anything else starts a new step
-        snapshot(`edit ${sel.kind} ${row.label}`, `prop:${entityId(sel.ref)}:${row.key}`);
-        row.set(v);
+        snapshot(`edit ${sel.kind} ${row.label}${targets.length>1 ? ` (${targets.length})` : ''}`, `prop:${sameKind ? sel.kind : entityId(sel.ref)}:${row.key}`);
+        for (const t of targets) {
+          // re-resolve row for target so setters act on the right ref
+          const tRows = propRows(t);
+          const tr = tRows.find((rr) => rr.key === row.key && rr.label === row.label);
+          if (tr) tr.set(v);
+          syncFountainPair(t);
+        }
         markDirty();
         validate();
         draw();
-        if (sel.kind === 'node') renderProps();
+        if (sel.kind === 'node' || sameKind) renderProps();
       });
       div.append(input);
       box.append(div);
@@ -1411,8 +2035,8 @@
   function validate() {
     const doc = state.doc;
     const issues = [];
-    const err = (m) => issues.push({ level: 'error', m });
-    const warn = (m) => issues.push({ level: 'warn', m });
+    const err = (m, target) => issues.push({ level: 'error', m, target });
+    const warn = (m, target) => issues.push({ level: 'warn', m, target });
 
     const w = doc.world;
     if (!(w.width >= 800 && w.width <= 8000)) err('world width must be 800–8000 px');
@@ -1434,7 +2058,7 @@
         if (seen.has(g.index)) {
           // the server refuses duplicates on publish, so this is an error
           // here too — the editor should never offer a map it would reject
-          err(`gate index ${g.index} is used twice — indices must be unique 0..N-1 (use "Renumber gates")`);
+          err(`gate index ${g.index} is used twice — indices must be unique 0..N-1 (use "Renumber gates")`, { kind: 'gate', ref: g });
           break;
         }
         seen.add(g.index);
@@ -1443,19 +2067,21 @@
 
     // unknown texture keys render as nothing in-game — surface them now
     for (const b of doc.buildings) {
-      if (!BUILDING_DEFAULTS[b.key]) warn(`building '${b.label || b.key}' uses unknown texture key '${b.key}'`);
+      if (!BUILDING_DEFAULTS[b.key]) warn(`building '${b.label || b.key}' uses unknown texture key '${b.key}'`, { kind: 'building', ref: b });
     }
     for (const p of doc.props) {
-      if (!PROP_KEYS.includes(p.key)) warn(`a prop uses unknown texture key '${p.key}'`);
+      if (!PROP_KEYS.includes(p.key)) warn(`a prop uses unknown texture key '${p.key}'`, { kind: 'prop', ref: p });
     }
     for (const c of doc.cars) {
-      if (!CAR_KEYS.includes(c.key)) warn(`a parked car uses unknown texture key '${c.key}'`);
+      if (!CAR_KEYS.includes(c.key)) warn(`a parked car uses unknown texture key '${c.key}'`, { kind: 'car', ref: c });
     }
     for (const s of doc.spawns) {
-      if (!AI_KEYS.includes(s.key)) warn(`spawn '${s.name || s.key}' uses unknown traffic key '${s.key}'`);
+      if (!AI_KEYS.includes(s.key)) warn(`spawn '${s.name || s.key}' uses unknown traffic key '${s.key}'`, { kind: 'spawn', ref: s });
     }
 
     const g = doc.graph;
+    const byName = {};
+    for (const n of g.nodes) byName[n.name] = n;
     if (!g.nodes.length) {
       err('no roadgraph — AI traffic would fall back to Dust Valley\'s graph; draw a loop (Node + Edge tools)');
     } else {
@@ -1466,7 +2092,13 @@
         const compiled = RoadGraph.compile(g);
         for (const s of doc.spawns) {
           if (s.wp >= compiled.nodes.length) {
-            warn(`spawn '${s.name}' loop wp ${s.wp} is outside the ${compiled.nodes.length}-node loop`);
+            warn(`spawn '${s.name}' loop wp ${s.wp} is outside the ${compiled.nodes.length}-node loop`, { kind: 'spawn', ref: s });
+          }
+        }
+        // service nodes with missing goal targets
+        for (const n of g.nodes) {
+          if (n.kind === 'service' && n.goal && !doc.services[n.goal]) {
+            warn(`service node '${n.name}' targets missing service '${n.goal}'`, { kind: 'node', ref: n });
           }
         }
       }
@@ -1474,24 +2106,93 @@
 
     const onRoad = (x, y) => doc.bands.some(
       (b) => x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h);
-    for (const gt of doc.gates) if (!onRoad(gt.x, gt.y)) warn(`gate ${gt.index} is off-road`);
-    for (const n of g.nodes) if (!onRoad(n.x, n.y)) warn(`node '${n.name}' is off-road`);
-    for (const s of doc.spawns) if (!onRoad(s.x, s.y)) warn(`spawn '${s.name}' is off-road`);
+    for (const gt of doc.gates) if (!onRoad(gt.x, gt.y)) warn(`gate ${gt.index} is off-road`, { kind: 'gate', ref: gt });
+    for (const n of g.nodes) if (!onRoad(n.x, n.y)) warn(`node '${n.name}' is off-road`, { kind: 'node', ref: n });
+    for (const s of doc.spawns) if (!onRoad(s.x, s.y)) warn(`spawn '${s.name}' is off-road`, { kind: 'spawn', ref: s });
+
+    // deeper drivability lint
+    for (let i = 0; i < g.edges.length; i++) {
+      const e = g.edges[i];
+      const a = byName[e.from], b = byName[e.to];
+      if (!a || !b) continue;
+      const samples = 12;
+      let off = 0;
+      for (let k = 1; k < samples; k++) {
+        const t = k / samples;
+        const x = a.x + (b.x - a.x) * t;
+        const y = a.y + (b.y - a.y) * t;
+        if (!onRoad(x, y)) off++;
+      }
+      if (off > 0) warn(`edge ${e.from}->${e.to} crosses off-road for ${off}/${samples - 1} sample points`, { kind: 'edge', ref: e });
+      const len = Math.hypot(b.x - a.x, b.y - a.y);
+      if (len < 40) warn(`edge ${e.from}->${e.to} is very short (${Math.round(len)}px)`, { kind: 'edge', ref: e });
+    }
+    for (const s of doc.spawns) {
+      if (doc.graph.nodes.length) {
+        let best = Infinity;
+        for (const n of doc.graph.nodes) best = Math.min(best, Math.hypot(n.x - s.x, n.y - s.y));
+        if (best > 260) warn(`spawn '${s.name}' is far from the road graph (${Math.round(best)}px)`, { kind: 'spawn', ref: s });
+      }
+    }
 
     const inBounds = (x, y) => x >= 0 && x <= w.width && y >= 0 && y <= w.height;
-    for (const e of [
-      ...doc.gates.map((x) => [x.x, x.y]),
-      ...g.nodes.map((x) => [x.x, x.y]),
-      ...doc.spawns.map((x) => [x.x, x.y]),
-      ...Object.values(doc.services).map((x) => [x.x, x.y]),
-      ...(doc.fountain ? [[doc.fountain.x, doc.fountain.y]] : []),
-    ]) {
-      if (!inBounds(e[0], e[1])) { err(`an entity sits outside the world bounds`); break; }
+    const boundsTargets = [
+      ...doc.gates.map((x) => ({ kind: 'gate', ref: x, x: x.x, y: x.y })),
+      ...g.nodes.map((x) => ({ kind: 'node', ref: x, x: x.x, y: x.y })),
+      ...doc.spawns.map((x) => ({ kind: 'spawn', ref: x, x: x.x, y: x.y })),
+      ...Object.entries(doc.services).map(([key, x]) => ({ kind: 'service', ref: x, key, x: x.x, y: x.y })),
+      ...(doc.fountain ? [{ kind: 'fountain', ref: doc.fountain, x: doc.fountain.x, y: doc.fountain.y }] : []),
+      ...doc.buildings.map((x) => ({ kind: 'building', ref: x, x: x.x, y: x.y })),
+      ...doc.props.map((x) => ({ kind: 'prop', ref: x, x: x.x, y: x.y })),
+      ...doc.cars.map((x) => ({ kind: 'car', ref: x, x: x.x, y: x.y })),
+    ];
+    for (const e of boundsTargets) {
+      if (!inBounds(e.x, e.y)) { err(`a ${e.kind} sits outside the world bounds`, e); break; }
     }
 
     state.issues = issues;
     renderIssues();
+    renderGraphStats();
     $('publishBtn').disabled = issues.some((i) => i.level === 'error');
+  }
+
+  function locateIssue(issue) {
+    if (!issue || !issue.target) return;
+    const t = issue.target;
+    // resolve stale refs by matching coordinates/name as fallback
+    let sel = t;
+    if (t.kind === 'edge') {
+      const found = state.doc.graph.edges.find((e) => e === t.ref || (e.from === t.ref.from && e.to === t.ref.to));
+      if (found) sel = { kind: 'edge', ref: found };
+      else return;
+    } else if (t.kind === 'service') {
+      const key = t.key || Object.keys(state.doc.services).find((k) => state.doc.services[k] === t.ref);
+      const ref = (key && state.doc.services[key]) || t.ref;
+      sel = { kind: 'service', ref, key };
+    } else {
+      const list = listFor(t.kind);
+      const ref = (list && list.includes(t.ref)) ? t.ref : t.ref;
+      sel = { kind: t.kind, ref };
+    }
+    setSelection(sel);
+    // pan to target if it has coordinates
+    const r = sel.ref;
+    if (r && Number.isFinite(r.x) && Number.isFinite(r.y)) {
+      const cw = cv.clientWidth, ch = cv.clientHeight;
+      state.view.x = r.x - cw / (2 * state.view.scale);
+      state.view.y = r.y - ch / (2 * state.view.scale);
+    } else if (sel.kind === 'edge') {
+      const byName = {};
+      for (const n of state.doc.graph.nodes) byName[n.name] = n;
+      const a = byName[sel.ref.from], b = byName[sel.ref.to];
+      if (a && b) {
+        const cx = (a.x + b.x) / 2, cy = (a.y + b.y) / 2;
+        state.view.x = cx - cv.clientWidth / (2 * state.view.scale);
+        state.view.y = cy - cv.clientHeight / (2 * state.view.scale);
+      }
+    }
+    renderProps();
+    draw();
   }
 
   function renderIssues() {
@@ -1508,6 +2209,10 @@
       const div = document.createElement('div');
       div.className = 'issue ' + issue.level;
       div.textContent = (issue.level === 'error' ? '✗ ' : '⚠ ') + issue.m;
+      if (issue.target) {
+        div.title = 'Click to locate';
+        div.addEventListener('click', () => locateIssue(issue));
+      }
       box.append(div);
     }
   }
@@ -1573,6 +2278,23 @@
       setMsg(`saved ${id}.ldtk`, '#7ab86a');
     } catch (e) {
       setMsg('save failed: ' + e.message, '#d05545');
+    }
+  }
+
+  function testDrive() {
+    validate();
+    if (state.issues.some((i) => i.level === 'error')) {
+      setMsg('fix the errors before test driving', '#d05545');
+      return;
+    }
+    try {
+      const project = buildProjectJson();
+      localStorage.setItem('lr-editor-testdrive-course', JSON.stringify(project));
+      const w = window.open('/sandbox.html?testdrive=1', '_blank');
+      if (!w) setMsg('popup blocked - allow popups or open /sandbox.html manually', '#d05545');
+      else setMsg('opened local sandbox test drive', '#7ab86a');
+    } catch (e) {
+      setMsg('test drive failed: ' + e.message, '#d05545');
     }
   }
 
@@ -1686,7 +2408,7 @@
       };
       syncMetaInputs();
       syncWorldInputs();
-      state.sel = null;
+      setSelection(null);
       state.dirty = false;
       clearDraft();
       resetHistory();
@@ -1704,7 +2426,7 @@
     clearDraft();
     state.doc = newTemplate();
     state.meta = { id: '', name: 'New Map', author: '', max: '', preview: '#d4a56a' };
-    state.sel = null;
+    setSelection(null);
     state.dirty = false;
     resetHistory();
     syncMetaInputs();
@@ -1763,15 +2485,14 @@
 
   $('newBtn').addEventListener('click', newMap);
   $('saveBtn').addEventListener('click', saveFile);
+  const testDriveBtn = $('testDriveBtn');
+  if (testDriveBtn) testDriveBtn.addEventListener('click', testDrive);
   $('publishBtn').addEventListener('click', publish);
 
   // ---------------------------------------------------------- .ldtk import
-  $('importBtn').addEventListener('click', () => $('importFile').click());
-  $('importFile').addEventListener('change', async () => {
-    const input = $('importFile');
-    const file = input.files && input.files[0];
+  async function importFileObject(file) {
     if (!file) return;
-    if (!confirmDiscard()) { input.value = ''; return; }
+    if (!confirmDiscard()) return;
     try {
       const json = JSON.parse(await file.text());
       const doc = window.DustLdk.parse(json);
@@ -1781,18 +2502,34 @@
       state.meta = { id: slug(base), name: base, author: '', max: '', preview: '#d4a56a' };
       syncMetaInputs();
       syncWorldInputs();
-      state.sel = null;
+      setSelection(null);
       state.dirty = false;
       clearDraft();
       resetHistory();
       fitView();
       renderProps();
       validate();
-      setMsg(`imported '${base}' — give it an id, then Publish`, '#9ad0e0');
+      setMsg(`imported '${base}' - give it an id, then Publish`, '#9ad0e0');
     } catch (e) {
       setMsg(`import failed: ${e.message}`, '#d05545');
     }
+  }
+  $('importBtn').addEventListener('click', () => $('importFile').click());
+  $('importFile').addEventListener('change', async () => {
+    const input = $('importFile');
+    const file = input.files && input.files[0];
+    await importFileObject(file);
     input.value = ''; // allow re-importing the same file after an edit
+  });
+  // drag-and-drop .ldtk import
+  const wrap = $('canvasWrap');
+  wrap.addEventListener('dragover', (e) => { e.preventDefault(); wrap.classList.add('dragover'); });
+  wrap.addEventListener('dragleave', () => wrap.classList.remove('dragover'));
+  wrap.addEventListener('drop', async (e) => {
+    e.preventDefault();
+    wrap.classList.remove('dragover');
+    const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+    if (file) await importFileObject(file);
   });
 
   // gate indices must be unique 0..N-1; renumber reassigns them in the
@@ -1840,9 +2577,217 @@
     }
   };
   kindSel('buildingKind', Object.keys(BUILDING_DEFAULTS));
+  kindSel('propKind', PROP_KEYS);
   kindSel('carKind', CAR_KEYS);
   $('buildingKind').value = 'gas_station';
+  $('propKind').value = PROP_KEYS[0];
   $('carKind').value = CAR_KEYS[0];
+  const refreshPreviews = () => {
+    renderPreviewBox($('buildingPreview'), 'building', $('buildingKind').value);
+    renderPreviewBox($('propPreview'), 'prop', $('propKind').value);
+    renderPreviewBox($('carPreview'), 'car', $('carKind').value);
+  };
+  $('buildingKind').addEventListener('change', refreshPreviews);
+  $('propKind').addEventListener('change', refreshPreviews);
+  $('carKind').addEventListener('change', refreshPreviews);
+  refreshPreviews();
+
+  // view toggles
+  $('snapEntityChk').addEventListener('change', () => { state.snapEntity = $('snapEntityChk').checked; });
+  $('aiPathChk').addEventListener('change', () => { state.showAiPath = $('aiPathChk').checked; draw(); });
+  $('texturesChk').addEventListener('change', () => { state.showTextures = $('texturesChk').checked; draw(); });
+  const bindLayer = (id, key) => $(id).addEventListener('change', () => { state.layers[key] = $(id).checked; draw(); });
+  bindLayer('layerBands', 'bands');
+  bindLayer('layerDecor', 'decor');
+  bindLayer('layerGraph', 'graph');
+  bindLayer('layerGates', 'gates');
+  bindLayer('layerSpawns', 'spawns');
+  bindLayer('layerServices', 'services');
+
+  // asset browser
+  function openAssetBrowser() {
+    const body = $('assetBrowserBody');
+    body.textContent = '';
+    const groups = [
+      { title: 'Buildings', kind: 'building', keys: Object.keys(BUILDING_DEFAULTS), apply: (k) => { setTool('building'); $('buildingKind').value = k; refreshPreviews(); } },
+      { title: 'Props', kind: 'prop', keys: PROP_KEYS, apply: (k) => { setTool('prop'); $('propKind').value = k; refreshPreviews(); } },
+      { title: 'Parked cars', kind: 'car', keys: CAR_KEYS, apply: (k) => { setTool('car'); $('carKind').value = k; refreshPreviews(); } },
+      { title: 'AI spawn vehicles', kind: 'spawn', keys: AI_KEYS, apply: (k) => { setTool('spawn'); /* spawn key chosen in property panel */ setMsg(`spawn tool active — pick key '${k}' in selection panel after placing`, '#9ad0e0'); } },
+    ];
+    for (const g of groups) {
+      const sec = document.createElement('div');
+      sec.className = 'assetGroup';
+      const h = document.createElement('h4'); h.textContent = g.title; sec.append(h);
+      const grid = document.createElement('div'); grid.className = 'assetGrid';
+      for (const key of g.keys) {
+        const card = document.createElement('div');
+        card.className = 'assetCard';
+        card.dataset.kind = g.kind;
+        card.dataset.key = key;
+        card.title = key;
+        const info = previewFor(g.kind, key);
+        if (info && info.canvas) {
+          const thumb = makeCanvasLocal(info.canvas.width, info.canvas.height);
+          const tctx = thumb.getContext('2d');
+          tctx.imageSmoothingEnabled = false;
+          tctx.drawImage(info.canvas, 0, 0);
+          const max = 96;
+          const s = Math.min(1, max / Math.max(thumb.width, thumb.height));
+          thumb.style.width = Math.round(thumb.width * s) + 'px';
+          thumb.style.height = Math.round(thumb.height * s) + 'px';
+          card.append(thumb);
+        }
+        const name = document.createElement('div'); name.className = 'name'; name.textContent = key;
+        const dim = document.createElement('div'); dim.className = 'dim';
+        dim.textContent = info ? `${info.w}×${info.h}` : '';
+        card.append(name, dim);
+        card.addEventListener('click', () => { g.apply(key); closeModal('assetBrowser'); });
+        grid.append(card);
+      }
+      sec.append(grid);
+      body.append(sec);
+    }
+    openModal('assetBrowser');
+  }
+  function openModal(id) { const el = $(id); if (el) { el.classList.add('open'); el.setAttribute('aria-hidden', 'false'); } }
+  function closeModal(id) { const el = $(id); if (el) { el.classList.remove('open'); el.setAttribute('aria-hidden', 'true'); } }
+  $('assetBrowserBtn').addEventListener('click', openAssetBrowser);
+  $('assetBrowserClose').addEventListener('click', () => closeModal('assetBrowser'));
+  $('assetBrowser').addEventListener('click', (e) => { if (e.target === $('assetBrowser')) closeModal('assetBrowser'); });
+
+  // shortcuts/help
+  function openHelp() {
+    const body = $('helpBody');
+    body.textContent = '';
+    const items = [
+      ['V', 'Select tool'], ['B', 'Paint band'], ['G', 'Place gate'], ['N', 'Node tool'], ['E', 'Edge tool'],
+      ['T', 'Traffic spawn'], ['S', 'Service marker'], ['F', 'Fountain'],
+      ['Arrow keys', 'Nudge selection (1px)'], ['Shift + Arrow', 'Nudge selection (10px)'],
+      ['Ctrl/Cmd + Z', 'Undo'], ['Ctrl/Cmd + Y / Shift+Z', 'Redo'],
+      ['Ctrl/Cmd + D', 'Duplicate selection'], ['Ctrl/Cmd + C', 'Copy selection'], ['Ctrl/Cmd + V', 'Paste at cursor'],
+      ['Delete / Backspace', 'Delete selection'], ['Space drag / middle drag', 'Pan view'], ['Mouse wheel', 'Zoom'],
+      ['?', 'Toggle this help'],
+      ['Drag .ldtk onto canvas', 'Import a course file'],
+      ['Test Drive', 'Open current draft in local offline sandbox'],
+      ['Click issue', 'Locate/focus the entity'],
+      ['Shift + click', 'Add/remove from multi-selection'],
+      ['Align/Distribute buttons', 'Batch-align selected items (2+/3+)'],
+      ['Send back / Bring front', 'Reorder selected band/decor item'],
+      ['Layers checkboxes', 'Show/hide bands/decor/graph/gates/spawns/services'],
+      ['Graph panel', 'Select loop/spurs/bad edges, reverse selected edge(s)'],
+      ['Select type / Focus', 'Bulk-select entity type or focus current selection'],
+      ['Graph inspector', 'Node/edge degree, loop membership and edge length'],
+    ];
+    for (const [k, v] of items) {
+      const row = document.createElement('div');
+      const kb = document.createElement('kbd'); kb.textContent = k;
+      row.append(kb, document.createTextNode(' — ' + v));
+      body.append(row);
+    }
+    openModal('helpModal');
+  }
+  $('helpBtn').addEventListener('click', openHelp);
+  $('helpClose').addEventListener('click', () => closeModal('helpModal'));
+  $('helpModal').addEventListener('click', (e) => { if (e.target === $('helpModal')) closeModal('helpModal'); });
+
+  // selection batch actions
+  $('alignLeftBtn').addEventListener('click', () => alignSelection('left'));
+  $('alignTopBtn').addEventListener('click', () => alignSelection('top'));
+  $('distributeHBtn').addEventListener('click', () => distributeSelection('h'));
+  $('distributeVBtn').addEventListener('click', () => distributeSelection('v'));
+  $('zBackBtn').addEventListener('click', () => reorderSelection('back'));
+  $('zFrontBtn').addEventListener('click', () => reorderSelection('front'));
+  $('focusSelBtn').addEventListener('click', focusSelection);
+  $('selectTypeBtn').addEventListener('click', () => selectByType($('selectType').value));
+  $('frameAllBtn').addEventListener('click', () => {
+    // frame all visible content (fallback to fitView)
+    const doc = state.doc;
+    const pts = [];
+    for (const g of doc.gates) pts.push([g.x, g.y, 12]);
+    for (const n of doc.graph.nodes) pts.push([n.x, n.y, 10]);
+    for (const s of doc.spawns) pts.push([s.x, s.y, 12]);
+    for (const p of doc.props) pts.push([p.x, p.y, 16]);
+    for (const c of doc.cars) pts.push([c.x, c.y, 16]);
+    for (const b of doc.buildings) { pts.push([b.x - b.w/2, b.y - b.h/2, 0]); pts.push([b.x + b.w/2, b.y + b.h/2, 0]); }
+    for (const b of doc.bands) { pts.push([b.x, b.y, 0]); pts.push([b.x + b.w, b.y + b.h, 0]); }
+    for (const k of Object.keys(doc.services || {})) { const it = doc.services[k]; pts.push([it.x, it.y, it.r || 20]); }
+    if (!pts.length) { fitView(); return; }
+    let minX=Infinity,minY=Infinity,maxX=-Infinity,maxY=-Infinity;
+    for (const [x,y,pad] of pts) { minX=Math.min(minX,x-pad); minY=Math.min(minY,y-pad); maxX=Math.max(maxX,x+pad); maxY=Math.max(maxY,y+pad); }
+    const pad = 80; const w=Math.max(200,(maxX-minX)+pad*2); const h=Math.max(200,(maxY-minY)+pad*2);
+    const cx=(minX+maxX)/2, cy=(minY+maxY)/2;
+    const scale=Math.min(cv.clientWidth/w, cv.clientHeight/h, 2);
+    state.view.scale=Math.max(0.04,Math.min(8,scale));
+    state.view.x=cx-(cv.clientWidth/state.view.scale)/2;
+    state.view.y=cy-(cv.clientHeight/state.view.scale)/2;
+    $('zoomLabel').textContent=Math.round(state.view.scale*100)+'%';
+    draw();
+  });
+
+  // graph helpers
+  $('selLoopBtn').addEventListener('click', () => selectGraphEdges((e) => !!e.through, 'loop'));
+  $('selSpursBtn').addEventListener('click', () => selectGraphEdges((e) => !e.through, 'spur'));
+  $('selBadEdgesBtn').addEventListener('click', () => {
+    const byName = {};
+    for (const n of state.doc.graph.nodes) byName[n.name] = n;
+    selectGraphEdges((e) => !byName[e.from] || !byName[e.to], 'bad');
+  });
+  $('selectIssueTargetsBtn').addEventListener('click', () => {
+    const hits = [];
+    const seen = new Set();
+    for (const issue of state.issues) {
+      if (!issue.target || !issue.target.ref) continue;
+      const id = entityId(issue.target.ref);
+      if (seen.has(id)) continue;
+      seen.add(id);
+      hits.push({ kind: issue.target.kind, ref: issue.target.ref, key: issue.target.key });
+    }
+    if (!hits.length) { setMsg('no locatable issue targets', 'var(--dim)'); return; }
+    state.sels = hits;
+    state.sel = hits[hits.length - 1];
+    renderProps();
+    draw();
+    setMsg(`selected ${hits.length} issue target${hits.length === 1 ? '' : 's'}`, '#9ad0e0');
+  });
+  $('selOrphansBtn').addEventListener('click', () => {
+    const used = new Set();
+    for (const e of state.doc.graph.edges) { used.add(e.from); used.add(e.to); }
+    const hits = state.doc.graph.nodes.filter((n) => !used.has(n.name)).map((n) => ({ kind: 'node', ref: n }));
+    if (!hits.length) { setMsg('no orphan nodes', 'var(--dim)'); return; }
+    state.sels = hits; state.sel = hits[hits.length - 1];
+    renderProps(); draw();
+    setMsg(`selected ${hits.length} orphan node${hits.length === 1 ? '' : 's'}`, '#9ad0e0');
+  });
+  $('selConnectedBtn').addEventListener('click', () => {
+    const names = new Set();
+    for (const s of selectedList()) {
+      if (s.kind === 'node') names.add(s.ref.name);
+      if (s.kind === 'edge') { names.add(s.ref.from); names.add(s.ref.to); }
+    }
+    if (!names.size) { setMsg('select a node or edge first', 'var(--dim)'); return; }
+    const hits = [];
+    for (const e of state.doc.graph.edges) {
+      if (names.has(e.from) || names.has(e.to)) hits.push({ kind: 'edge', ref: e });
+    }
+    for (const n of state.doc.graph.nodes) {
+      if (names.has(n.name)) hits.push({ kind: 'node', ref: n });
+    }
+    if (!hits.length) { setMsg('no connected graph items', 'var(--dim)'); return; }
+    state.sels = hits;
+    state.sel = hits[hits.length - 1];
+    renderProps(); draw();
+    setMsg(`selected ${hits.length} connected item${hits.length === 1 ? '' : 's'}`, '#9ad0e0');
+  });
+  $('reverseEdgeBtn').addEventListener('click', () => {
+    const edges = selectedList().filter((s) => s.kind === 'edge');
+    if (!edges.length) { setMsg('select one or more edges to reverse', 'var(--dim)'); return; }
+    snapshot(`reverse ${edges.length} edge${edges.length === 1 ? '' : 's'}`);
+    for (const s of edges) {
+      const t = s.ref.from; s.ref.from = s.ref.to; s.ref.to = t;
+    }
+    markDirty(); validate(); draw(); renderProps();
+    setMsg(`reversed ${edges.length} edge${edges.length === 1 ? '' : 's'}`, '#7ab86a');
+  });
 
   // ----------------------------------------------------------------- init
   window.addEventListener('resize', resizeCanvas);
@@ -1888,6 +2833,11 @@
     }),
     fitView,
     undo,
+    redo,
+    renderProps,
+    setSelection,
+    draw,
+    graphStats,
     redo,
     deleteSel,
     duplicateSel,

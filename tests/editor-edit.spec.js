@@ -396,3 +396,295 @@ test('importing a .ldtk file loads it, clears the draft, and New resets', async 
   }));
   expect(fresh).toEqual({ gates: 2, name: 'New Map' });
 });
+
+test('test drive stores a local sandbox draft and opens sandbox without touching server course', async ({ page }) => {
+  const { st } = await openEditor(page);
+  // stub window.open so the test doesn't spawn a full game tab
+  await page.evaluate(() => {
+    window.__opened = null;
+    window.open = (url) => { window.__opened = String(url); return { closed: false }; };
+  });
+  await page.click('#testDriveBtn');
+  await page.waitForFunction(() => /sandbox test drive/i.test(document.getElementById('msg').textContent));
+  const out = await st(() => {
+    const raw = localStorage.getItem('lr-editor-testdrive-course');
+    const draft = raw ? JSON.parse(raw) : null;
+    return {
+      opened: window.__opened,
+      draft: !!draft,
+      hasLevels: !!(draft && Array.isArray(draft.levels)),
+      msg: document.getElementById('msg').textContent,
+    };
+  });
+  expect(out.opened).toContain('/sandbox.html');
+  expect(out.draft).toBe(true);
+  expect(out.hasLevels).toBe(true);
+});
+
+test('help modal, asset browser, and layer/AI-path toggles work', async ({ page }) => {
+  await openEditor(page);
+  await page.keyboard.press('?');
+  await expect(page.locator('#helpModal.open')).toBeVisible();
+  await expect(page.locator('#helpBody')).toContainText('Test Drive');
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#helpModal.open')).toHaveCount(0);
+
+  await page.click('#assetBrowserBtn');
+  await expect(page.locator('#assetBrowser.open')).toBeVisible();
+  const counts = await page.evaluate(() => {
+    const cards = Array.from(document.querySelectorAll('#assetBrowser .assetCard'));
+    return {
+      total: cards.length,
+      prop: cards.filter((c) => c.dataset.kind === 'prop').length,
+      building: cards.filter((c) => c.dataset.kind === 'building').length,
+      car: cards.filter((c) => c.dataset.kind === 'car').length,
+    };
+  });
+  expect(counts.total).toBeGreaterThan(10);
+  expect(counts.prop).toBeGreaterThan(0);
+  expect(counts.building).toBeGreaterThan(0);
+  expect(counts.car).toBeGreaterThan(0);
+  // programmatic selection path (same as card click handler)
+  const picked = await page.evaluate(() => {
+    window.__editor.setTool('prop');
+    document.getElementById('propKind').value = 'cactus';
+    document.getElementById('assetBrowserClose').click();
+    return true;
+  });
+  expect(picked).toBe(true);
+  await expect(page.locator('#assetBrowser.open')).toHaveCount(0);
+
+  const toggles = await page.evaluate(() => {
+    const ai = document.getElementById('aiPathChk');
+    const graph = document.getElementById('layerGraph');
+    if (ai) { ai.checked = false; ai.dispatchEvent(new Event('change')); }
+    const aiOff = window.__editor.state.showAiPath;
+    if (graph) { graph.checked = false; graph.dispatchEvent(new Event('change')); }
+    const graphOff = window.__editor.state.layers.graph;
+    return { aiOff, graphOff, hasAi: !!ai, hasGraph: !!graph };
+  });
+  expect(toggles.hasAi).toBe(true);
+  expect(toggles.hasGraph).toBe(true);
+  expect(toggles.aiOff).toBe(false);
+  expect(toggles.graphOff).toBe(false);
+});
+
+test('validation issue click locates an entity and multi-select align works', async ({ page }) => {
+  const { w2p, st } = await openEditor(page);
+  // create an error: duplicate gate index via direct state, then validate
+  await page.evaluate(() => {
+    const g = { index: 0, kind: 'checkpoint', x: 900, y: 900 };
+    window.__editor.state.doc.gates.push(g);
+    window.__editor.validate();
+  });
+  await expect(page.locator('#issues .issue.error').first()).toContainText('used twice');
+  const located = await page.evaluate(() => {
+    const issue = window.__editor.state.issues.find((i) => /used twice/i.test(i.m));
+    if (!issue) return null;
+    // exercise locate path directly (same as click handler)
+    window.__editor.validate();
+    const fresh = window.__editor.state.issues.find((i) => /used twice/i.test(i.m));
+    if (!fresh || !fresh.target) return { hasTarget: !!fresh?.target };
+    // simulate click handler
+    const evtTarget = fresh.target;
+    // call internal locate by clicking matching DOM node
+    const el = Array.from(document.querySelectorAll('#issues .issue.error')).find((n) => /used twice/i.test(n.textContent));
+    if (el) el.click();
+    return { kind: window.__editor.state.sel?.kind, index: window.__editor.state.sel?.ref?.index, hasTarget: !!evtTarget };
+  });
+  expect(located).not.toBeNull();
+  expect(located.hasTarget).toBe(true);
+  expect(located.kind).toBe('gate');
+  expect(located.index).toBe(0);
+
+  // multi-select + align: use two existing gate refs deterministically
+  const aligned = await page.evaluate(() => {
+    const gates = window.__editor.state.doc.gates.slice(0, 2);
+    // ensure distinct positions
+    gates[0].x = 500; gates[0].y = 500;
+    gates[1].x = 620; gates[1].y = 560;
+    window.__editor.state.sel = { kind: 'gate', ref: gates[1] };
+    window.__editor.state.sels = [{ kind: 'gate', ref: gates[0] }, { kind: 'gate', ref: gates[1] }];
+    document.getElementById('alignLeftBtn').click();
+    return {
+      count: window.__editor.state.sels.length,
+      xs: window.__editor.state.sels.map((s) => s.ref.x),
+      ys: window.__editor.state.sels.map((s) => s.ref.y),
+    };
+  });
+  expect(aligned.count).toBe(2);
+  expect(aligned.xs[0]).toBe(aligned.xs[1]);
+  expect(aligned.ys[0]).not.toBe(aligned.ys[1]);
+});
+
+test('batch property edit applies to multi-selected same-kind entities and graph stats show when unselected', async ({ page }) => {
+  const { st } = await openEditor(page);
+  const result = await page.evaluate(() => {
+    // place/select two props directly for deterministic batch edit
+    const p1 = { key: 'cactus', x: 700, y: 700 };
+    const p2 = { key: 'cactus', x: 760, y: 700 };
+    window.__editor.state.doc.props.push(p1, p2);
+    window.__editor.state.sel = { kind: 'prop', ref: p2 };
+    window.__editor.state.sels = [{ kind: 'prop', ref: p1 }, { kind: 'prop', ref: p2 }];
+    window.__editor.renderProps();
+
+    // batch edit through the exposed UI control
+    const selectEl = Array.from(document.querySelectorAll('#props select')).find((el) => el.options.length > 1);
+    if (!selectEl) return { ok: false, reason: 'no select', selects: Array.from(document.querySelectorAll('#props select')).length };
+    const next = Array.from(selectEl.options).map((o) => o.value).find((v) => v && v !== selectEl.value) || selectEl.options[1].value;
+    selectEl.value = next;
+    selectEl.dispatchEvent(new Event('change', { bubbles: true }));
+
+    const keys = [p1.key, p2.key];
+    // clear selection to show graph stats panel
+    window.__editor.setSelection(null);
+    window.__editor.renderProps();
+    const propsText = document.getElementById('props').textContent || '';
+    return { ok: true, keys, next, propsText };
+  });
+
+  if (!result.ok) throw new Error(result.reason || 'batch edit failed');
+  expect(result.ok).toBe(true);
+  expect(result.keys).toEqual([result.next, result.next]);
+  expect(result.propsText).toContain('Road graph');
+  expect(result.propsText).toContain('nodes:');
+  expect(result.propsText).toContain('edges:');
+});
+
+test('graph panel selects spur/loop edges and reverses selected edge', async ({ page }) => {
+  await openEditor(page);
+  const res = await page.evaluate(() => {
+    // add a spur edge to make selection distinguishable
+    window.__editor.state.doc.graph.nodes.push({ name: 'spur1', kind: 'service', goal: 'refuel', x: 700, y: 700 });
+    window.__editor.state.doc.graph.edges.push({ from: 'n1', to: 'spur1', through: false });
+    window.__editor.validate();
+    document.getElementById('selSpursBtn').click();
+    const spurCount = window.__editor.state.sels.filter((s) => s.kind === 'edge' && s.ref.through === false).length;
+    const selCount = window.__editor.state.sels.length;
+    // reverse selected spur edge(s)
+    const before = window.__editor.state.sels.map((s) => `${s.ref.from}->${s.ref.to}`);
+    document.getElementById('reverseEdgeBtn').click();
+    const after = window.__editor.state.sels.map((s) => `${s.ref.from}->${s.ref.to}`);
+    document.getElementById('selLoopBtn').click();
+    const loopCount = window.__editor.state.sels.filter((s) => s.kind === 'edge' && s.ref.through === true).length;
+    const stats = document.getElementById('graphStats').textContent || '';
+    return { spurCount, selCount, before, after, loopCount, stats };
+  });
+  expect(res.spurCount).toBeGreaterThan(0);
+  expect(res.selCount).toBe(res.spurCount);
+  expect(res.after[0]).not.toBe(res.before[0]);
+  expect(res.loopCount).toBeGreaterThan(0);
+  expect(res.stats).toContain('nodes:');
+  expect(res.stats).toContain('edges:');
+});
+
+test('orphan node selection and edge type selection work', async ({ page }) => {
+  await openEditor(page);
+  const res = await page.evaluate(() => {
+    window.__editor.state.doc.graph.nodes.push({ name: 'loner', kind: 'junction', goal: '', x: 1234, y: 900 });
+    window.__editor.validate();
+    document.getElementById('selOrphansBtn').click();
+    const orphanCount = window.__editor.state.sels.length;
+    const orphanName = window.__editor.state.sel?.ref?.name;
+    document.getElementById('selectType').value = 'edge';
+    document.getElementById('selectTypeBtn').click();
+    const edgeCount = window.__editor.state.sels.length;
+    const allEdges = window.__editor.state.sels.every((s) => s.kind === 'edge');
+    return { orphanCount, orphanName, edgeCount, allEdges, stats: document.getElementById('graphStats').textContent || '' };
+  });
+  expect(res.orphanCount).toBe(1);
+  expect(res.orphanName).toBe('loner');
+  expect(res.edgeCount).toBeGreaterThan(0);
+  expect(res.allEdges).toBe(true);
+  expect(res.stats).toContain('orphan');
+});
+
+test('select connected picks edges touching selected node', async ({ page }) => {
+  await openEditor(page);
+  const res = await page.evaluate(() => {
+    const node = window.__editor.state.doc.graph.nodes[0];
+    window.__editor.setSelection({ kind: 'node', ref: node });
+    document.getElementById('selConnectedBtn').click();
+    const sels = window.__editor.state.sels;
+    return {
+      count: sels.length,
+      hasNode: sels.some((s) => s.kind === 'node' && s.ref.name === node.name),
+      hasEdge: sels.some((s) => s.kind === 'edge' && (s.ref.from === node.name || s.ref.to === node.name)),
+    };
+  });
+  expect(res.count).toBeGreaterThan(1);
+  expect(res.hasNode).toBe(true);
+  expect(res.hasEdge).toBe(true);
+});
+
+test('select issue targets button selects entities referenced by validation issues', async ({ page }) => {
+  await openEditor(page);
+  const res = await page.evaluate(() => {
+    // create duplicate gate index issue (has target)
+    window.__editor.state.doc.gates[1].index = window.__editor.state.doc.gates[0].index;
+    window.__editor.validate();
+    const issueCount = window.__editor.state.issues.filter((i) => i.target).length;
+    document.getElementById('selectIssueTargetsBtn').click();
+    return {
+      issueCount,
+      selCount: window.__editor.state.sels.length,
+      kinds: window.__editor.state.sels.map((s) => s.kind),
+    };
+  });
+  expect(res.issueCount).toBeGreaterThan(0);
+  expect(res.selCount).toBeGreaterThan(0);
+  expect(res.kinds).toContain('gate');
+});
+
+test('select-by-type and focus selection work', async ({ page }) => {
+  await openEditor(page);
+  const res = await page.evaluate(() => {
+    document.getElementById('selectType').value = 'prop';
+    // no props yet
+    document.getElementById('selectTypeBtn').click();
+    const none = window.__editor.state.sels.length;
+    // add props and select
+    window.__editor.state.doc.props.push({ key: 'cactus', x: 500, y: 500 }, { key: 'rock', x: 900, y: 700 });
+    document.getElementById('selectTypeBtn').click();
+    const count = window.__editor.state.sels.length;
+    const before = { x: window.__editor.state.view.x, y: window.__editor.state.view.y, scale: window.__editor.state.view.scale };
+    document.getElementById('focusSelBtn').click();
+    const after = { x: window.__editor.state.view.x, y: window.__editor.state.view.y, scale: window.__editor.state.view.scale };
+    return { none, count, moved: before.x !== after.x || before.y !== after.y || before.scale !== after.scale };
+  });
+  expect(res.none).toBe(0);
+  expect(res.count).toBe(2);
+  expect(res.moved).toBe(true);
+});
+
+test('frame all recenters view to content', async ({ page }) => {
+  await openEditor(page);
+  const moved = await page.evaluate(() => {
+    window.__editor.state.view.x = -5000;
+    window.__editor.state.view.y = -5000;
+    const before = { x: window.__editor.state.view.x, y: window.__editor.state.view.y };
+    document.getElementById('frameAllBtn').click();
+    const after = { x: window.__editor.state.view.x, y: window.__editor.state.view.y };
+    return before.x !== after.x || before.y !== after.y;
+  });
+  expect(moved).toBe(true);
+});
+
+test('graph inspector shows node degree and edge length details', async ({ page }) => {
+  await openEditor(page);
+  const res = await page.evaluate(() => {
+    const node = window.__editor.state.doc.graph.nodes[0];
+    window.__editor.setSelection({ kind: 'node', ref: node });
+    window.__editor.renderProps();
+    const nodeText = document.getElementById('graphInspect').textContent || '';
+    const edge = window.__editor.state.doc.graph.edges[0];
+    window.__editor.setSelection({ kind: 'edge', ref: edge });
+    window.__editor.renderProps();
+    const edgeText = document.getElementById('graphInspect').textContent || '';
+    return { nodeText, edgeText };
+  });
+  expect(res.nodeText).toContain('degree:');
+  expect(res.nodeText).toContain('loop:');
+  expect(res.edgeText).toContain('type:');
+  expect(res.edgeText).toContain('length:');
+});

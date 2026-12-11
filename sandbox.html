@@ -1,0 +1,935 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <title>Dust Valley</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' fill='%231a1410'/><circle cx='8' cy='6' r='3' fill='%23f0b060'/><rect y='11' width='16' height='5' fill='%23b5854a'/></svg>">
+  <style>
+    html, body { margin: 0; padding: 0; background: #14100b; height: 100%; overflow: hidden; }
+    #game { position: fixed; inset: 0; }
+    canvas { display: block; }
+
+    /* ---- touch mode (PLAN.md §3): kill zoom / scroll-bounce / tap highlights ---- */
+    html.touch-mode, html.touch-mode body {
+      touch-action: none;
+      overscroll-behavior: none;
+      -webkit-touch-callout: none;
+      -webkit-tap-highlight-color: transparent;
+    }
+    html.touch-mode canvas { touch-action: none; }
+    /* js/touch.js anchors this box to window.visualViewport (left/top/width/
+       height inline) so the controls sit in the part of the screen the user
+       actually sees — iOS Safari zooms (visualViewport.scale < 1) and shows
+       toolbars that make the fixed/layout viewport bigger than the visible
+       area, and corner-anchored fixed elements clip off-screen when that
+       happens. Children are absolute inside this box; the inline styles are
+       cleared when no VisualViewport API exists (desktop fallback = inset 0). */
+    #touchUI {
+      display: none;
+      position: fixed; inset: 0; z-index: 15;
+      pointer-events: none;
+      font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+      -webkit-user-select: none; user-select: none;
+    }
+    #touchUI.on { display: block; }
+    #touchUI button {
+      pointer-events: auto;
+      touch-action: none;
+      font-family: inherit;
+      color: #f5dfa0;
+      /* §11 contrast: near-opaque dark fill + bright border + shadow so the
+         buttons read over both bright sand and asphalt */
+      background: rgba(12, 9, 6, 0.78);
+      border: 1px solid rgba(245, 223, 160, 0.85);
+      border-radius: 10px;
+      text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
+    }
+    #touchUI button.on { background: rgba(240, 176, 96, 0.8); color: #1a1410; }
+    /* drive stick: one knob = steer (x) + gas/brake (y), bottom-left;
+       bottom/left respect the safe area (home indicator / notch side).
+       absolute inside #touchUI — the box tracks the visual viewport */
+    #tcStick {
+      position: absolute;
+      left: calc(12px + env(safe-area-inset-left, 0px));
+      bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+      width: 116px; height: 116px; border-radius: 50%;
+      pointer-events: auto; touch-action: none;
+      background: rgba(12, 9, 6, 0.6);
+      border: 1px solid rgba(245, 223, 160, 0.7);
+    }
+    #tcStick.on {
+      background: rgba(240, 176, 96, 0.16);
+      border-color: rgba(245, 223, 160, 0.85);
+    }
+    #tcStickKnob {
+      position: absolute; left: 50%; top: 50%;
+      width: 56px; height: 56px; margin: -28px 0 0 -28px;
+      border-radius: 50%;
+      background: rgba(240, 176, 96, 0.5);
+      border: 1px solid rgba(245, 223, 160, 0.75);
+      pointer-events: none;
+    }
+    /* F + boost: right thumb; bottom/right respect the safe area */
+    #tcRight {
+      position: absolute;
+      right: calc(10px + env(safe-area-inset-right, 0px));
+      bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+      display: flex; gap: 10px; align-items: flex-end;
+    }
+    #tcRight button { width: 56px; height: 64px; font-size: 13px; letter-spacing: 1px; }
+    #tcRight button[data-touch="boost"] { width: 84px; height: 72px; font-size: 10px; }
+    /* top-left: the canvas minimap owns the top-right corner. Two stacked
+       rows (cars + RESET / MOVE E HAND II) so nothing runs off a portrait
+       phone's right edge; MOVE leads row 2 so it is never the last button
+       (edit mode relabels it DONE). Safe-area top/left keep it off the
+       notch / Dynamic Island. max-width is a % of the visual-viewport box
+       (100vw would be the wider layout viewport when the page is zoomed). */
+    #tcTop {
+      position: absolute;
+      top: calc(8px + env(safe-area-inset-top, 0px));
+      left: calc(10px + env(safe-area-inset-left, 0px));
+      display: flex; flex-direction: column; gap: 6px;
+      max-width: calc(100% - 20px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
+    }
+    #tcTop .tcRow { display: flex; gap: 6px; flex-wrap: wrap; }
+    #tcTop button { width: 44px; height: 40px; font-size: 10px; letter-spacing: 1px; }
+    #tcTop button[data-touch="interact"],
+    #tcTop button[data-touch="handbrake"] { width: 56px; }
+    #tcTop button[data-touch="move"] { width: 48px; }
+    #tcReset { display: none; width: 56px; }
+    /* edit mode: dashed outlines mark draggable icons, RESET appears */
+    #touchUI.editing #tcReset { display: block; }
+    #touchUI.editing [data-touch] {
+      outline: 2px dashed rgba(245, 223, 160, 0.8);
+      outline-offset: 2px;
+    }
+    #touchUI.editing [data-touch].dragging {
+      outline-style: solid;
+      background: rgba(240, 176, 96, 0.85);
+      color: #1a1410;
+    }
+    /* ?vvp=1 telemetry strip (js/touch.js initVvpDebug): live visual-viewport
+       numbers plus any control rendering outside the visible region */
+    #vvpDebug { display: none; }
+    #vvpDebug.on {
+      display: block;
+      position: fixed;
+      top: calc(6px + env(safe-area-inset-top, 0px));
+      left: 50%; transform: translateX(-50%);
+      z-index: 60;
+      max-width: 96vw;
+      padding: 4px 8px;
+      background: rgba(12, 9, 6, 0.85);
+      border: 1px solid rgba(245, 223, 160, 0.6);
+      border-radius: 6px;
+      color: #f5dfa0;
+      font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+      font-size: 9px;
+      letter-spacing: 0.5px;
+      line-height: 1.5;
+      text-align: center;
+      pointer-events: none;
+    }
+    /* short landscape screens (iPhone SE / 12 / 13 / 14): shrink everything a
+       notch so the clusters leave the HUD gauge and bars room */
+    @media (max-height: 400px) {
+      #tcTop { gap: 4px; }
+      #tcTop .tcRow { gap: 4px; }
+      #tcTop button { width: 38px; height: 34px; font-size: 9px; }
+      #tcTop button[data-touch="interact"],
+      #tcTop button[data-touch="handbrake"] { width: 48px; }
+      #tcTop button[data-touch="move"] { width: 40px; }
+      #tcReset { width: 48px; }
+      #tcStick {
+        width: 96px; height: 96px;
+        left: calc(10px + env(safe-area-inset-left, 0px));
+        bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+      }
+      #tcStickKnob { width: 46px; height: 46px; margin: -23px 0 0 -23px; }
+      #tcRight {
+        right: calc(8px + env(safe-area-inset-right, 0px));
+        bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+        gap: 8px;
+      }
+      #tcRight button { width: 48px; height: 56px; }
+      #tcRight button[data-touch="boost"] { width: 72px; height: 60px; font-size: 9px; }
+    }
+
+    #join {
+      position: fixed; inset: 0; z-index: 20;
+      display: flex; align-items: center; justify-content: center;
+      background: radial-gradient(circle at 50% 38%, rgba(80,50,24,0.55), rgba(12,9,6,0.9));
+      font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+      color: #e8e2d4;
+      -webkit-user-select: none; user-select: none;
+    }
+    #join.hidden { display: none; }
+    #join .panel {
+      width: min(340px, 88vw);
+      padding: 24px 26px 20px;
+      text-align: center;
+      background: #1a1410;
+      border: 2px solid #c8b48a;
+      box-shadow: 0 0 0 4px #1a1410, 0 0 0 6px #6d4b37, 0 14px 40px rgba(0,0,0,0.6);
+    }
+    #join h1 {
+      margin: 0 0 2px;
+      font-size: 30px;
+      line-height: 1;
+      letter-spacing: 5px;
+      color: #f0b060;
+      text-shadow: 3px 3px 0 #6d4320;
+    }
+    #join .sub {
+      margin: 0 0 20px;
+      font-size: 9px;
+      letter-spacing: 2px;
+      color: #a89070;
+    }
+    #join label {
+      display: block;
+      margin-bottom: 6px;
+      font-size: 9px;
+      letter-spacing: 2px;
+      color: #c8b48a;
+      text-align: left;
+    }
+    #join input {
+      width: 100%;
+      box-sizing: border-box;
+      padding: 10px 12px;
+      margin-bottom: 14px;
+      font-family: inherit;
+      font-size: 15px;
+      letter-spacing: 1px;
+      color: #f5dfa0;
+      background: #0f0c09;
+      border: 1px solid #6d4b37;
+      outline: none;
+    }
+    #join input:focus { border-color: #f0b060; box-shadow: 0 0 0 1px #f0b060 inset; }
+    #join .players-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    #join .players-row .lbl {
+      font-size: 9px;
+      letter-spacing: 2px;
+      color: #c8b48a;
+    }
+    #join .players-row button {
+      width: auto;
+      padding: 6px 12px;
+      font-size: 11px;
+      border-bottom-width: 2px;
+    }
+    #join .course-row { margin-bottom: 14px; text-align: left; }
+    #join .course-row .lbl {
+      font-size: 9px;
+      letter-spacing: 2px;
+      color: #c8b48a;
+    }
+    #join .course-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      margin-top: 6px;
+    }
+    #join .course-item {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      width: 100%;
+      padding: 7px 10px;
+      font-size: 11px;
+      letter-spacing: 1px;
+      color: #e8e2d4;
+      text-align: left;
+      background: #0f0c09;
+      border: 1px solid #6d4b37;
+      border-bottom-width: 1px;
+    }
+    #join .course-item:hover { color: #f5dfa0; border-color: #c8b48a; }
+    #join .course-item.selected {
+      color: #f5dfa0;
+      border-color: #f0b060;
+      box-shadow: 0 0 0 1px #f0b060 inset;
+    }
+    #join .course-item .swatch {
+      width: 14px; height: 14px; flex: none;
+      background: #d4a56a;
+      border: 1px solid #6d4b37;
+    }
+    #join .course-new {
+      display: inline-block;
+      margin-top: 6px;
+      font-size: 10px;
+      letter-spacing: 1px;
+      color: #8a7a62;
+      text-decoration: none;
+    }
+    #join .course-new:visited { color: #8a7a62; }
+    #join .course-new:hover { color: #c8b48a; }
+    #join .course-item .cname { flex: 1; }
+    #join .course-item .cauthor {
+      font-size: 8px;
+      letter-spacing: 1px;
+      color: #8a7a62;
+    }
+    #join button {
+      width: 100%;
+      padding: 11px 12px;
+      font-family: inherit;
+      font-size: 12px;
+      letter-spacing: 2px;
+      color: #1a1410;
+      background: #e0b060;
+      border: 0;
+      border-bottom: 3px solid #8a5a28;
+      cursor: pointer;
+    }
+    #join button:hover { background: #f0c070; }
+    #join button:active { transform: translateY(1px); border-bottom-width: 2px; }
+    #join button:disabled { opacity: 0.5; cursor: wait; }
+    #join .offline {
+      width: auto;
+      margin-top: 14px;
+      padding: 3px 6px;
+      font-size: 9px;
+      letter-spacing: 1px;
+      color: #8a7a62;
+      background: transparent;
+      border: 0;
+      border-bottom: 0;
+      text-decoration: underline dotted;
+    }
+    #join .offline:hover { color: #c8b48a; background: transparent; }
+    #join a.offline { display: inline-block; }
+    #join a.offline:visited { color: #8a7a62; }
+    #join a.offline:hover { color: #c8b48a; }
+    #joinStatus {
+      min-height: 15px;
+      margin-top: 12px;
+      font-size: 9px;
+      line-height: 1.5;
+      letter-spacing: 1px;
+      color: #c8b48a;
+    }
+    #joinStatus.error { color: #e07a5a; }
+    #join .max { margin-top: 4px; font-size: 8px; letter-spacing: 1px; color: #8a7a62; }
+
+    /* ---- controls / key rebinding panel ---- */
+    #binds {
+      position: fixed; inset: 0; z-index: 30;
+      display: flex; align-items: center; justify-content: center;
+      background: rgba(12, 9, 6, 0.78);
+      font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+      color: #e8e2d4;
+      -webkit-user-select: none; user-select: none;
+    }
+    #binds.hidden { display: none; }
+    #binds .binds-panel {
+      width: min(380px, 92vw);
+      max-height: 86vh;
+      overflow-y: auto;
+      padding: 18px 22px 16px;
+      background: #1a1410;
+      border: 2px solid #c8b48a;
+      box-shadow: 0 0 0 4px #1a1410, 0 0 0 6px #6d4b37, 0 14px 40px rgba(0,0,0,0.6);
+    }
+    #binds h2 {
+      margin: 0 0 4px;
+      font-size: 17px; letter-spacing: 5px; text-align: center;
+      color: #f0b060; text-shadow: 2px 2px 0 #6d4320;
+    }
+    .binds-group {
+      margin: 13px 0 5px;
+      padding-bottom: 3px;
+      font-size: 8px; letter-spacing: 2px; color: #a89070;
+      border-bottom: 1px solid #3a2c1e;
+    }
+    .bind-row {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 10px;
+      padding: 3px 0;
+    }
+    .bind-label { font-size: 11px; letter-spacing: 1px; color: #e8e2d4; }
+    .bind-key {
+      min-width: 92px;
+      padding: 5px 10px;
+      font-family: inherit;
+      font-size: 10px; letter-spacing: 1px;
+      color: #f5dfa0;
+      background: #0f0c09;
+      border: 1px solid #6d4b37;
+      cursor: pointer;
+    }
+    .bind-key:hover { border-color: #f0b060; }
+    .bind-key.listening {
+      color: #1a1410;
+      background: #f0b060;
+      border-color: #f0b060;
+      animation: bindsPulse 0.7s ease-in-out infinite alternate;
+    }
+    @keyframes bindsPulse { from { opacity: 1; } to { opacity: 0.5; } }
+    .handling-slider {
+      flex: 1;
+      min-width: 0;
+      accent-color: #f0b060;
+      cursor: pointer;
+    }
+    .handling-value {
+      min-width: 40px;
+      text-align: right;
+      font-size: 11px; letter-spacing: 1px; color: #f5dfa0;
+    }
+    .kid-toggle.on {
+      color: #1a1410;
+      background: #7fe0f0;
+      border-color: #7fe0f0;
+    }
+    #bindsHint {
+      min-height: 26px;
+      margin: 13px 0 10px;
+      font-size: 8px; line-height: 1.6; letter-spacing: 1px;
+      color: #a89070;
+      text-align: center;
+    }
+    .binds-buttons { display: flex; gap: 8px; }
+    .binds-buttons button {
+      flex: 1;
+      padding: 9px 8px;
+      font-family: inherit;
+      font-size: 10px; letter-spacing: 2px;
+      color: #1a1410;
+      background: #e0b060;
+      border: 0; border-bottom: 3px solid #8a5a28;
+      cursor: pointer;
+    }
+    .binds-buttons button:hover { background: #f0c070; }
+    .binds-buttons button:active { transform: translateY(1px); border-bottom-width: 2px; }
+    #bindsReset { background: #8a7a62; }
+    #bindsReset:hover { background: #a89070; }
+    .binds-note {
+      margin: 11px 0 0;
+      font-size: 8px; letter-spacing: 1px; line-height: 1.6;
+      color: #8a7a62;
+      text-align: center;
+    }
+
+    /* ---- marshal dock + admin lock (§16 server admin) ---- */
+    #adminLock {
+      position: fixed; inset: 0; z-index: 40;
+      display: flex; align-items: center; justify-content: center;
+      background: rgba(12, 9, 6, 0.78);
+      font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+      color: #e8e2d4;
+    }
+    #adminLock.hidden { display: none; }
+    #adminLock .al-panel {
+      width: min(320px, 92vw);
+      padding: 16px 20px 14px;
+      background: #1a1410;
+      border: 2px solid #c8b48a;
+      box-shadow: 0 0 0 4px #1a1410, 0 0 0 6px #6d4b37, 0 14px 40px rgba(0,0,0,0.6);
+      text-align: center;
+    }
+    #adminLock h2 {
+      margin: 0 0 6px;
+      font-size: 15px; letter-spacing: 4px;
+      color: #f0b060; text-shadow: 2px 2px 0 #6d4320;
+    }
+    #adminLock .al-sub {
+      margin: 0 0 12px;
+      font-size: 7px; letter-spacing: 1px; line-height: 1.6; color: #a89070;
+    }
+    #adminPass {
+      width: 100%;
+      padding: 8px 10px;
+      font-family: inherit;
+      font-size: 12px; letter-spacing: 2px;
+      color: #f5dfa0;
+      background: #0f0c09;
+      border: 1px solid #6d4b37;
+      box-sizing: border-box;
+    }
+    #adminPass:focus { outline: 1px solid #f0b060; border-color: #f0b060; }
+    #adminLockStatus {
+      min-height: 18px;
+      margin: 8px 0 4px;
+      font-size: 8px; letter-spacing: 1px; line-height: 1.5; color: #e07a5a;
+    }
+    #adminLockStatus.ok { color: #9ec87a; }
+    .al-buttons { display: flex; gap: 8px; margin-top: 6px; }
+    .al-buttons button {
+      flex: 1;
+      padding: 8px 8px;
+      font-family: inherit;
+      font-size: 10px; letter-spacing: 2px;
+      color: #1a1410;
+      background: #e0b060;
+      border: 0; border-bottom: 3px solid #8a5a28;
+      cursor: pointer;
+    }
+    .al-buttons button:hover { background: #f0c070; }
+    .al-buttons button:active { transform: translateY(1px); border-bottom-width: 2px; }
+    #adminCancel { background: #8a7a62; }
+    #adminCancel:hover { background: #a89070; }
+
+    #adminDock {
+      position: fixed; top: 54px; right: 0; bottom: 12px; z-index: 35;
+      display: flex; align-items: flex-start;
+      font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+      color: #e8e2d4;
+      pointer-events: none;
+    }
+    #adminDock.hidden { display: none; }
+    /* the little MARSHAL tab is only the collapsed-state handle: while the
+       panel is open it would sit right beside it, so hide it */
+    #adminDock:not(.ad-collapsed) #adTab { display: none; }
+    #adTab {
+      align-self: center;
+      writing-mode: vertical-rl;
+      margin: 0;
+      padding: 14px 5px;
+      font-family: inherit;
+      font-size: 9px; letter-spacing: 3px;
+      color: #f5dfa0;
+      background: #1a1410;
+      border: 1px solid #6d4b37; border-right: 0;
+      cursor: pointer;
+      pointer-events: auto;
+    }
+    #adTab:hover { border-color: #f0b060; color: #f0b060; }
+    #adminDock .ad-panel {
+      width: 292px;
+      /* viewport-relative, not 100% of the dock: once the panel is dragged
+         free the dock has no fixed height for the percentage to resolve
+         against (top 54 + bottom 12 = the anchored 66 px of chrome) */
+      max-height: calc(100vh - 66px);
+      overflow-y: auto;
+      padding: 10px 12px 12px;
+      background: rgba(26, 20, 16, 0.96);
+      border: 2px solid #c8b48a;
+      border-right: 0;
+      box-shadow: -4px 0 18px rgba(0,0,0,0.5);
+      pointer-events: auto;
+    }
+    #adminDock.ad-collapsed .ad-panel { display: none; }
+    .ad-head {
+      display: flex; align-items: center; gap: 8px;
+      padding-bottom: 7px;
+      border-bottom: 1px solid #3a2c1e;
+      /* the whole header is the drag handle (js/admin.js) — buttons inside
+         it opt out in pointerdown, and grabbing must never select text */
+      cursor: grab;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    .ad-head:active { cursor: grabbing; }
+    .ad-title {
+      flex: 1;
+      font-size: 10px; letter-spacing: 2px;
+      color: #f0b060; text-shadow: 1px 1px 0 #6d4320;
+    }
+    #adStatus { font-size: 7px; letter-spacing: 1px; color: #9ec87a; }
+    #adStatus.off { color: #e07a5a; }
+    #adCollapse {
+      padding: 1px 7px;
+      font-family: inherit; font-size: 11px;
+      color: #f5dfa0; background: #0f0c09;
+      border: 1px solid #6d4b37; cursor: pointer;
+    }
+    #adCollapse:hover { border-color: #f0b060; }
+    .ad-players { margin: 8px 0; }
+    .ad-row-btns { display: flex; gap: 4px; margin-top: 3px; }
+    .ad-prow {
+      padding: 5px 6px;
+      margin-bottom: 4px;
+      background: #14100c;
+      border: 1px solid #3a2c1e;
+      cursor: pointer;
+    }
+    .ad-prow.sel { border-color: #f0b060; }
+    .ad-pname { font-size: 10px; letter-spacing: 1px; color: #e8e2d4; }
+    .ad-pname .you { color: #9ec87a; }
+    .ad-pmeta { font-size: 7px; letter-spacing: 1px; color: #8a7a62; margin-top: 2px; }
+    .ad-gauge {
+      display: inline-block;
+      width: 52px; height: 5px;
+      margin-right: 3px;
+      background: #0f0c09;
+      border: 1px solid #3a2c1e;
+      vertical-align: middle;
+      position: relative;
+    }
+    .ad-gauge i {
+      position: absolute; inset: 0;
+      transform-origin: left center;
+      background: #7fe0f0;
+    }
+    .ad-gauge.dmg i { background: #e07a5a; }
+    .ad-mini {
+      padding: 3px 6px;
+      font-family: inherit;
+      font-size: 8px; letter-spacing: 1px;
+      color: #f5dfa0; background: #0f0c09;
+      border: 1px solid #6d4b37; cursor: pointer;
+    }
+    .ad-mini:hover { border-color: #f0b060; color: #f0b060; }
+    .ad-mini.danger:hover { border-color: #e07a5a; color: #e07a5a; }
+    .ad-target {
+      padding: 7px 6px;
+      margin: 6px 0;
+      background: #14100c;
+      border: 1px solid #3a2c1e;
+    }
+    .ad-target-head {
+      font-size: 8px; letter-spacing: 2px; color: #a89070;
+      padding-bottom: 5px;
+    }
+    #adTargetName { color: #f5dfa0; }
+    .ad-trow { display: flex; align-items: center; gap: 4px; margin-top: 4px; }
+    .ad-trow label { font-size: 7px; letter-spacing: 1px; color: #8a7a62; }
+    .ad-trow input, .ad-trow select {
+      font-family: inherit;
+      font-size: 9px;
+      color: #f5dfa0;
+      background: #0f0c09;
+      border: 1px solid #6d4b37;
+      padding: 3px 4px;
+    }
+    .ad-trow input { width: 56px; }
+    .ad-trow input.wide { flex: 1; min-width: 0; }
+    .ad-trow button {
+      font-family: inherit;
+      font-size: 8px; letter-spacing: 1px;
+      color: #1a1410;
+      background: #e0b060;
+      border: 0; border-bottom: 2px solid #8a5a28;
+      padding: 4px 7px;
+      cursor: pointer;
+    }
+    .ad-trow button:hover { background: #f0c070; }
+    .ad-trow button.pick { flex: 1; }
+    .ad-trow button.pick.active {
+      background: #e07a5a;
+      border-bottom-color: #8a3a2a;
+      color: #fff;
+    }
+    .ad-log {
+      font-size: 7px; letter-spacing: 1px; line-height: 1.7;
+      color: #8a7a62;
+      border-top: 1px solid #3a2c1e;
+      padding-top: 6px;
+      max-height: 74px;
+      overflow-y: auto;
+    }
+    .ad-log b { color: #a89070; font-weight: normal; }
+
+    #adminToast {
+      position: fixed; top: 64px; left: 50%; transform: translateX(-50%);
+      z-index: 36;
+      padding: 5px 12px;
+      font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+      font-size: 9px; letter-spacing: 2px;
+      color: #f5dfa0;
+      background: rgba(26, 20, 16, 0.92);
+      border: 1px solid #6d4b37;
+      pointer-events: none;
+      transition: opacity 0.6s ease;
+    }
+    #adminToast.hidden { display: none; }
+    #adminToast.fading { opacity: 0; }
+
+    /* button row shown on the pause screen */
+    #pauseButtons {
+      position: fixed; left: 50%; top: 72%; transform: translateX(-50%);
+      z-index: 25;
+      display: flex; gap: 10px;
+    }
+    #pauseButtons.hidden { display: none; }
+    #pauseButtons button {
+      padding: 10px 24px;
+      font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+      font-size: 11px; letter-spacing: 2px;
+      color: #1a1410;
+      background: #e0b060;
+      border: 0; border-bottom: 3px solid #8a5a28;
+      cursor: pointer;
+    }
+    #pauseButtons button:hover { background: #f0c070; }
+    #pauseButtons button:active { transform: translateY(1px); border-bottom-width: 2px; }
+    #pauseMenu { background: #8a7a62; }
+    #pauseMenu:hover { background: #a89070; }
+
+    /* ---- fountain plaza menu + race results (§6.2 / §6.4) ---- */
+    #fountainMenu {
+      position: fixed; left: 50%; top: 44%; transform: translate(-50%, -50%);
+      z-index: 18;
+      font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+      color: #e8e2d4;
+      pointer-events: none;
+      -webkit-user-select: none; user-select: none;
+    }
+    #fountainMenu.hidden { display: none; }
+    #fountainMenu .fm-panel {
+      width: 236px;
+      padding: 12px 16px 13px;
+      background: rgba(26, 20, 16, 0.92);
+      border: 2px solid #c8b48a;
+      box-shadow: 0 0 0 3px #1a1410, 0 10px 30px rgba(0,0,0,0.55);
+    }
+    #fountainMenu .fm-title {
+      font-size: 10px; letter-spacing: 3px; text-align: center;
+      color: #f0b060; margin-bottom: 9px;
+    }
+    #fountainMenu .fm-item {
+      display: flex; align-items: center; gap: 9px;
+      padding: 4px 7px;
+      font-size: 11px; letter-spacing: 1px;
+      color: #a89070;
+    }
+    #fountainMenu .fm-item .fm-key {
+      width: 17px; height: 17px;
+      display: flex; align-items: center; justify-content: center;
+      font-size: 10px;
+      border: 1px solid #6d4b37;
+      color: #c8b48a;
+    }
+    #fountainMenu .fm-item.sel {
+      color: #f5dfa0;
+      background: rgba(240, 176, 96, 0.16);
+    }
+    #fountainMenu .fm-item.sel .fm-key {
+      background: #f0b060;
+      border-color: #f0b060;
+      color: #1a1410;
+    }
+    #fountainMenu .fm-hint {
+      margin-top: 12px;
+      font-size: 8px; letter-spacing: 1px; line-height: 1.6;
+      text-align: center;
+      color: #a89070;
+      min-height: 24px;
+    }
+    #raceResults {
+      position: fixed; left: 50%; top: 40%; transform: translate(-50%, -50%);
+      z-index: 19;
+      font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+      color: #e8e2d4;
+      pointer-events: none;
+      -webkit-user-select: none; user-select: none;
+    }
+    #raceResults.hidden { display: none; }
+    #raceResults .rr-panel {
+      min-width: 260px;
+      padding: 14px 20px 15px;
+      background: rgba(26, 20, 16, 0.94);
+      border: 2px solid #c8b48a;
+      box-shadow: 0 0 0 3px #1a1410, 0 10px 30px rgba(0,0,0,0.55);
+      text-align: center;
+    }
+    #raceResults .rr-title {
+      font-size: 12px; letter-spacing: 4px;
+      color: #f0b060; margin-bottom: 10px;
+    }
+    #raceResults .rr-row {
+      font-size: 11px; letter-spacing: 1px;
+      padding: 2px 0;
+      color: #e8e2d4;
+    }
+    #raceResults .rr-row.dnf { color: #8a7a62; }
+    #raceResults .rr-foot {
+      margin-top: 10px;
+      font-size: 8px; letter-spacing: 2px;
+      color: #a89070;
+    }
+  </style>
+</head>
+<body>
+  <div id="game"></div>
+
+  <div id="join">
+    <form class="panel" id="joinForm" autocomplete="off">
+      <h1>DUST VALLEY</h1>
+      <p class="sub">DESERT FREE-ROAM &middot; MULTIPLAYER</p>
+      <div class="players-row">
+        <span class="lbl">SEATS ON THIS PC</span>
+        <button id="playersBtn" type="button">PLAYERS: 1</button>
+      </div>
+      <div class="course-row">
+        <span class="lbl">COURSE</span>
+        <div id="courseList" class="course-list"></div>
+        <a class="course-new" href="/editor.html">+ create a new map</a>
+      </div>
+      <label for="nameInput">PLAYER 1 NAME</label>
+      <input id="nameInput" name="name" maxlength="16" spellcheck="false" placeholder="Driver" autocomplete="off">
+      <div id="p2Row" style="display: none;">
+        <label for="nameInput2">PLAYER 2 NAME</label>
+        <input id="nameInput2" name="name2" maxlength="16" spellcheck="false" placeholder="Driver 2" autocomplete="off">
+      </div>
+      <button id="joinBtn" type="submit">JOIN THE DESERT</button>
+      <div id="joinStatus">ENTER A NAME TO JOIN</div>
+      <div class="max">UP TO 10 DRIVERS &middot; SAME WORLD</div>
+      <button id="offlineBtn" class="offline" type="button">play offline instead</button>
+      <button id="controlsBtn" class="offline" type="button">controls / key bindings</button>
+      <a class="offline" href="/webgl-test.html">webgl test</a>
+    </form>
+  </div>
+
+  <div id="binds" class="hidden">
+    <div class="binds-panel">
+      <h2>CONTROLS</h2>
+      <div id="bindRows"></div>
+      <p id="bindsHint"></p>
+      <div class="binds-buttons">
+        <button id="bindsReset" type="button">RESET DEFAULTS</button>
+        <button id="bindsClose" type="button">DONE</button>
+      </div>
+      <p class="binds-note">VOLUME STAYS ON NUM&nbsp;+ / &minus;<br>CHANGES SAVE AUTOMATICALLY</p>
+    </div>
+  </div>
+
+  <div id="pauseButtons" class="hidden">
+    <button id="pauseResume" type="button">RESUME</button>
+    <button id="pauseControls" type="button">CONTROLS</button>
+    <button id="pauseMenu" type="button">EXIT TO MENU</button>
+  </div>
+
+  <div id="fountainMenu" class="hidden">
+    <div class="fm-panel">
+      <div class="fm-title">FOUNTAIN PLAZA</div>
+      <div class="fm-item" data-idx="0"><span class="fm-key">1</span><span class="fm-label">RACE</span></div>
+      <div class="fm-item" data-idx="1"><span class="fm-key">2</span><span class="fm-label">TAG</span></div>
+      <div class="fm-item" data-idx="2"><span class="fm-key">3</span><span class="fm-label">STOP</span></div>
+      <div class="fm-item" data-idx="3"><span class="fm-key">4</span><span class="fm-label">RESTART</span></div>
+      <div class="fm-hint"></div>
+    </div>
+  </div>
+
+  <div id="raceResults" class="hidden">
+    <div class="rr-panel">
+      <div class="rr-title"></div>
+      <div class="rr-rows"></div>
+      <div class="rr-foot">BACK TO FREE ROAM</div>
+    </div>
+  </div>
+
+  <!-- server admin (§16 of PLAN.md): lock dialog + marshal dock + toast.
+       Hidden until the password is entered (Ctrl+Shift+L or ?admin=1);
+       logic lives in js/admin.js -->
+  <div id="adminLock" class="hidden">
+    <div class="al-panel">
+      <h2>MARSHAL POST</h2>
+      <p class="al-sub">SERVER ADMIN &middot; ONE PASSWORD, THIS CONNECTION ONLY</p>
+      <input id="adminPass" type="password" maxlength="64" spellcheck="false" autocomplete="off" placeholder="password">
+      <div id="adminLockStatus"></div>
+      <div class="al-buttons">
+        <button id="adminUnlock" type="button">UNLOCK</button>
+        <button id="adminCancel" type="button">CANCEL</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="adminDock" class="hidden">
+    <button id="adTab" type="button" title="open marshal panel">MARSHAL</button>
+    <div class="ad-panel">
+      <div class="ad-head" title="drag to move — double-click to reset">
+        <span class="ad-title">MARSHAL PANEL</span>
+        <span id="adStatus"></span>
+        <button id="adCollapse" type="button" title="collapse">&#9662;</button>
+      </div>
+      <div id="adPlayers" class="ad-players"></div>
+      <div class="ad-target">
+        <div class="ad-target-head">TARGET: <span id="adTargetName">&mdash;</span></div>
+        <div class="ad-trow">
+          <label for="adX">X</label><input id="adX" type="number" step="10">
+          <label for="adY">Y</label><input id="adY" type="number" step="10">
+          <select id="adLandmark">
+            <option value="">landmark&hellip;</option>
+            <option value="gas">gas</option>
+            <option value="mech">mech</option>
+            <option value="fountain">fountain</option>
+            <option value="grid">grid</option>
+          </select>
+          <button id="adGo" type="button">GO</button>
+        </div>
+        <div class="ad-trow">
+          <button id="adPick" class="pick" type="button"
+                  title="then click the map to place the target there">PICK SPOT ON MAP</button>
+        </div>
+        <div class="ad-trow">
+          <label for="adFuel">FUEL</label><input id="adFuel" type="number" min="0" max="1" step="0.05">
+          <label for="adDamage">DMG</label><input id="adDamage" type="number" min="0" max="1" step="0.05">
+          <label for="adBoost">BOOST</label><input id="adBoost" type="number" min="0" max="1" step="0.05">
+          <button id="adApply" type="button">APPLY</button>
+        </div>
+        <div class="ad-trow">
+          <label for="adDrive">DRIVER</label>
+          <select id="adDrive">
+            <option value="manual">manual</option>
+            <option value="assist">assist</option>
+            <option value="kid">kid</option>
+          </select>
+          <button id="adAutopilot" type="button">SET</button>
+          <button id="adTeleportMe" type="button">TP&rarr;ME</button>
+        </div>
+      </div>
+      <div id="adLog" class="ad-log"></div>
+    </div>
+  </div>
+
+  <div id="adminToast" class="hidden"></div>
+
+  <div id="touchUI">
+    <div id="tcTop">
+      <div class="tcRow">
+        <button type="button" data-touch="car1">1</button>
+        <button type="button" data-touch="car2">2</button>
+        <button type="button" data-touch="car3">3</button>
+        <button type="button" data-touch="car4">4</button>
+        <button type="button" data-touch="car5">5</button>
+        <button type="button" data-touch="car6">6</button>
+        <button type="button" data-touch="reset" id="tcReset">RESET</button>
+      </div>
+      <div class="tcRow">
+        <button type="button" data-touch="move" id="tcMove">MOVE</button>
+        <button type="button" data-touch="interact">E</button>
+        <button type="button" data-touch="handbrake">HAND</button>
+        <button type="button" data-touch="pause">II</button>
+      </div>
+    </div>
+    <div id="tcStick" data-touch="stick"><div id="tcStickKnob"></div></div>
+    <div id="tcRight">
+      <button type="button" data-touch="ability">F</button>
+      <button type="button" data-touch="boost">BOOST</button>
+    </div>
+  </div>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/phaser/3.90.0/phaser.min.js"></script>
+  <script src="js/car-sprites.js"></script>
+  <script src="js/textures.js"></script>
+  <script src="js/ldtk.js"></script>
+  <script src="js/roadgraph.js"></script>
+  <script src="js/world.js"></script>
+  <script src="js/audio.js"></script>
+  <script src="js/cars.js"></script>
+  <script src="js/hud.js"></script>
+  <script src="js/net.js"></script>
+  <script src="js/remote.js"></script>
+  <script src="js/handling.js"></script>
+  <script src="js/autopilot.js"></script>
+  <script src="js/trafficbrain.js"></script>
+  <script src="js/keys.js"></script>
+  <script src="js/touch.js"></script>
+  <script src="js/admin.js"></script>
+  <script src="js/sandbox-boot.js"></script>
+  <script src="js/main.js"></script>
+</body>
+</html>
+

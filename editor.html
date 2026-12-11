@@ -64,7 +64,11 @@
     #palette .optcol select, #palette .optcol input[type="text"],
     #palette .optcol input[type="number"] { width: 100%; font-size: 12px; padding: 2px 4px; }
     #palette .optrow { display: flex; gap: 6px; flex-wrap: wrap; font-size: 11px; }
+    .assetPreview { min-height: 44px; display:flex; align-items:center; gap:8px; padding:4px; border:1px solid #3a332d; background:#1a1613; }
+    .assetPreview canvas { image-rendering: pixelated; border:1px solid #3a332d; background:#2a241f; }
+    .assetPreview .meta { color: var(--dim); font-size: 11px; line-height: 1.3; }
     #canvasWrap { flex: 1; position: relative; min-width: 0; }
+    #canvasWrap.dragover { outline: 2px dashed #d4a56a; outline-offset: -6px; }
     #cv { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: crosshair; }
     #cv.panning { cursor: grabbing; }
 
@@ -83,10 +87,27 @@
     #props .none { color: var(--dim); font-size: 12px; }
 
     #issues { font-size: 12px; }
-    #issues .issue { padding: 3px 6px; border-radius: 4px; margin-bottom: 3px; }
+    #issues .issue { padding: 3px 6px; border-radius: 4px; margin-bottom: 3px; cursor: pointer; }
+    #issues .issue:hover { filter: brightness(1.1); }
     #issues .issue.error { background: rgba(208, 85, 69, 0.18); color: #f0a090; }
     #issues .issue.warn { background: rgba(232, 195, 74, 0.14); color: #e8d08a; }
     #issues .clean { color: var(--ok); }
+
+    .modal { position: fixed; inset: 0; background: rgba(0,0,0,0.55); display: none; align-items: center; justify-content: center; z-index: 50; padding: 20px; }
+    .modal.open { display: flex; }
+    .modalCard { background: #211d1a; border: 1px solid var(--line); max-width: 960px; width: 100%; max-height: 85vh; overflow: auto; padding: 14px; }
+    .modalCard h3 { margin: 0 0 10px; color: var(--accent); font-size: 14px; display:flex; justify-content:space-between; gap:10px; align-items:center; }
+    .assetGroup { margin: 10px 0; }
+    .assetGroup h4 { margin: 0 0 6px; font-size: 12px; color: var(--dim); text-transform: uppercase; letter-spacing: 1px; }
+    .assetGrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 8px; }
+    .assetCard { border: 1px solid #3a332d; background: #181512; padding: 6px; cursor: pointer; }
+    .assetCard:hover { border-color: #8a6840; background: #25201c; }
+    .assetCard canvas { display:block; margin: 0 auto 6px; image-rendering: pixelated; background:#2a241f; border:1px solid #333; max-width: 100%; }
+    .assetCard .name { font-size: 11px; color: var(--text); word-break: break-word; }
+    .assetCard .dim { font-size: 10px; color: var(--dim); }
+    .helpList { font-size: 12px; color: var(--text); columns: 2; gap: 20px; }
+    .helpList div { margin: 4px 0; break-inside: avoid; }
+    .helpList kbd { color: var(--accent); }
 
     /* ---- status bar ---- */
     #status {
@@ -121,6 +142,7 @@
         <option value="">load map…</option>
       </select>
       <button id="saveBtn" type="button" title="download the .ldtk file (Ctrl+S)">Save .ldtk</button>
+      <button id="testDriveBtn" type="button" title="open this draft in a local sandbox (offline, no server)">Test Drive</button>
       <button id="publishBtn" type="button" title="validate + publish to the server">Publish</button>
     </div>
   </header>
@@ -170,6 +192,7 @@
       </div>
       <div class="optcol" id="buildingOpts" style="display:none;">
         <select id="buildingKind" title="building texture"></select>
+        <div id="buildingPreview" class="assetPreview"></div>
         <input id="buildingLabel" type="text" placeholder="label (optional)">
         <div class="optrow">
           <label><input id="buildingRefuel" type="checkbox"> refuel</label>
@@ -177,19 +200,32 @@
           <label><input id="buildingFood" type="checkbox"> food</label>
         </div>
       </div>
-      <div class="opt" id="propOpts" style="display:none;">
-        <select id="propKind">
-          <option value="cactus">cactus</option>
-          <option value="rock">rock</option>
-        </select>
+      <div class="optcol" id="propOpts" style="display:none;">
+        <select id="propKind" title="prop texture"></select>
+        <div id="propPreview" class="assetPreview"></div>
       </div>
       <div class="optcol" id="carOpts" style="display:none;">
         <select id="carKind" title="parked-car texture"></select>
+        <div id="carPreview" class="assetPreview"></div>
         <input id="carRotation" type="number" step="0.05" value="0" title="rotation (radians)">
       </div>
       <hr>
       <label class="opt"><input id="snapChk" type="checkbox" checked> snap 10 px</label>
+      <label class="opt"><input id="snapEntityChk" type="checkbox"> snap to entity</label>
       <label class="opt"><input id="labelsChk" type="checkbox" checked> labels</label>
+      <label class="opt"><input id="aiPathChk" type="checkbox" checked> AI path</label>
+      <label class="opt"><input id="texturesChk" type="checkbox" checked> textures</label>
+      <hr>
+      <div class="note">Layers</div>
+      <label class="opt"><input id="layerBands" type="checkbox" checked> bands</label>
+      <label class="opt"><input id="layerDecor" type="checkbox" checked> decor</label>
+      <label class="opt"><input id="layerGraph" type="checkbox" checked> graph</label>
+      <label class="opt"><input id="layerGates" type="checkbox" checked> gates</label>
+      <label class="opt"><input id="layerSpawns" type="checkbox" checked> spawns</label>
+      <label class="opt"><input id="layerServices" type="checkbox" checked> services</label>
+      <hr>
+      <button id="assetBrowserBtn" type="button" style="font-size:12px;padding:2px 4px;" title="browse placeable textures">Asset browser</button>
+      <button id="helpBtn" type="button" style="font-size:12px;padding:2px 4px;" title="keyboard shortcuts">Shortcuts</button>
     </aside>
 
     <div id="canvasWrap"><canvas id="cv"></canvas></div>
@@ -198,9 +234,48 @@
       <section>
         <h2>Selection</h2>
         <div id="props"><div class="none">click something with Select</div></div>
+        <div id="selActions" style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;">
+          <button id="alignLeftBtn" type="button" style="font-size:11px;padding:2px 6px;">Align L</button>
+          <button id="alignTopBtn" type="button" style="font-size:11px;padding:2px 6px;">Align T</button>
+          <button id="distributeHBtn" type="button" style="font-size:11px;padding:2px 6px;">Distribute H</button>
+          <button id="distributeVBtn" type="button" style="font-size:11px;padding:2px 6px;">Distribute V</button>
+          <button id="zBackBtn" type="button" style="font-size:11px;padding:2px 6px;">Send back</button>
+          <button id="zFrontBtn" type="button" style="font-size:11px;padding:2px 6px;">Bring front</button>
+          <button id="focusSelBtn" type="button" style="font-size:11px;padding:2px 6px;">Focus</button>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;">
+          <select id="selectType" style="font-size:11px;padding:2px 4px;max-width:140px;">
+            <option value="gate">gates</option>
+            <option value="spawn">spawns</option>
+            <option value="prop">props</option>
+            <option value="building">buildings</option>
+            <option value="car">parked cars</option>
+            <option value="node">nodes</option>
+            <option value="edge">edges</option>
+            <option value="band">bands</option>
+          </select>
+          <button id="selectTypeBtn" type="button" style="font-size:11px;padding:2px 6px;">Select type</button>
+          <button id="frameAllBtn" type="button" style="font-size:11px;padding:2px 6px;">Frame all</button>
+        </div>
+      </section>
+      <section>
+        <h2>Graph</h2>
+        <div id="graphStats" style="font-size:11px;color:var(--dim);line-height:1.7;"></div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;">
+          <button id="selLoopBtn" type="button" style="font-size:11px;padding:2px 6px;">Select loop</button>
+          <button id="selSpursBtn" type="button" style="font-size:11px;padding:2px 6px;">Select spurs</button>
+          <button id="selBadEdgesBtn" type="button" style="font-size:11px;padding:2px 6px;">Bad edges</button>
+          <button id="selOrphansBtn" type="button" style="font-size:11px;padding:2px 6px;">Orphan nodes</button>
+          <button id="selConnectedBtn" type="button" style="font-size:11px;padding:2px 6px;">Select connected</button>
+          <button id="reverseEdgeBtn" type="button" style="font-size:11px;padding:2px 6px;">Reverse edge</button>
+        </div>
+        <div id="graphInspect" style="font-size:11px;color:var(--dim);line-height:1.7;margin-top:8px;"></div>
       </section>
       <section>
         <h2>Validation</h2>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin:0 0 8px;">
+          <button id="selectIssueTargetsBtn" type="button" style="font-size:11px;padding:2px 6px;">Select issue targets</button>
+        </div>
         <div id="issues"></div>
       </section>
     </aside>
@@ -213,9 +288,25 @@
     <span class="msg" id="msg"></span>
   </footer>
 
+  <div id="assetBrowser" class="modal" aria-hidden="true">
+    <div class="modalCard">
+      <h3><span>Asset browser</span><button id="assetBrowserClose" type="button">Close</button></h3>
+      <div id="assetBrowserBody"></div>
+    </div>
+  </div>
+  <div id="helpModal" class="modal" aria-hidden="true">
+    <div class="modalCard">
+      <h3><span>Editor shortcuts</span><button id="helpClose" type="button">Close</button></h3>
+      <div class="helpList" id="helpBody"></div>
+    </div>
+  </div>
+
   <script src="js/ldtk.js"></script>
   <script src="js/roadgraph.js"></script>
+  <script src="js/gate-snap.js"></script>
   <script src="js/world.js"></script>
+  <script src="js/car-sprites.js"></script>
+  <script src="js/textures.js"></script>
   <script src="js/ldtk-export.js"></script>
   <script src="js/editor.js"></script>
 </body>
