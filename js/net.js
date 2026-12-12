@@ -261,6 +261,12 @@ const DustNet = (() => {
           if (net.joined) emit('raceEnd', msg);
           break;
         }
+        // §19 best-lap record: a lap just beat the room's record for this
+        // car — every tab hears the same server number
+        case 'bestlap': {
+          if (net.joined) emit('bestlap', msg);
+          break;
+        }
         case 'modeEnd': {
           if (net.joined) emit('modeEnd', msg);
           break;

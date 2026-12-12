@@ -60,7 +60,12 @@ own car and static collisions locally.
   reason (NEED 2+ DRIVERS, STOP AT THE PLAZA, MODE ALREADY RUNNING, NO MODE
   RUNNING). RACE/TAG need 2+ online drivers; DANCE works solo. On touch the
   same items are tappable in the on-screen panel.
-- **Race results** — shown after race/tag runs.
+- **Race results** — shown after race/tag runs; finishers carry their
+  lap times and a `PB!` marker on a row that set the room's best lap.
+- **Best laps** — the server is the timing authority: it times every lap
+  and keeps the room's best per car in `records.json` (survives restarts).
+  The HUD lap line shows the live lap plus the room best and the gap to it,
+  and a new record broadcasts to everyone.
 - **Pause** — RESUME / CONTROLS / EXIT TO MENU.
 - **Touch mode** — analog drive stick + boost/ability/handbrake/interact +
   top row (CYCLE car, pause, move-reposition, RESET).

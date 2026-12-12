@@ -12,3 +12,6 @@ playwright-report/
 
 # server runtime logs (webgl device reports)
 webgl-reports.log
+
+# server runtime state (§19 best-lap records live next to courses.json)
+assets/courses/records.json*

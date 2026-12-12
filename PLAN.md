@@ -1854,7 +1854,7 @@ what's missing is prevention.
 
 ---
 
-## 19. Best-lap times `[ ]`
+## 19. Best-lap times `[x]`
 
 Races have gates, lap counts and a finish — but no clock per lap. Add lap
 timing with persisted best laps so a course (especially a second one, §0.2)
@@ -1872,11 +1872,13 @@ has something to chase.
   thing being raced, and reconnects change player ids — car keys don't).
   When a lap beats the room record, broadcast
   `{t:'bestlap', course, car, ms, name}` to everyone.
-- **Persistence (client)**: each seat saves records it hears to
-  localStorage (`dustValleyBestLaps`, keyed `<course>:<carKey>`) so times
-  survive server restarts and show in the join/pause screens. The server's
-  in-memory record wins while the room lives; the client shows
-  `max(server, local)`.
+- **Persistence (server)**: the server is the sole source of truth. A small
+  JSON file (`records.json`, next to `courses.json` in the courses dir) holds
+  `{ "<course>:<carKey>": { "ms", "name" } }` and is rewritten atomically on
+  every record, so best laps survive server restarts. `welcome` carries the
+  room's records for the course to every joiner (including mid-race ones); a
+  `bestlap` broadcast updates one entry. Nothing is cached client-side — the
+  client only ever displays the server's number.
 - **In-race HUD**: during a race, each seat's mode strip grows a lap line —
   `LAP 2/3 · 0:42.31 · BEST 0:39.87 (-2.44)` — current lap counting live
   (client clock started from the race-start broadcast, fine for display;
@@ -1886,26 +1888,33 @@ has something to chase.
 - **Scope**: racers only — AI traffic, tag and dance carry no laps. Tag's
   physical-hit rule and dance's on/off flag are untouched.
 
-### Open questions (need user input)
+### Decisions (resolved with user)
 
-- Record granularity: per car key (lean — simplest, reconnect-proof), or
-  per player name, or per course+car+seat?
-- Should offline (no server) free-roam laps count? Lean no — timing needs
-  gate-crossing arbitration, and solo time trial can come later if wanted.
-- Persist to the server (a records file next to `courses.json`) instead of
-  localStorage? Lean localStorage first; server-side records are a
-  multiplayer-ladder concern.
+- Record granularity: **per car key** — reconnect-proof, and the car is the
+  thing being raced.
+- Offline / free-roam laps: **no** — online races only. Timing needs
+  gate-crossing arbitration; solo time trial can come later if wanted.
+- Persistence: **server-side records file** (`records.json` next to
+  `courses.json`), overriding the original localStorage lean. The server is
+  the timing authority and the only copy that counts.
 
-### Build sketch
+### Build sketch (as built)
 
-1. `server.py`: `lap_at` on Player, lap-time compute on gate-0 crossing,
-   per-room bests + `bestlap` broadcast, lap times in the results payload.
-2. `js/net.js` + `js/main.js`: `bestlap` handling (localStorage + popup),
-   race-start lap clock.
-3. `js/hud.js`: lap line in the mode strip; results rows with times/PB.
-4. Tests: two-tab race probe phase — drive one lap each, assert lap times
-   land in results, beat-the-record broadcast fires, localStorage persists
-   across reload.
+1. `server.py`: `Player` gains `lap_at` / `laps` / `pb` (added to `__slots__`);
+   `lap_at` set at GO and at each gate-0 crossing; `_record_lap` folds a lap
+   into `BESTLAPS` and broadcasts `bestlap`; `records.json` load/save beside
+   `courses.json`; `welcome` carries `bestlaps`; results rows carry `laps`
+   + `pb`.
+2. `js/net.js` + `js/main.js`: `bestlap` dispatch; `scene.bestLaps` adopted
+   from `welcome`, updated by the broadcast; local GO clock (`goAtMs`) for
+   the HUD's live lap only; results rows keep server lap times + PB flag.
+3. `js/hud.js`: lap line in the mode strip (live lap + BEST + delta);
+   results rows with times / `PB!`.
+4. Tests: `tests/bestlap-probe.spec.js` — two tabs (+ a mid-race joiner) on
+   a dedicated server with a PRIVATE courses dir; teleport-across-gate laps,
+   assert the record broadcast reaches every tab, `records.json` lands on
+   disk, the joiner's welcome carries the record, and results carry lap
+   times + PB.
 
 ---
 
@@ -1945,16 +1954,13 @@ has something to chase.
 18. ~~**16 server admin tools**~~ — done (marshal dock: password lock, kick /
     teleport / refuel / repair / autopilot / click-to-teleport; dedicated
     :8240/:8241 probe)
-19. **17 fountain & shop selection rework** — number-key direct activation
-    (no E confirm), shared shop-style HUD action strip, smaller crisper
-    text on a proper background for both services; resolve the open
-    questions (dimmed-vs-hidden items, arrows) before starting
-20. **18 touch fixes** — single CYCLE button replaces the six car buttons,
-    tappable fountain items (§17), pinch-zoom prevention + recovery;
-    lands with or just before §17 (shared touch prompt rework)
-21. **19 best-lap times** — server-timed laps, per-car room records +
-    client persistence, in-race lap line and results times/PB; resolve the
-    record-granularity questions before starting
+19. ~~**17 fountain & shop selection rework**~~ — done (number-key direct
+    activation, shared HUD service strip, tappable touch items)
+20. ~~**18 touch fixes**~~ — done (single CYCLE button, pinch-zoom lock +
+    heal backstop)
+21. ~~**19 best-lap times**~~ — done (server-timed laps, per-car room records
+    persisted to records.json, in-race lap line + results times/PB;
+    dedicated :8246 probe)
 
 ## Verification checklist (per feature)
 

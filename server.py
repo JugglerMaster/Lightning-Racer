@@ -1223,6 +1223,13 @@ class Course:
 # default registry: manifest listing dust-valley + the .ldtk on disk.
 COURSES_DIR = Path(os.environ.get("COURSES_DIR") or BASE / "assets" / "courses")
 
+# Best-lap records (§19): one small JSON file next to the manifest in the
+# courses dir — {"<course>:<carKey>": {"ms": int, "name": str}}. The server is
+# the timing authority, so the record it broadcasts is the one that counts;
+# the file makes it survive restarts. Probe servers run against a private
+# COURSES_DIR and get their own clean slate, exactly like the manifest.
+RECORDS_FILE = COURSES_DIR / "records.json"
+
 BUILTIN_COURSES = [{"id": "dust-valley", "name": "Dust Valley",
                     "author": "Lightning Racer", "file": "dust-valley.ldtk",
                     "preview": "#d4a56a", "max": MAX_PLAYERS}]
@@ -1265,6 +1272,41 @@ def _load_manifest():
 _seed_courses_dir()
 COURSES = _load_manifest()
 COURSE_BY_ID = {c["id"]: Course(c) for c in COURSES}
+
+
+# ---- best-lap records (§19) ----
+
+def _load_bestlaps() -> dict:
+    """records.json -> {key: {"ms", "name"}}. A missing/unreadable/corrupt
+    file simply means no records yet (first run), never a dead server."""
+    try:
+        raw = json.loads(RECORDS_FILE.read_text("utf-8"))
+    except (OSError, ValueError):
+        return {}
+    out = {}
+    if isinstance(raw, dict):
+        for key, rec in raw.items():
+            if (isinstance(key, str) and isinstance(rec, dict)
+                    and isinstance(rec.get("ms"), (int, float))
+                    and not isinstance(rec.get("ms"), bool)
+                    and rec["ms"] > 0):
+                out[key] = {"ms": int(rec["ms"]),
+                            "name": str(rec.get("name") or "")}
+    return out
+
+
+def _save_bestlaps():
+    """Atomic rewrite: the temp file lands next to the real one so the flush
+    is a same-directory rename (no torn file on a crash)."""
+    tmp = RECORDS_FILE.with_suffix(".tmp")
+    try:
+        tmp.write_text(json.dumps(BESTLAPS, indent=2) + "\n", "utf-8")
+        tmp.replace(RECORDS_FILE)
+    except OSError as exc:
+        print(f"[records] best-lap file not saved: {exc}", flush=True)
+
+
+BESTLAPS: dict[str, dict] = _load_bestlaps()
 # Lazy room cache: course id -> Game, built on first join (get_room). Rooms
 # outlive empty lobbies so AI traffic keeps patrolling between sessions.
 ROOMS: dict[str, "Game"] = {}
@@ -1353,6 +1395,8 @@ class Player:
         "joined", "bump_ready", "hit_ready", "sk", "dmg", "ab",
         "pos", "gate", "lap", "fin", "ft", "arrived", "last_gate_at",
         "px", "py",
+        # §19 best laps: lap clock origin, per-race lap times (ms), PB flag
+        "lap_at", "laps", "pb",
         # server admin (§16): the connection is marked admin by a correct
         # admin_login; strikes count wrong passwords toward the rate limit
         "admin", "admin_strikes",
@@ -1395,6 +1439,12 @@ class Player:
         self.ft = 0.0         # finish time, seconds since GO
         self.arrived = False  # staging: reached the assigned slot
         self.last_gate_at = 0.0  # anti-teleport sanity between gate passes
+        # §19 best laps: monotonic time the current lap began (set at GO),
+        # completed lap times in ms this race, and the flag the results
+        # panel's PB! marker reads (a record was set during this race)
+        self.lap_at = 0.0
+        self.laps = []
+        self.pb = False
         # last relayed position: _tick_race credits a gate only when the
         # (px, py) -> (x, y) segment crosses the gate line from behind —
         # the gate interior, not a radius around the gate point
@@ -1521,6 +1571,10 @@ class Game:
                 player.gate = 1
                 player.lap = 1
                 player.last_gate_at = time.monotonic()
+                # §19: their lap 1 runs from the join moment — a mid-race
+                # joiner chases the record on their own clock, and the server
+                # (not the client) is the only place that measures it
+                player.lap_at = time.monotonic()
         return player
 
     def remove_player(self, player: Player):
@@ -1556,6 +1610,11 @@ class Game:
             },
             "players": [p.public() for p in self.joined_players() if p is not player],
             "ai": self.ai_public(),
+            # §19: the room's best laps for this course — the joiner (and the
+            # HUD lap line) starts from the server's records, the only copy
+            # that counts (nothing is cached client-side)
+            "bestlaps": {k: v for k, v in BESTLAPS.items()
+                         if k.startswith(self.course.id + ":")},
         }
         # mid-mode joiner (§6.3): hand them the live mode state so their HUD
         # picks up where the room already is
@@ -1693,9 +1752,32 @@ class Game:
         p.pos = 0
         p.arrived = False
         p.last_gate_at = now
+        # §19: the lap clock starts at GO, not at staging — clear it so a
+        # staged-but-not-started car can never clock a lap
+        p.lap_at = 0.0
+        p.laps = []
+        p.pb = False
         # the crossing test measures from the last relayed position: start
         # the segment at wherever the car is now, not from a stale spot
         p.px, p.py = p.x, p.y
+
+    async def _record_lap(self, p: Player, lap_ms: int):
+        """§19: fold a completed lap into the room's best-lap record — keyed
+        per CAR (the car is the thing being raced; reconnects change player
+        ids, car keys don't), persisted to records.json so it survives
+        restarts. Only a lap that beats the record broadcasts, so every tab
+        reacts to the same server number — no client clock anywhere in it."""
+        key = f"{self.course.id}:{p.car}"
+        rec = BESTLAPS.get(key)
+        if rec is not None and rec["ms"] <= lap_ms:
+            return
+        BESTLAPS[key] = {"ms": lap_ms, "name": p.name}
+        _save_bestlaps()
+        p.pb = True
+        await self.broadcast_msg({
+            "t": "bestlap", "course": self.course.id, "car": p.car,
+            "ms": lap_ms, "name": p.name,
+        })
 
     async def _start_race(self, now: float):
         racers = self.joined_players()
@@ -1758,6 +1840,9 @@ class Game:
             p.ft = 0.0
             p.pos = 0
             p.arrived = False
+            p.lap_at = 0.0
+            p.laps = []
+            p.pb = False
         await self.broadcast_msg({"t": "modeEnd"})
 
     async def _restart_mode(self, now: float):
@@ -2178,6 +2263,9 @@ class Game:
                 p.fin = False
                 p.ft = 0.0
                 p.last_gate_at = now
+                # §19: lap 1 starts now — every lap after this is measured
+                # from its own gate-0 crossing
+                p.lap_at = now
             await self.broadcast_msg({"t": "go"})
             await self.broadcast_msg({"t": "mode", "mode": "race", "phase": "racing"})
 
@@ -2200,7 +2288,13 @@ class Game:
                 continue
             p.last_gate_at = now
             if p.gate == 0:
-                # crossed the finish line: one more lap done
+                # crossed the finish line: one more lap done (§19: the lap's
+                # duration is the server's number — GO-to-line, no client
+                # clock involved — and it folds into the record here)
+                lap_ms = int(round((now - p.lap_at) * 1000))
+                p.lap_at = now
+                p.laps.append(lap_ms)
+                await self._record_lap(p, lap_ms)
                 p.lap += 1
                 if p.lap > LAPS:
                     p.fin = True
@@ -2231,6 +2325,9 @@ class Game:
             results.append({
                 "id": p.id, "name": p.name, "pos": i + 1,
                 "fin": 1 if p.fin else 0, "ft": round(p.ft, 2),
+                # §19: per-lap times (ms, in order) + the PB! flag for a row
+                # that set the room record during this race
+                "laps": list(p.laps), "pb": 1 if p.pb else 0,
             })
         await self.broadcast_msg({"t": "raceEnd", "results": results})
 

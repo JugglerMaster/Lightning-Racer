@@ -248,6 +248,9 @@ function createHud(scene, seat, twoPlayer) {
   // the tag IT banner share the same spot; the countdown gets the centre
   const modeX = compact ? 160 : 320;
   hud.raceText = text(modeX, 6, (touch ? 13 : 10) * UI, '#f5dfa0').setOrigin(0.5, 0).setVisible(false);
+  // §19: the lap line under POS/LAP — live lap time (local GO clock, display
+  // only) plus the room's best for this seat's car and the delta to it
+  hud.lapText = text(modeX, touch ? 24 : 20, (touch ? 11 : 8) * UI, '#e8d0a0').setOrigin(0.5, 0).setVisible(false);
   hud.stageText = text(modeX, 6, (touch ? 12 : 9) * UI, '#f0b060').setOrigin(0.5, 0).setVisible(false);
   hud.tagText = text(modeX, 6, (touch ? 13 : 10) * UI, '#ff6a5a').setOrigin(0.5, 0).setVisible(false);
   hud.countText = scene.add.text(OX + modeX, OY + (compact ? 160 : 176), '', {
@@ -256,7 +259,7 @@ function createHud(scene, seat, twoPlayer) {
     color: '#ffe066',
     fontStyle: 'bold', shadow: HUD_SHADOW,
   }).setOrigin(0.5).setScrollFactor(0).setDepth(110).setScale(US).setVisible(false);
-  hud.objects.push(hud.raceText, hud.stageText, hud.tagText, hud.countText);
+  hud.objects.push(hud.raceText, hud.lapText, hud.stageText, hud.tagText, hud.countText);
 
   // ---- 2P only: seat tag in the top-right corner ----
   if (compact) {
@@ -426,6 +429,7 @@ function updateHud(hud, local, traffic, dt, remotes, netInfo) {
     const sc = hud.scene;
     const info = sc && sc.modeInfo;
     hud.raceText.setVisible(false);
+    hud.lapText.setVisible(false);
     hud.stageText.setVisible(false);
     hud.tagText.setVisible(false);
     hud.countText.setVisible(false);
@@ -447,6 +451,37 @@ function updateHud(hud, local, traffic, dt, remotes, netInfo) {
           .setText('POS ' + (row.pos || 1) + '/' + total +
                   '  ·  LAP ' + Math.min(row.lap || 1, 3) + '/3')
           .setVisible(true);
+        // §19 lap line: '0:42.31 · BEST 0:39.87 (-2.44)'. The live lap runs
+        // off the local GO clock (display only — fine for a readout); the
+        // BEST is the server's record for this seat's car, and the delta is
+        // the live lap against it. Mid-race joiners have no GO clock: best
+        // only. Racing phase only — the results panel owns the finish screen.
+        let lapLine = '';
+        if (info.phase === 'racing') {
+          const fmtT = (t) => {
+            const m = Math.floor(t / 60);
+            const s = t - m * 60;
+            return m > 0 ? m + ':' + (s < 10 ? '0' : '') + s.toFixed(2)
+                         : s.toFixed(2) + 's';
+          };
+          const course = (local.net && local.net.course) || '';
+          const car = (local.net && local.net.car) || '';
+          const rec = course && car && sc.bestLaps
+            ? sc.bestLaps[course + ':' + car] : null;
+          const bestMs = rec ? Number(rec.ms) || 0 : 0;
+          const live = sc.goAtMs ? (performance.now() - sc.goAtMs) / 1000 : null;
+          if (live != null) {
+            lapLine = fmtT(live);
+            if (bestMs > 0) {
+              const d = live - bestMs / 1000;
+              lapLine += ' · BEST ' + fmtT(bestMs / 1000) + ' (' +
+                         (d < 0 ? '-' : '+') + Math.abs(d).toFixed(2) + ')';
+            }
+          } else if (bestMs > 0) {
+            lapLine = 'BEST ' + fmtT(bestMs / 1000);
+          }
+        }
+        if (lapLine) hud.lapText.setText(lapLine).setVisible(true);
       }
     } else if (info && info.kind === 'tag') {
       // IT banner: name comes from the snapshot row (works for self and

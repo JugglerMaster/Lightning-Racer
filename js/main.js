@@ -524,6 +524,12 @@ function fmtRaceTime(ft) {
   return s.toFixed(2) + 's';
 }
 
+// §19: a lap time in ms, formatted like a finish time (the source the
+// results panel and the HUD lap line share)
+function fmtLapMs(ms) {
+  return fmtRaceTime((Number(ms) || 0) / 1000);
+}
+
 // DOM results panel: finishers by time, DNFs last, auto-closed by modeEnd
 function renderRaceResults(scene) {
   const el = document.getElementById('raceResults');
@@ -541,7 +547,13 @@ function renderRaceResults(scene) {
     for (const r of results) {
       const div = document.createElement('div');
       div.className = 'rr-row' + (r.fin ? '' : ' dnf');
-      div.textContent = r.pos + '.  ' + r.name + '  —  ' + (r.fin ? fmtRaceTime(r.ft) : 'DNF');
+      // §19: finishers carry their lap times; a row that set the room record
+      // during the race gets the PB! marker
+      const laps = r.laps && r.laps.length
+        ? '  (' + r.laps.map(fmtLapMs).join(' · ') + ')'
+        : '';
+      div.textContent = r.pos + '.  ' + r.name + '  —  ' +
+        (r.fin ? fmtRaceTime(r.ft) : 'DNF') + laps + (r.pb ? '  PB!' : '');
       rows.appendChild(div);
     }
   }
@@ -873,6 +885,13 @@ class DustValleyScene extends Phaser.Scene {
     this.raceTotal = 0;
     this.countdown = null;
     this.raceResults = null;
+    // §19 best laps: the server's records for this course, keyed
+    // '<course>:<carKey>' (welcome carries them; a bestlap broadcast updates
+    // one entry). Nothing is cached client-side — the server's number is the
+    // only one that counts. goAtMs is the local GO clock for the HUD's live
+    // lap display only (the record itself is always the server's number).
+    this.bestLaps = {};
+    this.goAtMs = 0;
 
     this.cameras.main.setBounds(0, 0, WORLD.width, WORLD.height);
     this.cameras.main.setBackgroundColor('#d4a56a');
@@ -1196,6 +1215,7 @@ class DustValleyScene extends Phaser.Scene {
       net.on('go', () => this.onNetGo());
       net.on('tagged', (msg) => this.onNetTagged(msg));
       net.on('raceEnd', (msg) => this.onNetRaceEnd(msg));
+      net.on('bestlap', (msg) => this.onNetBestlap(msg));
       net.on('modeEnd', () => this.onNetModeEnd());
     }
     net.on('offline', () => this.onNetOffline(seat));
@@ -1355,6 +1375,9 @@ class DustValleyScene extends Phaser.Scene {
   onNetGo() {
     this.countdown = null;
     this.goFlash = 1.2;
+    // §19: the local GO clock — drives the HUD's live lap display only; the
+    // lap RECORD is the server's number (p.lap_at, measured gate to gate)
+    this.goAtMs = performance.now();
     if (this.modeInfo && this.modeInfo.kind === 'race') this.modeInfo.phase = 'racing';
     for (const local of this.locals) {
       this.disarmStaging(local);
@@ -1377,6 +1400,23 @@ class DustValleyScene extends Phaser.Scene {
     if (seat >= 0 && this.showPopup) this.showPopup('YOU ARE IT', seat);
   }
 
+  // §19: a lap beat the room record — fold it in and tell everyone. The
+  // number is the server's; the popup is just the messenger.
+  onNetBestlap(msg) {
+    const course = String((msg && msg.course) || '');
+    const car = String((msg && msg.car) || '');
+    const ms = Number(msg && msg.ms) || 0;
+    if (!course || !car || ms <= 0) return;
+    this.bestLaps[course + ':' + car] = {
+      ms, name: String((msg && msg.name) || ''),
+    };
+    if (this.showPopup) {
+      this.showPopup('NEW BEST LAP — ' + fmtLapMs(ms) +
+        (msg.name ? ' · ' + String(msg.name).toUpperCase() : ''));
+    }
+    if (window.DustAudio) DustAudio.blip(880, { level: 0.3, duration: 0.22 });
+  }
+
   onNetRaceEnd(msg) {
     if (!this.modeInfo || this.modeInfo.kind !== 'race') return;
     this.modeInfo.phase = 'results';
@@ -1387,6 +1427,10 @@ class DustValleyScene extends Phaser.Scene {
         pos: Number(r && r.pos) || 0,
         fin: !!(r && r.fin),
         ft: Number(r && r.ft) || 0,
+        // §19: per-lap times (ms, in order) + the PB! flag
+        laps: (Array.isArray(r && r.laps) ? r.laps : [])
+          .map(Number).filter((n) => n > 0),
+        pb: !!(r && r.pb),
       }));
     renderRaceResults(this);
     if (window.DustAudio) DustAudio.blip(784, { level: 0.3, duration: 0.4 });
@@ -1399,6 +1443,7 @@ class DustValleyScene extends Phaser.Scene {
     this.raceTotal = 0;
     this.countdown = null;
     this.goFlash = 0;
+    this.goAtMs = 0;
     this.raceResults = null;
     for (const local of this.locals) {
       this.disarmStaging(local);
@@ -1804,6 +1849,11 @@ class DustValleyScene extends Phaser.Scene {
     // both local seats are real players now: their ids never render as proxies
     this.refreshSelfIds();
     this.remotes.applyWelcome(msg);
+    // §19: adopt the server's best laps for this course — welcome is the only
+    // source (the server is the timing authority; nothing is cached locally)
+    if (msg && msg.bestlaps && typeof msg.bestlaps === 'object') {
+      this.bestLaps = Object.assign({}, msg.bestlaps);
+    }
     this.onlineInfo[seat] = { online: msg.online || 1, max: msg.max || 10, connected: true };
 
     // joining mid-mode (§6.3): pick up the live mode state so the HUD and the
