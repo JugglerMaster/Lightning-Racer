@@ -82,6 +82,10 @@ const CAR_HALF = {
   car_blaze: { hw: 5.5, hl: 18 },
 };
 const CAR_HALF_DEFAULT = { hw: 11, hl: 18 };
+// "Regular car" length in world px (36). The dance rig's five rays run 2x
+// this (js/main.js local seats + js/remote.js remote cars). Classic scripts
+// share the global scope, so both files see this one definition.
+const CAR_LEN = CAR_HALF_DEFAULT.hl * 2;
 
 // Traffic / server car keys arrive ai_*-prefixed; normalise onto car_*.
 function carHalf(key) {
@@ -1572,18 +1576,22 @@ function collideCars(scene, local) {
     );
     if (!mtv) continue;
     if (remote) {
-      if (boulderCharging) continue;
+      // A phasing remote (Mosey SILK RIDE / Blaze FLIGHT) must not be
+      // pushed against — mirror the server's PHASING_CARS skip. Without
+      // this, a silk-riding remote drags every nearby car with it because
+      // each client self-pushes out of the phasing box every frame.
+      if (boulderCharging || ai.phasing) continue;
       // mtv pushes the AI box out of the player box (the server's
       // resolve_contacts uses the same convention: server.py negates it to
-      // escape). The old code added mtv directly — shoving the local car
-      // DEEPER into every remote box it touched; the server pushed half the
-      // depth back and the client shoved the full depth in again each tick,
-      // so the car rode on top of the AI jittering. Flip it: escape along
-      // -mtv, fully out of the box.
+      // escape). Push most of the way out to stop jitter/riding, but leave a
+      // sliver of overlap so the server's authoritative OBB contact still
+      // sees the collision (a full push-out made rear-end AI hits and MP tag
+      // contacts invisible to the server because the client reported a
+      // non-penetrating position before the server tick observed it).
       const len = Math.hypot(mtv.x, mtv.y);
       const ux = -mtv.x / len, uy = -mtv.y / len;
-      player.container.x += ux * len;
-      player.container.y += uy * len;
+      player.container.x += ux * len * 0.65;
+      player.container.y += uy * len * 0.65;
       const dot = player.vx * ux + player.vy * uy;
       if (dot < 0) {
         player.vx -= dot * ux;
@@ -1593,6 +1601,13 @@ function collideCars(scene, local) {
       continue;
     }
     const rel = Math.hypot(player.vx - (ai.vx || 0), player.vy - (ai.vy || 0));
+    // Closing speed along the contact normal (positive = approaching). A
+    // rear-end into same-direction traffic has a small speed delta but a real
+    // closing component; total relative speed alone missed those hits.
+    const ul = Math.hypot(mtv.x, mtv.y) || 1;
+    const pux = -mtv.x / ul, puy = -mtv.y / ul;
+    const closing = -((player.vx - (ai.vx || 0)) * pux + (player.vy - (ai.vy || 0)) * puy);
+    const impactSpeed = Math.max(closing, rel * 0.35);
     if (boulderCharging) {
       // CHARGE plow-through (§6.6): Boulder bulldozes traffic — the struck
       // car is shoved fully aside and spun, but Boulder keeps his line: no
@@ -1615,26 +1630,24 @@ function collideCars(scene, local) {
       // collision normal through its kx/ky knock field (ai.vx/vy are
       // rebuilt from heading+speed each frame, so the impulse has to ride
       // the decaying knock channels instead).
-      const ul = Math.hypot(mtv.x, mtv.y);
-      const pux = -mtv.x / ul, puy = -mtv.y / ul;
       const dot = player.vx * pux + player.vy * puy;
       if (dot < 0) {
         player.vx -= dot * pux * 1.3;
         player.vy -= dot * puy * 1.3;
       }
-      const kick = Math.min(140, rel * 0.6);
+      const kick = Math.min(140, impactSpeed * 0.6);
       ai.kx = (ai.kx || 0) + (mtv.x / ul) * kick;
       ai.ky = (ai.ky || 0) + (mtv.y / ul) * kick;
       endCharge(scene, local, player);
-      if (rel > 80) {
-        crash(scene, local, player, rel,
+      if (impactSpeed > 80) {
+        crash(scene, local, player, impactSpeed,
           (player.container.x + ai.container.x) / 2,
           (player.container.y + ai.container.y) / 2);
       }
     }
-    if (ai.crashCooldown <= 0 && rel > 60) {
+    if (ai.crashCooldown <= 0 && impactSpeed > 60) {
       ai.crashCooldown = 0.6;
-      ai.damage = Math.min(1, ai.damage + Math.min(0.25, rel / 2500));
+      ai.damage = Math.min(1, ai.damage + Math.min(0.25, impactSpeed / 2500));
       ai.cruise = Math.max(45, ai.baseCruise * (1 - ai.damage * 0.35));
       ai.sprite.setTint(ai.damage > 0.6 ? 0xb0a090 : 0xd8c8b8);
       if (scene.showPopup) scene.showPopup('TRAFFIC HIT', local.seat);
@@ -1692,13 +1705,17 @@ function collideLocals(scene, locals) {
   if (bCharging) applySpin(a, b.container.x, b.container.y);
 
   const rel = Math.hypot(a.vx - b.vx, a.vy - b.vy);
-  if (rel > 80) {
+  // closing speed along the contact normal (same reason as traffic): a rear-end
+  // into same-direction travel has small rel but real closing.
+  const closing = -((a.vx - b.vx) * (-ux) + (a.vy - b.vy) * (-uy));
+  const impactSpeed = Math.max(Math.abs(closing), rel * 0.35);
+  if (impactSpeed > 80) {
     const ix = (a.container.x + b.container.x) / 2;
     const iy = (a.container.y + b.container.y) / 2;
     // the charger is plowed through, not crashed into — only the struck
     // seat takes the hit
-    if (!aCharging) crash(scene, locals[0], a, rel, ix, iy);
-    if (!bCharging) crash(scene, locals[1], b, rel, ix, iy);
+    if (!aCharging) crash(scene, locals[0], a, impactSpeed, ix, iy);
+    if (!bCharging) crash(scene, locals[1], b, impactSpeed, ix, iy);
   }
 }
 

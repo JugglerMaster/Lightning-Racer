@@ -447,19 +447,50 @@ function createRemoteManager(scene) {
     return [...players.values()].map((p) => ({ id: p.id, x: p.x, y: p.y, name: p.name }));
   }
 
-  // DANCE (§14): red roof lamps over every remote car — the same 4 Hz
-  // police-style flash the local seats get, so the dance floor reads the
-  // same from every tab. Lamps are lazy-created on the first dance frame
-  // (nobody pays for them otherwise) and ride the car container.
+  // DANCE (§14): a 5-ray disco rig mounted exactly above every remote car.
+  // World-space (not a child of the rotated car container) so it stays
+  // directly above the car on screen and spins in world space. Five rays,
+  // each 2x a car length, pulse (grow/dim) with the 124 BPM beat.
   function danceLights(on, t) {
-    const lit = on && Math.floor(t * 4) % 2 === 0;
+    const beat = t * (124 / 60);
+    const pulse = on ? Math.pow(1 - (beat % 1), 1.35) : 0;   // sharp hit, smooth decay
     for (const entity of players.values()) {
-      if (on && !entity.light) {
-        entity.light = scene.add.circle(0, -24, 5, 0xff2d20, 1)
-          .setBlendMode(Phaser.BlendModes.ADD);
-        entity.container.add(entity.light);
+      if (on && !entity.danceRig) {
+        const rig = scene.add.container(0, 0).setDepth(13);
+        rig.rays = [];
+        rig.cores = [];
+        for (let i = 0; i < 5; i++) {
+          const a = (i / 5) * Math.PI * 2;
+          const len = CAR_LEN * 2; // twice a regular car length
+          const x2 = Math.sin(a) * len;
+          const y2 = -Math.cos(a) * len;
+          const ray = scene.add.line(0, 0, 0, 0, x2, y2, 0xffe066, 0.85)
+            .setOrigin(0, 0).setLineWidth(3, 1).setBlendMode(Phaser.BlendModes.ADD);
+          const core = scene.add.circle(x2 * 0.22, y2 * 0.22, 3, 0xffffff, 1)
+            .setBlendMode(Phaser.BlendModes.ADD);
+          rig.add([ray, core]);
+          rig.rays.push(ray);
+          rig.cores.push(core);
+        }
+        entity.danceRig = rig;
       }
-      if (entity.light) entity.light.setVisible(lit);
+      const rig = entity.danceRig;
+      if (!rig) continue;
+      rig.setPosition(entity.container.x, entity.container.y - 22);
+      rig.setVisible(on);
+      if (!on) continue;
+      rig.rotation = t * 2.4; // spin the whole rig
+      const len = CAR_LEN * 2 * (0.45 + pulse * 0.65);
+      const alpha = 0.15 + pulse * 0.75;
+      for (let i = 0; i < rig.rays.length; i++) {
+        const a = (i / 5) * Math.PI * 2;
+        const x2 = Math.sin(a) * len;
+        const y2 = -Math.cos(a) * len;
+        const hue = ((beat * 0.18) + i / 5) % 1;
+        const tint = Phaser.Display.Color.HSLToColor(hue, 0.95, 0.68).color;
+        rig.rays[i].setTo(0, 0, x2, y2).setAlpha(alpha).setStrokeStyle(2.5 + pulse * 2.5, tint, 1);
+        rig.cores[i].setPosition(x2 * 0.2, y2 * 0.2).setAlpha(0.25 + pulse * 0.75).setFillStyle(tint, 1);
+      }
     }
   }
 
@@ -486,6 +517,9 @@ function createRemoteManager(scene) {
   function playerBoxes() {
     return [...players.values()].map((p) => ({
       x: p.x, y: p.y, heading: p.heading, key: p.car,
+      // phasing ability active (SILK RIDE / FLIGHT) — other clients must not
+      // push themselves out of a phasing car the same way the server skips it
+      phasing: !!(p.ab && (p.car === 'car_mosey' || p.car === 'car_blaze')),
     }));
   }
 

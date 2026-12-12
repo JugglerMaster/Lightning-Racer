@@ -1533,17 +1533,49 @@ class DustValleyScene extends Phaser.Scene {
       }
     }
     if (this.remotes) this.remotes.danceLights(dancing, t);
-    // local seats get the same lamp — lazy circles riding above each car
-    const lit = Math.floor(t * 4) % 2 === 0;
+    // local seats get the same disco rig: 5 rays mounted exactly above the
+    // car, each 2x a car length, spinning as a group and pulsing (grow/dim)
+    // with the 124 BPM beat.
+    const beat = t * (124 / 60);
+    const pulse = dancing ? Math.pow(1 - (beat % 1), 1.35) : 0; // sharp hit, smooth decay
     for (const local of this.locals) {
-      if (!local.danceLight) {
-        local.danceLight = this.add.circle(0, 0, 5, 0xff2d20, 1)
-          .setDepth(13).setBlendMode(Phaser.BlendModes.ADD);
+      if (!local.danceRig) {
+        const rig = this.add.container(0, 0).setDepth(13);
+        rig.rays = [];
+        rig.cores = [];
+        for (let i = 0; i < 5; i++) {
+          const a = (i / 5) * Math.PI * 2;
+          const len = CAR_LEN * 2; // twice a regular car length
+          const x2 = Math.sin(a) * len;
+          const y2 = -Math.cos(a) * len;
+          const ray = this.add.line(0, 0, 0, 0, x2, y2, 0xffe066, 0.85)
+            .setOrigin(0, 0).setLineWidth(3, 1).setBlendMode(Phaser.BlendModes.ADD);
+          const core = this.add.circle(x2 * 0.22, y2 * 0.22, 3, 0xffffff, 1)
+            .setBlendMode(Phaser.BlendModes.ADD);
+          rig.add([ray, core]);
+          rig.rays.push(ray);
+          rig.cores.push(core);
+        }
+        local.danceRig = rig;
       }
+      const rig = local.danceRig;
       const p = local.player;
-      local.danceLight
-        .setPosition(p.container.x, p.container.y - 26)
-        .setVisible(dancing && lit);
+      // exactly above the car (car centre in world space)
+      rig.setPosition(p.container.x, p.container.y - 22);
+      rig.setVisible(dancing);
+      if (!dancing) continue;
+      rig.rotation = t * 2.4; // spin the whole rig
+      const len = CAR_LEN * 2 * (0.45 + pulse * 0.65); // grow with the beat
+      const alpha = 0.15 + pulse * 0.75;                // dim with the beat
+      for (let i = 0; i < rig.rays.length; i++) {
+        const a = (i / 5) * Math.PI * 2;
+        const x2 = Math.sin(a) * len;
+        const y2 = -Math.cos(a) * len;
+        const hue = ((beat * 0.18) + i / 5) % 1;
+        const tint = Phaser.Display.Color.HSLToColor(hue, 0.95, 0.68).color;
+        rig.rays[i].setTo(0, 0, x2, y2).setAlpha(alpha).setStrokeStyle(2.5 + pulse * 2.5, tint, 1);
+        rig.cores[i].setPosition(x2 * 0.2, y2 * 0.2).setAlpha(0.25 + pulse * 0.75).setFillStyle(tint, 1);
+      }
     }
   }
 

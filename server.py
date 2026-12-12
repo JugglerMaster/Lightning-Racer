@@ -3080,7 +3080,13 @@ class Game:
                         "x": round(player.x, 1), "y": round(player.y, 1),
                         "vx": round(player.vx, 1), "vy": round(player.vy, 1),
                     })
-                if relative > 80 and now >= player.hit_ready:
+                # Gate on closing speed (approach along the contact normal), not
+                # total relative speed: a solid rear-end into same-direction
+                # traffic has a small speed delta but a real closing component,
+                # while a fast glancing pass has large relative speed but little
+                # closing. The closing threshold matches player-vs-player.
+                impact_speed = max(closing, relative * 0.35)
+                if impact_speed > 80 and now >= player.hit_ready:
                     player.hit_ready = now + 0.5
                     # contact point: the midpoint of the two boxes, where the
                     # crash sparks belong (was the AI's circle rim)
@@ -3088,13 +3094,13 @@ class Game:
                     cy = (player.y + ai["y"]) / 2
                     await self.send(player.ws, {
                         "t": "hit",
-                        "impact": round(relative, 1),
+                        "impact": round(impact_speed, 1),
                         "x": round(cx, 1), "y": round(cy, 1),
                     })
-                    ai["damage"] = min(1, ai["damage"] + min(0.25, relative / 2500))
+                    ai["damage"] = min(1, ai["damage"] + min(0.25, impact_speed / 2500))
                     ai["cruise"] = max(45, ai["baseCruise"] * (1 - ai["damage"] * 0.35))
                     await self.broadcast_crash(
-                        cx, cy, relative, player.car, exclude={player.id}
+                        cx, cy, impact_speed, player.car, exclude={player.id}
                     )
 
     # ------------------------------------------------------------- loop
@@ -3149,7 +3155,7 @@ async def no_cache_js(request, handler):
     response = await handler(request)
     if (request.path.startswith("/js/") or request.path.startswith("/assets/")
             or request.path in ("/", "/index.html", "/editor.html",
-                                "/webgl-test.html")):
+                                "/webgl-test.html", "/sandbox.html")):
         response.headers["Cache-Control"] = "no-cache"
     return response
 
@@ -3164,6 +3170,10 @@ async def editor_page(request):
 
 async def webgl_test(request):
     return web.FileResponse(BASE / "webgl-test.html")
+
+
+async def sandbox_page(request):
+    return web.FileResponse(BASE / "sandbox.html")
 
 
 # ---------------------------------------------------------------- course publish
@@ -3536,6 +3546,7 @@ def create_app(dev: bool = False):
     app.router.add_get("/editor.html", editor_page)
     app.router.add_post("/api/publish", publish)
     app.router.add_get("/webgl-test.html", webgl_test)
+    app.router.add_get("/sandbox.html", sandbox_page)
     app.router.add_post("/webgl-report", webgl_report)
     app.router.add_get("/ws", websocket_handler)
     app.router.add_static("/js/", BASE / "js")

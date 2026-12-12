@@ -154,7 +154,8 @@ async function partyState(page) {
       bannerVisible: hud.tagText.visible,
       music: window.DustAudio ? window.DustAudio.musicPlaying : null,
       strobe: s.danceGlow ? s.danceGlow.visible : null,
-      lamp: !!(s.locals[0] && s.locals[0].danceLight),
+      lamp: !!(s.locals[0] && (s.locals[0].danceRig || s.locals[0].danceLight)),
+      rays: !!(s.locals[0] && s.locals[0].danceRig && s.locals[0].danceRig.rays && s.locals[0].danceRig.rays.length === 5),
     };
   });
 }
