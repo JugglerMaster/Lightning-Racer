@@ -11,6 +11,10 @@
 // the pinch-zoom prevention hooks are asserted against synthetic multi-touch
 // and WebKit gesture events.
 //
+// §23 phase: two seats on one phone — the second cluster stays on-screen on
+// the tightest viewports, and each seat's CYCLE / stick route to that seat's
+// car and DustKeys axes only.
+//
 // Baseline before the audit fixes: the single non-wrapping #tcTop row (~576 px
 // of buttons) pushes HAND / II / MOVE past the right edge on portrait phones.
 const { test, expect } = require('@playwright/test');
@@ -44,16 +48,42 @@ async function joinWithTouchOn(page) {
   );
 }
 
+// §23: two seats on one phone. playersBtn flips DustLocal to 2 (revealing the
+// second name row), then the same join submit path applies both seats before
+// connecting. The scene must exist first — applyLocalPlayers() reaches the
+// scene through window.dustValley and is a no-op before boot finishes.
+async function joinWithTouchOn2P(page) {
+  await page.goto('/?touch=1');
+  await page.waitForFunction(
+    () => window.dustValley && window.dustValley.scene &&
+      window.dustValley.scene.getScene('dust-valley'),
+    null, { timeout: 20000 },
+  );
+  await page.fill('#nameInput', 'touch-two-a');
+  await page.click('#playersBtn');
+  await page.fill('#nameInput2', 'touch-two-b');
+  await page.click('#joinBtn');
+  await page.waitForFunction(
+    () => document.getElementById('touchUI').classList.contains('on'),
+    null, { timeout: 10000 },
+  );
+}
+
 async function measure(page) {
   return page.evaluate(() => {
     const vw = window.innerWidth;
     const vh = window.innerHeight;
     const boxes = [...document.querySelectorAll('#touchUI [data-touch]')]
-      .filter((el) => getComputedStyle(el).display !== 'none')
+      // checkVisibility, not getComputedStyle: a button inside a display:none
+      // container (#tcTop2 / #tcRight2 in 1P) reports its own display value —
+      // only the ancestor chain says whether it actually renders
+      .filter((el) => el.checkVisibility())
       .map((el) => {
         const r = el.getBoundingClientRect();
+        const holder = el.closest('[data-seat]');
         return {
           id: el.id || el.getAttribute('data-touch'),
+          seat: holder ? Number(holder.getAttribute('data-seat')) : 0,
           x: Math.round(r.x), y: Math.round(r.y),
           right: Math.round(r.right), bottom: Math.round(r.bottom),
         };
@@ -298,4 +328,152 @@ test('two-finger and gesture events are cancelled before the zoom applies', asyn
   expect(result.secondTap, 'the same-spot second tap is the zoom attempt').toBe(true);
   expect(result.farTap, 'a later distant tap is a normal tap').toBe(false);
   expect(result.scale, 'the visual viewport never zooms').toBe(1);
+});
+
+// §23: two seats on one phone. The second cluster (seat 2's CYCLE / E / HAND
+// row, mirrored stick + F/BOOST) appears only while the scene runs two local
+// seats, and every control routes to its own seat — the tightest viewports get
+// the on-screen check, the shop-gated CYCLE check proves the seat routing end
+// to end.
+for (const d of [
+  { name: 'iphone-se-portrait', viewport: { width: 375, height: 667 } },
+  { name: 'narrow-landscape', viewport: { width: 568, height: 320 } },
+]) {
+  test(`touch 2P keeps both clusters on-screen: ${d.name}`, async ({ page }) => {
+    await page.setViewportSize(d.viewport);
+    await joinWithTouchOn2P(page);
+    await page.waitForFunction(
+      () => document.getElementById('touchUI').classList.contains('two'),
+      null, { timeout: 5000 },
+    );
+    const { vw, vh, boxes } = await measure(page);
+    // seat 1's eight + seat 2's six (its row has no MOVE / II — those are
+    // seat 0's; RESET only exists in edit mode)
+    expect(boxes.length, 'both clusters measured').toBe(14);
+    for (const id of ['tcCycle2', 'tcStick2']) {
+      expect(boxes.some((b) => b.id === id), `${id} is visible in 2P`).toBe(true);
+    }
+    expect(boxes.filter((b) => b.seat === 1).length, 'seat 2 owns six controls').toBe(6);
+
+    const off = boxes.filter(
+      (b) => b.x < 0 || b.y < 0 || b.right > vw || b.bottom > vh,
+    );
+    expect(
+      off,
+      `2P controls off-screen on ${d.name} (${vw}x${vh}): ${JSON.stringify(off)}`,
+    ).toEqual([]);
+
+    // the mirroring holds: seat 2's stick sits on the right half of the screen,
+    // seat 1's on the left — each player's cluster owns their own camera half
+    const stick = (seat) => boxes.find((b) => b.id === 'tcStick' + (seat ? '2' : ''));
+    const c0 = stick(0), c1 = stick(1);
+    expect((c0.x + c0.right) / 2, 'seat 1 stick left of centre').toBeLessThan(vw / 2);
+    expect((c1.x + c1.right) / 2, 'seat 2 stick right of centre').toBeGreaterThan(vw / 2);
+  });
+}
+
+// Seat routing, end to end: seat 2's CYCLE advances seat 2's car through the
+// same shop-gated switchCar path (seat 1's readout and car untouched), and
+// seat 1's CYCLE leaves seat 2 alone. The labels are the readouts — each button
+// must show the car its own seat drives.
+test('seat 2\'s CYCLE swaps seat 2\'s car only', async ({ page }) => {
+  await page.setViewportSize({ width: 393, height: 852 });
+  await joinWithTouchOn2P(page);
+
+  const readState = () => page.evaluate(() => {
+    const s = window.dustValley.scene.scenes[0];
+    const read = (seat) => {
+      const local = s.locals[seat];
+      const btn = document.getElementById(seat === 0 ? 'tcCycle' : 'tcCycle2');
+      return {
+        current: local.current,
+        label: btn.textContent.trim(),
+        carName: local.roster[local.current].name.toUpperCase(),
+        rosterLen: local.roster.length,
+      };
+    };
+    return { p1: read(0), p2: read(1) };
+  });
+
+  // both cars parked at the mechanic shop, stopped: every tap is legal
+  await page.evaluate(() => {
+    const s = window.dustValley.scene.scenes[0];
+    for (const local of s.locals) {
+      const p = local.player;
+      const mech = INTERACT.mechanic;
+      p.container.x = mech.x;
+      p.container.y = mech.y;
+      p.vx = 0;
+      p.vy = 0;
+    }
+  });
+  await page.waitForTimeout(200);
+
+  const start = await readState();
+  expect(start.p1.label, 'seat 1 readout follows its car').toBe(start.p1.carName);
+  expect(start.p2.label, 'seat 2 readout follows its car').toBe(start.p2.carName);
+
+  await page.click('#tcCycle2');
+  await page.waitForTimeout(150);
+  const after = await readState();
+  expect(after.p2.current, 'seat 2 CYCLE advances seat 2').toBe((start.p2.current + 1) % after.p2.rosterLen);
+  expect(after.p2.label, 'seat 2 readout follows the swap').toBe(after.p2.carName);
+  expect(after.p1.current, 'seat 1 is untouched').toBe(start.p1.current);
+  expect(after.p1.label, 'seat 1 readout does not drift').toBe(start.p1.carName);
+
+  await page.click('#tcCycle');
+  await page.waitForTimeout(150);
+  const after2 = await readState();
+  expect(after2.p1.current, 'seat 1 CYCLE advances seat 1').toBe((start.p1.current + 1) % after2.p1.rosterLen);
+  expect(after2.p1.label).toBe(after2.p1.carName);
+  expect(after2.p2.current, 'seat 2 is untouched').toBe(after.p2.current);
+  expect(after2.p2.label, 'seat 2 readout does not drift').toBe(after.p2.carName);
+});
+
+// The stick half of the routing: seat 2's stick feeds seat 2's DustKeys axes
+// and leaves seat 1's alone, and releasing it zeroes only seat 2's. Synthetic
+// PointerEvents — headless Chromium has no second real touch.
+test('seat 2\'s stick drives seat 2\'s axes only', async ({ page }) => {
+  await page.setViewportSize({ width: 393, height: 852 });
+  await joinWithTouchOn2P(page);
+
+  const axes = () => page.evaluate(() => ({
+    p1: { steer: DustKeys.axisValue(0, 'steerX'), throttle: DustKeys.axisValue(0, 'throttleY') },
+    p2: { steer: DustKeys.axisValue(1, 'steerX'), throttle: DustKeys.axisValue(1, 'throttleY') },
+  }));
+
+  const press = (id, x, y) => page.evaluate(({ id, x, y }) => {
+    const el = document.getElementById(id);
+    const r = el.getBoundingClientRect();
+    el.dispatchEvent(new PointerEvent('pointerdown', {
+      bubbles: true, cancelable: true, pointerId: id,
+      clientX: r.left + r.width / 2 + x, clientY: r.top + r.height / 2 + y,
+    }));
+  }, { id, x, y });
+  const release = (id) => page.evaluate((id) => {
+    const el = document.getElementById(id);
+    el.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: id }));
+  }, id);
+
+  // seat 2's knob pushed to the top edge: full throttle for seat 2 only
+  await press('tcStick2', 0, -50);
+  const held = await axes();
+  expect(held.p2.throttle, 'seat 2 gets the gas').toBeCloseTo(1, 1);
+  expect(held.p2.steer, 'seat 2 steers straight').toBe(0);
+  expect(held.p1.throttle, 'seat 1 is not driven').toBe(0);
+  expect(held.p1.steer, 'seat 1 is not steered').toBe(0);
+
+  await release('tcStick2');
+  const released = await axes();
+  expect(released.p2.throttle, 'seat 2 releases').toBe(0);
+  expect(released.p1.throttle).toBe(0);
+
+  // the mirror: seat 1's stick drives seat 1 only
+  await press('tcStick', 40, 0);
+  const mirrored = await axes();
+  expect(mirrored.p1.steer, 'seat 1 gets the steer').toBeCloseTo(1, 1);
+  expect(mirrored.p2.steer, 'seat 2 is not steered').toBe(0);
+  await release('tcStick');
+  const cleared = await axes();
+  expect(cleared.p1.steer, 'seat 1 releases').toBe(0);
 });

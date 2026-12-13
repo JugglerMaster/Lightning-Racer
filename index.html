@@ -53,21 +53,28 @@
     #touchUI button.on { background: rgba(240, 176, 96, 0.8); color: #1a1410; }
     /* drive stick: one knob = steer (x) + gas/brake (y), bottom-left;
        bottom/left respect the safe area (home indicator / notch side).
-       absolute inside #touchUI — the box tracks the visual viewport */
-    #tcStick {
+       absolute inside #touchUI — the box tracks the visual viewport.
+       #tcStick2 is seat 2's stick, bottom-right: hidden until the scene
+       reports two local seats (#touchUI.two, js/touch.js refresh) */
+    #tcStick, #tcStick2 {
       position: absolute;
-      left: calc(12px + env(safe-area-inset-left, 0px));
       bottom: calc(14px + env(safe-area-inset-bottom, 0px));
       width: 116px; height: 116px; border-radius: 50%;
       pointer-events: auto; touch-action: none;
       background: rgba(12, 9, 6, 0.6);
       border: 1px solid rgba(245, 223, 160, 0.7);
     }
-    #tcStick.on {
+    #tcStick { left: calc(12px + env(safe-area-inset-left, 0px)); }
+    #tcStick2 {
+      right: calc(12px + env(safe-area-inset-right, 0px));
+      display: none;
+    }
+    #tcStick.on, #tcStick2.on {
       background: rgba(240, 176, 96, 0.16);
       border-color: rgba(245, 223, 160, 0.85);
     }
-    #tcStickKnob {
+    #touchUI.two #tcStick2 { display: block; }
+    #tcStickKnob, #tcStick2Knob {
       position: absolute; left: 50%; top: 50%;
       width: 56px; height: 56px; margin: -28px 0 0 -28px;
       border-radius: 50%;
@@ -84,6 +91,27 @@
     }
     #tcRight button { width: 56px; height: 64px; font-size: 13px; letter-spacing: 1px; }
     #tcRight button[data-touch="boost"] { width: 84px; height: 72px; font-size: 10px; }
+    /* seat 2's F/BOOST: mirrored corner cluster, hidden until 2P; in .two it
+       stacks above its stick — the bottom band of each half belongs to the
+       compact HUD's gauge/bars */
+    #tcRight2 {
+      position: absolute;
+      right: calc(10px + env(safe-area-inset-right, 0px));
+      bottom: calc(140px + env(safe-area-inset-bottom, 0px));
+      display: none;
+      gap: 10px; align-items: flex-end;
+    }
+    #tcRight2 button { width: 56px; height: 64px; font-size: 13px; letter-spacing: 1px; }
+    #tcRight2 button[data-touch="boost"] { width: 84px; height: 72px; font-size: 10px; }
+    /* 2P: seat 1's cluster owns the bottom-right corner, so seat 0's F/BOOST
+       stack sits above its stick (bottom-left) instead of the corner —
+       side-by-side corner clusters don't fit a phone-width screen */
+    #touchUI.two #tcRight {
+      left: calc(12px + env(safe-area-inset-left, 0px));
+      right: auto;
+      bottom: calc(140px + env(safe-area-inset-bottom, 0px));
+    }
+    #touchUI.two #tcRight2 { display: flex; }
     /* top-left: the canvas minimap owns the top-right corner. Two stacked
        rows (cars + RESET / MOVE E HAND II) so nothing runs off a portrait
        phone's right edge; MOVE leads row 2 so it is never the last button
@@ -97,16 +125,39 @@
       display: flex; flex-direction: column; gap: 6px;
       max-width: calc(100% - 20px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
     }
-    #tcTop .tcRow { display: flex; gap: 6px; flex-wrap: wrap; }
-    #tcTop button { width: 44px; height: 40px; font-size: 10px; letter-spacing: 1px; }
+    #tcTop .tcRow, #tcTop2 .tcRow { display: flex; gap: 6px; flex-wrap: wrap; }
+    #tcTop button, #tcTop2 button { width: 44px; height: 40px; font-size: 10px; letter-spacing: 1px; }
     #tcTop button[data-touch="interact"],
-    #tcTop button[data-touch="handbrake"] { width: 56px; }
+    #tcTop button[data-touch="handbrake"],
+    #tcTop2 button[data-touch="interact"],
+    #tcTop2 button[data-touch="handbrake"] { width: 56px; }
     #tcTop button[data-touch="move"] { width: 48px; }
     /* §18: the CYCLE button doubles as the current-car readout, so it's wider
        than the icon buttons — long names clip with an ellipsis, never wrap */
-    #tcTop button[data-touch="cycle"] {
+    #tcTop button[data-touch="cycle"],
+    #tcTop2 button[data-touch="cycle"] {
       width: auto; min-width: 76px; max-width: 120px; padding: 0 10px;
       overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    /* seat 2's row (CYCLE / E / HAND — seat 0 keeps MOVE / II): top-right in
+       landscape; in portrait the two rows can't share the top edge on a
+       phone-width screen, so it stacks under seat 0's instead */
+    #tcTop2 {
+      position: absolute;
+      top: calc(8px + env(safe-area-inset-top, 0px));
+      right: calc(10px + env(safe-area-inset-right, 0px));
+      display: none;
+      flex-direction: column;
+      gap: 6px;
+      max-width: calc(100% - 20px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
+    }
+    #touchUI.two #tcTop2 { display: flex; }
+    @media (orientation: portrait) {
+      #touchUI.two #tcTop2 {
+        top: calc(100px + env(safe-area-inset-top, 0px));
+        right: auto;
+        left: calc(10px + env(safe-area-inset-left, 0px));
+      }
     }
     #tcReset { display: none; width: 56px; }
     /* edit mode: dashed outlines mark draggable icons, RESET appears */
@@ -145,27 +196,42 @@
     /* short landscape screens (iPhone SE / 12 / 13 / 14): shrink everything a
        notch so the clusters leave the HUD gauge and bars room */
     @media (max-height: 400px) {
-      #tcTop { gap: 4px; }
-      #tcTop .tcRow { gap: 4px; }
-      #tcTop button { width: 38px; height: 34px; font-size: 9px; }
+      #tcTop, #tcTop2 { gap: 4px; }
+      #tcTop .tcRow, #tcTop2 .tcRow { gap: 4px; }
+      #tcTop button, #tcTop2 button { width: 38px; height: 34px; font-size: 9px; }
       #tcTop button[data-touch="interact"],
-      #tcTop button[data-touch="handbrake"] { width: 48px; }
+      #tcTop button[data-touch="handbrake"],
+      #tcTop2 button[data-touch="interact"],
+      #tcTop2 button[data-touch="handbrake"] { width: 48px; }
       #tcTop button[data-touch="move"] { width: 40px; }
-      #tcTop button[data-touch="cycle"] { min-width: 64px; max-width: 96px; }
+      #tcTop button[data-touch="cycle"],
+      #tcTop2 button[data-touch="cycle"] { min-width: 64px; max-width: 96px; }
       #tcReset { width: 48px; }
-      #tcStick {
+      #tcStick, #tcStick2 {
         width: 96px; height: 96px;
-        left: calc(10px + env(safe-area-inset-left, 0px));
         bottom: calc(10px + env(safe-area-inset-bottom, 0px));
       }
-      #tcStickKnob { width: 46px; height: 46px; margin: -23px 0 0 -23px; }
+      #tcStick { left: calc(10px + env(safe-area-inset-left, 0px)); }
+      #tcStick2 { right: calc(10px + env(safe-area-inset-right, 0px)); }
+      #tcStickKnob, #tcStick2Knob { width: 46px; height: 46px; margin: -23px 0 0 -23px; }
+      #tcRight, #tcRight2 { gap: 8px; }
       #tcRight {
         right: calc(8px + env(safe-area-inset-right, 0px));
         bottom: calc(10px + env(safe-area-inset-bottom, 0px));
-        gap: 8px;
       }
-      #tcRight button { width: 48px; height: 56px; }
-      #tcRight button[data-touch="boost"] { width: 72px; height: 60px; font-size: 9px; }
+      #tcRight2 { right: calc(8px + env(safe-area-inset-right, 0px)); }
+      /* .two: both F/BOOST stacks sit above their (96px) sticks — stick top
+         lands 106 px up, +6 px breathing room */
+      #touchUI.two #tcRight {
+        left: calc(10px + env(safe-area-inset-left, 0px));
+        bottom: calc(112px + env(safe-area-inset-bottom, 0px));
+      }
+      #touchUI.two #tcRight2 {
+        bottom: calc(112px + env(safe-area-inset-bottom, 0px));
+      }
+      #tcRight button, #tcRight2 button { width: 48px; height: 56px; }
+      #tcRight button[data-touch="boost"],
+      #tcRight2 button[data-touch="boost"] { width: 72px; height: 60px; font-size: 9px; }
     }
 
     #join {
@@ -899,11 +965,12 @@
   <div id="adminToast" class="hidden"></div>
 
   <div id="touchUI">
-    <div id="tcTop">
+    <div id="tcTop" data-seat="0">
       <div class="tcRow">
         <!-- §18: one CYCLE button replaces the six car buttons — each tap
              advances to the next car (wrapping); the label reads out the car
-             this seat is driving (js/touch.js syncCycleLabel) -->
+             this seat is driving (js/touch.js syncCycleLabel). data-seat on
+             the containers routes every control to its seat's virtual input -->
         <button type="button" data-touch="cycle" id="tcCycle">CYCLE</button>
         <button type="button" data-touch="reset" id="tcReset">RESET</button>
       </div>
@@ -914,8 +981,22 @@
         <button type="button" data-touch="pause">II</button>
       </div>
     </div>
-    <div id="tcStick" data-touch="stick"><div id="tcStickKnob"></div></div>
-    <div id="tcRight">
+    <!-- seat 2 (§23): its own row + corner cluster, shown only when the
+         scene reports two local seats (#touchUI.two — js/touch.js refresh) -->
+    <div id="tcTop2" data-seat="1">
+      <div class="tcRow">
+        <button type="button" data-touch="cycle" id="tcCycle2">CYCLE</button>
+        <button type="button" data-touch="interact">E</button>
+        <button type="button" data-touch="handbrake">HAND</button>
+      </div>
+    </div>
+    <div id="tcStick" data-touch="stick" data-seat="0"><div id="tcStickKnob"></div></div>
+    <div id="tcStick2" data-touch="stick" data-seat="1"><div id="tcStick2Knob"></div></div>
+    <div id="tcRight" data-seat="0">
+      <button type="button" data-touch="ability">F</button>
+      <button type="button" data-touch="boost">BOOST</button>
+    </div>
+    <div id="tcRight2" data-seat="1">
       <button type="button" data-touch="ability">F</button>
       <button type="button" data-touch="boost">BOOST</button>
     </div>

@@ -2071,6 +2071,61 @@ with just the lip sticking off the track near the inside road edge.
 
 ---
 
+## 23. Two seats on one phone — 2P touch controls `[x]`
+
+§3's touch overlay was single-seat: one stick, one F/BOOST pair, one CYCLE
+row, all hardcoded to seat 0 — while the engine has run seat-aware virtual
+input since §2. On a phone playing 2P, only the left-half driver had
+controls. The fix: seat 2 gets its own cluster, and seat 0's defaults move to
+make room for it.
+
+### What changed
+
+- **Second cluster (`index.html` / `sandbox.html`, `js/touch.js`):**
+  duplicated markup tagged `data-seat="0"/"1"` — `#tcTop2` (CYCLE / E /
+  HAND), `#tcStick2` + knob, `#tcRight2` (F / BOOST); seat 1's row carries no
+  MOVE / II (seat 0's), so its cluster is six controls. `refresh()` toggles
+  `#touchUI.two` from `scene.locals.length` (the saved `DustLocal.count()`
+  covers the pre-boot window): without `.two` seat 2's elements stay
+  `display:none`, so 1P renders exactly as before (8 visible boxes).
+- **Seat 0 makes room:** in `.two` its F/BOOST stack moves from the
+  bottom-right corner to above the bottom-left stick — in 2P landscape the
+  compact HUD's gauge/bars own each half's bottom band, and two side-by-side
+  corner clusters can't fit a phone-width screen either. Seat 2's stack
+  mirrors above its bottom-right stick; the `max-height:400px` shrink mirrors
+  both.
+- **Seat 2's top row:** top-right in landscape; in portrait the two rows
+  can't share the top edge (≈ 218 + ≈ 200 px of buttons > 375–393 px), so it
+  stacks under seat 0's row instead. P2's HUD seat tag yields in touch-2P
+  (`js/hud.js`): landscape would render it underneath `#tcTop2`.
+- **Seat routing (`js/touch.js`):** `seatOf(el)` walks `closest('[data-seat]')`
+  and hands the seat to every `DustKeys.setVirtual` / `setVirtualAxis` call,
+  so two thumbs on one phone drive two independent cars. Layout storage
+  becomes nested `{0:{…},1:{…}}` with the legacy flat format migrating
+  wholesale onto seat 0; `sticks` becomes a per-seat map; `cycleTap(seat)` /
+  `hint(msg, seat)` take the seat; `syncCycleLabel()` loops every CYCLE
+  button. No engine changes — `DustKeys` virtual input was already seat-aware.
+- **Latent bug fixed along the way:** a top-level `const DustTouch` never
+  lands on `window`, so main.js's keyboard-swap label sync (§18) — which
+  guards on `window.DustTouch` — never fired. Now exported explicitly.
+- **Zoom prevention unchanged:** pointer events fire before touch events and
+  aren't cancelled by the multi-touch guard, so simultaneous two-thumb 2P
+  play works.
+
+### Verification
+
+- touch-probe grows a §23 phase: two 2P cells (iPhone SE portrait, narrow
+  landscape) assert 14 visible boxes — six of them seat 2's — all on-screen,
+  the sticks mirrored across the centre line; seat 2's CYCLE advances seat
+  2's car through the shop gate while seat 1's car and readout stay put (and
+  vice versa); seat 2's stick feeds seat 2's axes only. `measure()` switched
+  to `checkVisibility()`: `getComputedStyle().display` on a child of a
+  `display:none` container reports the child's own value, which leaked five
+  hidden seat-2 buttons into the 1P count.
+- Suite 79/79 green at workers=4 (~2.2 min).
+
+---
+
 ## Build order
 
 1. ~~**0.1 boost**~~ — done (verified: browser probes + user driving test)

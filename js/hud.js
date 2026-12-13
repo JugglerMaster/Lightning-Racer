@@ -90,7 +90,10 @@ function createHud(scene, seat, twoPlayer) {
   // Touch mode (PLAN §3): the on-screen button row owns the top-left corner of
   // the screen, so indicators move out of it, and phone-sized screens get
   // bigger text (the FIT-scaled 640x400 canvas renders close to 1:1 there).
-  const touch = !compact && document.documentElement.classList.contains('touch-mode');
+  // Compact (2P) keeps the small text but honors the overlay in §23 below:
+  // seat 2's top row owns the top-right corner, so its seat tag yields.
+  const touchMode = document.documentElement.classList.contains('touch-mode');
+  const touch = !compact && touchMode;
 
   const hud = {
     scene,
@@ -262,7 +265,11 @@ function createHud(scene, seat, twoPlayer) {
   hud.objects.push(hud.raceText, hud.lapText, hud.stageText, hud.tagText, hud.countText);
 
   // ---- 2P only: seat tag in the top-right corner ----
-  if (compact) {
+  // touch 2P (§23): P2's tag would sit under seat 2's top row (#tcTop2), which
+  // owns the top-right corner in landscape — it yields there; each player's
+  // own cluster marks their half. P1's tag stays at the screen's centre line,
+  // clear of every cluster.
+  if (compact && !(touchMode && seat === 1)) {
     hud.seatText = scene.add.text(OX + 312, OY + 8, 'P' + (seat + 1), {
       fontFamily: HUD_FONT, fontSize: (11 * UI) + 'px', color: '#f0b060', shadow: HUD_SHADOW,
       backgroundColor: 'rgba(26,20,16,0.62)', padding: { x: 4, y: 2 },

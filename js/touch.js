@@ -1,20 +1,26 @@
 // js/touch.js
 // On-screen controls for phones and tablets (PLAN.md §3).
 //
-// One drive stick (bottom-left) + F and boost buttons (bottom-right) + the
-// rest of the buttons along the top. The stick is analog: its offset feeds
-// DustKeys axes 'steerX' / 'throttleY', which cars.js prefers over binary
-// holds; the buttons feed the same action names DustKeys polls, so
-// updatePlayer() and the rest of the game never learn whether input came
-// from keys or thumbs.
+// A drive stick (bottom-left), F and boost buttons, and the rest of the
+// buttons along the top — one cluster per seat (§23 below). The stick is
+// analog: its offset feeds DustKeys axes 'steerX' / 'throttleY', which
+// cars.js prefers over binary holds; the buttons feed the same action names
+// DustKeys polls, so updatePlayer() and the rest of the game never learn
+// whether input came from keys or thumbs.
 // Multi-touch is tracked per pointerId: every button keeps receiving its own
 // pointer's up/cancel (via pointer capture) even when a thumb slides off it,
 // and a button only releases when the last finger holding it lifts.
 //
 // Detection: a coarse pointer that also reports touch, or ?touch=1 to force
-// the overlay on any device for testing. One phone = one seat (seat 0);
-// split-screen on a phone isn't a thing. The game loads in any orientation —
+// the overlay on any device for testing. The game loads in any orientation —
 // portrait just letterboxes the 640x400 canvas.
+//
+// Two seats on one phone (§23): when the scene runs two local seats the
+// overlay grows a second cluster (#touchUI.two). Seat 0 keeps the bottom-left
+// stick with its F/BOOST stacked above it; seat 1 gets the mirrored
+// bottom-right stick + F/BOOST plus its own CYCLE / E / HAND row — top-right
+// in landscape, stacked under seat 0's row in portrait, where the two rows
+// can't share the top edge. In 1P seat 2's controls stay hidden.
 //
 // Layout editing: tap MOVE to enter edit mode, drag any icon (the stick
 // included) to reposition it, tap DONE when ready. Positions persist in
@@ -28,7 +34,6 @@ const DustTouch = (() => {
   const touchy = ('ontouchstart' in window) || (navigator.maxTouchPoints || 0) > 0;
   const enabled = forced || (coarse && touchy);
 
-  const SEAT = 0;
   const LAYOUT_KEY = 'dustValleyTouchLayout';
   const heldBy = new Map(); // button element -> Set(pointerId)
   let layout = loadLayout();
@@ -38,6 +43,14 @@ const DustTouch = (() => {
 
   function uiEl() {
     return document.getElementById('touchUI');
+  }
+
+  // seat routing (§23): a control carries data-seat, or sits inside a
+  // container that does — every DustKeys virtual call goes to that seat's
+  // input map, so two thumbs on one phone drive two independent cars
+  function seatOf(el) {
+    const holder = el.closest('[data-seat]');
+    return holder ? Number(holder.getAttribute('data-seat')) || 0 : 0;
   }
 
   function scene() {
@@ -117,20 +130,49 @@ const DustTouch = (() => {
     requestAnimationFrame(() => { healQueued = false; healOverflow(); });
   }
 
+  // nested per-seat buckets: { 0: {action: {x,y}}, 1: {action: {x,y}} } (§23).
+  // The old flat format (action -> {x,y}) migrates wholesale onto seat 0 — it
+  // predates seat 2's cluster and belonged to whoever held the phone solo.
+  function blankLayout() { return { 0: {}, 1: {} }; }
+
   function loadLayout() {
+    let parsed;
     try {
-      const parsed = JSON.parse(localStorage.getItem(LAYOUT_KEY) || '{}');
-      return parsed && typeof parsed === 'object' ? parsed : {};
-    } catch (e) { return {}; }
+      parsed = JSON.parse(localStorage.getItem(LAYOUT_KEY) || '{}');
+    } catch (e) { parsed = null; }
+    if (!parsed || typeof parsed !== 'object') return blankLayout();
+    const keys = Object.keys(parsed);
+    if (keys.length && keys.every((k) => k === '0' || k === '1')) {
+      const out = blankLayout();
+      for (const k of keys) {
+        const bucket = parsed[k];
+        if (!bucket || typeof bucket !== 'object') continue;
+        for (const [action, pos] of Object.entries(bucket)) {
+          if (pos && Number.isFinite(pos.x) && Number.isFinite(pos.y)) out[Number(k)][action] = pos;
+        }
+      }
+      return out;
+    }
+    const out = blankLayout();
+    for (const [action, pos] of Object.entries(parsed)) {
+      if (pos && Number.isFinite(pos.x) && Number.isFinite(pos.y)) out[0][action] = pos;
+    }
+    return out;
   }
 
   function saveLayout() {
     try { localStorage.setItem(LAYOUT_KEY, JSON.stringify(layout)); } catch (e) { /* private mode */ }
   }
 
-  function hint(msg) {
+  function layoutBucket(seat) {
+    const s = seat || 0;
+    if (!layout[s]) layout[s] = {};
+    return layout[s];
+  }
+
+  function hint(msg, seat) {
     const s = scene();
-    const hud = s && s.huds && s.huds[0];
+    const hud = s && s.huds ? s.huds[seat || 0] : null;
     if (hud && hud.popupText) showHudPopup(hud, msg);
   }
 
@@ -157,7 +199,8 @@ const DustTouch = (() => {
     const ui = uiEl();
     if (!ui) return;
     for (const el of ui.querySelectorAll('[data-touch]')) {
-      const pos = layout[el.getAttribute('data-touch')];
+      const bucket = layout[seatOf(el)];
+      const pos = bucket ? bucket[el.getAttribute('data-touch')] : null;
       if (pos && Number.isFinite(pos.x) && Number.isFinite(pos.y)) {
         // absolute inside #touchUI — the box tracks the visual viewport
         el.style.position = 'absolute';
@@ -168,7 +211,7 @@ const DustTouch = (() => {
   }
 
   function clearLayout() {
-    layout = {};
+    layout = blankLayout();
     saveLayout();
     const ui = uiEl();
     if (!ui) return;
@@ -187,7 +230,8 @@ const DustTouch = (() => {
     for (const el of ui.querySelectorAll('[data-touch]')) {
       const action = el.getAttribute('data-touch');
       if (action === 'reset') continue;
-      const pos = layout[action];
+      const bucket = layout[seatOf(el)];
+      const pos = bucket ? bucket[action] : null;
       if (!pos) continue;
       const c = clampXY(el, pos.x, pos.y);
       if (c.x !== pos.x || c.y !== pos.y) { pos.x = c.x; pos.y = c.y; changed = true; }
@@ -275,7 +319,7 @@ const DustTouch = (() => {
     drag.el.style.position = 'absolute';
     drag.el.style.left = p.x + 'px';
     drag.el.style.top = p.y + 'px';
-    layout[drag.el.getAttribute('data-touch')] = { x: p.x, y: p.y };
+    layoutBucket(seatOf(drag.el))[drag.el.getAttribute('data-touch')] = { x: p.x, y: p.y };
   }
 
   // returns true when the gesture actually moved the icon (vs. a tap)
@@ -304,57 +348,65 @@ const DustTouch = (() => {
     hint(on ? 'DRAG ICONS TO MOVE — TAP DONE WHEN READY' : 'TOUCH LAYOUT SAVED');
   }
 
-  // ---- drive stick: one knob = steer (x) + gas/brake (y), bottom-left ----
+  // ---- drive sticks: one knob = steer (x) + gas/brake (y) per seat ----
   // Analog: the knob's offset from center feeds DustKeys axes 'steerX' and
   // 'throttleY' (screen-up = forward); cars.js prefers a non-zero axis over
-  // binary holds. Only one finger can own the stick at a time.
+  // binary holds. Only one finger can own a stick at a time, and each seat's
+  // stick drives only its own seat's input map (§23).
 
-  let stick = null; // { el, knob, id }
+  const sticks = Object.create(null); // seat -> { el, knob, id }
 
-  function stickMove(e) {
-    if (!stick || e.pointerId !== stick.id) return;
-    const r = stick.el.getBoundingClientRect();
+  function stickMove(state, e) {
+    if (!state || e.pointerId !== state.id) return;
+    const r = state.el.getBoundingClientRect();
     const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
-    const kr = stick.knob.getBoundingClientRect();
+    const kr = state.knob.getBoundingClientRect();
     const maxR = Math.max(8, r.width / 2 - kr.width / 2);
     let dx = e.clientX - cx, dy = e.clientY - cy;
     const len = Math.hypot(dx, dy);
     if (len > maxR) { dx = dx / len * maxR; dy = dy / len * maxR; }
-    stick.knob.style.transform = 'translate(' + dx + 'px,' + dy + 'px)';
+    state.knob.style.transform = 'translate(' + dx + 'px,' + dy + 'px)';
     const nx = dx / maxR, ny = -dy / maxR; // screen y runs down; up = forward
     const dead = 0.15;
-    DustKeys.setVirtualAxis(SEAT, 'steerX', Math.abs(nx) < dead ? 0 : nx);
-    DustKeys.setVirtualAxis(SEAT, 'throttleY', Math.abs(ny) < dead ? 0 : ny);
+    const seat = seatOf(state.el);
+    DustKeys.setVirtualAxis(seat, 'steerX', Math.abs(nx) < dead ? 0 : nx);
+    DustKeys.setVirtualAxis(seat, 'throttleY', Math.abs(ny) < dead ? 0 : ny);
   }
 
-  function resetStick() {
-    if (!stick) return;
-    stick.id = null;
-    stick.el.classList.remove('on');
-    if (stick.knob) stick.knob.style.transform = '';
-    DustKeys.setVirtualAxis(SEAT, 'steerX', 0);
-    DustKeys.setVirtualAxis(SEAT, 'throttleY', 0);
+  function resetStick(state) {
+    if (!state) return;
+    state.id = null;
+    state.el.classList.remove('on');
+    if (state.knob) state.knob.style.transform = '';
+    const seat = seatOf(state.el);
+    DustKeys.setVirtualAxis(seat, 'steerX', 0);
+    DustKeys.setVirtualAxis(seat, 'throttleY', 0);
+  }
+
+  function resetAllSticks() {
+    for (const seat in sticks) resetStick(sticks[seat]);
   }
 
   function bindStick(el) {
-    const knob = el.querySelector('#tcStickKnob') || el.firstElementChild;
-    stick = { el, knob, id: null };
+    const knob = el.querySelector('[id$="StickKnob"]') || el.firstElementChild;
+    const state = { el, knob, id: null };
+    sticks[seatOf(el)] = state;
     el.addEventListener('pointerdown', (e) => {
       e.preventDefault();
       if (editing) { startDrag(el, e); return; }
-      stick.id = e.pointerId;
+      state.id = e.pointerId;
       try { el.setPointerCapture(e.pointerId); } catch (err) { /* synthetic events */ }
       el.classList.add('on');
-      stickMove(e);
+      stickMove(state, e);
     });
     el.addEventListener('pointermove', (e) => {
       if (drag && drag.el === el) { moveDrag(e); return; }
-      stickMove(e);
+      stickMove(state, e);
     });
     const release = (e) => {
       if (drag && drag.el === el) { endDrag(e); return; }
-      if (stick.id !== e.pointerId) return;
-      resetStick();
+      if (state.id !== e.pointerId) return;
+      resetStick(state);
     };
     el.addEventListener('pointerup', release);
     el.addEventListener('pointercancel', release);
@@ -367,7 +419,7 @@ const DustTouch = (() => {
     const action = el.getAttribute('data-touch');
     if (!action) return;
     el.classList.remove('on');
-    DustKeys.setVirtual(SEAT, action, false);
+    DustKeys.setVirtual(seatOf(el), action, false);
   }
 
   function bindHold(el, action) {
@@ -380,7 +432,7 @@ const DustTouch = (() => {
       const first = set.size === 0;
       set.add(e.pointerId);
       el.classList.add('on');
-      if (first) DustKeys.setVirtual(SEAT, action, true);
+      if (first) DustKeys.setVirtual(seatOf(el), action, true);
     });
     const release = (e) => {
       if (drag && drag.el === el) { endDrag(e); return; }
@@ -405,12 +457,12 @@ const DustTouch = (() => {
         const s = scene();
         if (s && s.togglePause && !joinVisible()) s.togglePause();
       } else {
-        DustKeys.setVirtual(SEAT, action, true);
+        DustKeys.setVirtual(seatOf(el), action, true);
       }
     });
     const release = (e) => {
       if (drag && drag.el === el) { endDrag(e); return; }
-      if (action !== 'pause') DustKeys.setVirtual(SEAT, action, false);
+      if (action !== 'pause') DustKeys.setVirtual(seatOf(el), action, false);
     };
     el.addEventListener('pointerup', release);
     el.addEventListener('pointercancel', release);
@@ -424,10 +476,10 @@ const DustTouch = (() => {
   // reads out the car this seat is driving, so the tap target doubles as the
   // roster readout; keyboard swaps keep it honest via main.js. ----
 
-  function cycleTap() {
+  function cycleTap(seat) {
     const s = scene();
     if (!s || !s.locals || joinVisible()) return;
-    const local = s.locals[SEAT];
+    const local = s.locals[seat || 0];
     if (!local || !local.roster || !local.roster.length || !local.player) return;
     const player = local.player;
     const speed = player.speed || 0;
@@ -436,26 +488,26 @@ const DustTouch = (() => {
       && Math.hypot(player.container.x - mech.x, player.container.y - mech.y) < mech.r;
     if (!nearMech || speed > 45) {
       // same refusal the keyboard path gives: the shop gate is the shop gate
-      hint(nearMech ? 'STOP AT THE SHOP' : 'SWAP CARS AT THE MECHANIC SHOP');
+      hint(nearMech ? 'STOP AT THE SHOP' : 'SWAP CARS AT THE MECHANIC SHOP', seat);
       return;
     }
     const next = (local.current + 1) % local.roster.length;
     if (!window.switchCar || !switchCar(s, local, next)) return;
     if (local.net) local.net.setCar(local.roster[next].key);
-    if (s.showPopup) s.showPopup('NOW DRIVING ' + local.roster[next].name.toUpperCase(), SEAT);
+    if (s.showPopup) s.showPopup('NOW DRIVING ' + local.roster[next].name.toUpperCase(), seat);
     syncCycleLabel();
   }
 
-  // keep the CYCLE readout in sync with the car this seat drives
+  // keep every CYCLE readout in sync with the car its seat drives
   function syncCycleLabel() {
     const ui = uiEl();
     if (!ui) return;
-    const btn = ui.querySelector('[data-touch="cycle"]');
-    if (!btn) return;
     const s = scene();
-    const local = s && s.locals ? s.locals[SEAT] : null;
-    const car = local && local.roster ? local.roster[local.current] : null;
-    btn.textContent = car ? car.name.toUpperCase() : 'CYCLE';
+    for (const btn of ui.querySelectorAll('[data-touch="cycle"]')) {
+      const local = s && s.locals ? s.locals[seatOf(btn)] : null;
+      const car = local && local.roster ? local.roster[local.current] : null;
+      btn.textContent = car ? car.name.toUpperCase() : 'CYCLE';
+    }
   }
 
   function bindCycle(el) {
@@ -474,7 +526,7 @@ const DustTouch = (() => {
       downId = null;
       // fires on press-and-release over the button, not on landing: a stray
       // thumb that slides across the row shouldn't swap the car
-      cycleTap();
+      cycleTap(seatOf(el));
     };
     const cancel = (e) => {
       if (drag && drag.el === el) { endDrag(e); return; }
@@ -563,9 +615,20 @@ const DustTouch = (() => {
 
   // ---- visibility: controls only once the game has started ----
 
+  // seat count for the overlay: the scene's locals are authoritative once the
+  // game boots, the saved seat count covers the pre-boot window (§23)
+  function seatCount() {
+    const s = scene();
+    if (s && Array.isArray(s.locals) && s.locals.length) return s.locals.length;
+    return window.DustLocal ? DustLocal.count() : 1;
+  }
+
   function refresh() {
     const ui = uiEl();
     if (ui) ui.classList.toggle('on', enabled && !joinVisible());
+    // §23: seat 2's cluster (second stick, F/BOOST, top row) only exists while
+    // the scene runs two local seats
+    if (ui) ui.classList.toggle('two', seatCount() >= 2);
     // the box may have changed while the join panel was up (rotation during
     // lobby) — re-anchor and re-clamp the moment the controls appear
     syncViewport();
@@ -582,7 +645,7 @@ const DustTouch = (() => {
 
   function clearAll() {
     abortDrag();
-    resetStick();
+    resetAllSticks();
     for (const [el] of heldBy) releaseElement(el);
     heldBy.clear();
   }
@@ -639,3 +702,7 @@ const DustTouch = (() => {
     layout: () => layout,
   };
 })();
+
+// top-level const bindings don't become window properties — main.js syncs the
+// CYCLE readout after a keyboard car swap behind a window.DustTouch guard (§18)
+window.DustTouch = DustTouch;
