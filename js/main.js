@@ -1773,19 +1773,21 @@ class DustValleyScene extends Phaser.Scene {
 
   // 2P layout: side-by-side 320x400 viewports, compact HUDs, cross-ignored
   // overlay copies. Runs once, when seat 2 comes online.
+  // Seat 0 (P1, the arrow-key player — arrows sit on the keyboard's right
+  // side) owns the RIGHT half; seat 1 (P2, WASD) the left. §24.
   layoutSplit() {
     const two = this.locals.length >= 2;
     const main = this.cameras.main;
     const half = GAME_WIDTH / 2;
 
     if (two) {
-      main.setViewport(0, 0, half, GAME_HEIGHT);
+      main.setViewport(half, 0, half, GAME_HEIGHT);
       if (!this.cam2) {
-        this.cam2 = this.cameras.add(half, 0, half, GAME_HEIGHT);
+        this.cam2 = this.cameras.add(0, 0, half, GAME_HEIGHT);
         this.cam2.name = 'seat-2';
         this.cam2.setZoom(TEX_SCALE);
       } else {
-        this.cam2.setViewport(half, 0, half, GAME_HEIGHT);
+        this.cam2.setViewport(0, 0, half, GAME_HEIGHT);
       }
       this.cam2.setBounds(0, 0, WORLD.width, WORLD.height);
       this.cam2.setBackgroundColor('#d4a56a');

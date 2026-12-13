@@ -2126,6 +2126,46 @@ make room for it.
 
 ---
 
+## 24. Player 1 to the right — the arrow-key side of the screen `[x]`
+
+The seat-0 player drives with the arrow keys, which sit on the right of the
+keyboard — but §23's touch overlay and §2's split cameras put seat 0 on the
+left half. The bindings were already right for the rationale; only the screen
+layout mirrored the wrong way. §24 flips both halves: seat 0 (P1, arrows)
+owns the right, seat 1 (P2, WASD) the left.
+
+### What changed
+
+- **Cameras (`js/main.js`):** `layoutSplit()` swaps the viewport halves —
+  seat 0's `cameras.main` moves to `(half, 0, half, H)`, `cam2` to `(0, 0,
+  half, H)`. Nothing else needed it: HUDs and overlays are scrollFactor-0
+  viewport-relative and each camera's ignore list picks ownership, so they
+  follow their seat's half automatically. World-space race FX (gate pulse,
+  checkpoint pointer) and the pause overlays ride the same viewports.
+- **Touch clusters (`index.html` / `sandbox.html`):** in `.two` seat 0's
+  stick moves to the bottom-right with its F/BOOST stack above it and its top
+  row to the top-right (landscape); seat 1's cluster mirrors to the left. The
+  portrait stack keeps its vertical order but right-aligns both rows under
+  seat 0's; the `max-height:400px` shrink block mirrors both sticks too.
+- **Seat tag (`js/hud.js`):** the touch-2P yield rule flips from seat 1 to
+  seat 0 — after the swap seat 0's tag lands in the screen's top-right corner,
+  under `#tcTop`, while seat 1's lands on the centre line clear of every
+  cluster (mirrors §23's reasoning one seat over).
+- **Keys untouched:** `js/keys.js` keeps seat 0 = arrows, seat 1 = WASD —
+  the rationale *is* the keyboard layout; only the screen positions move.
+- **Saved touch layouts untouched:** `dustValleyTouchLayout` stores user-
+  dragged absolute positions; anyone who wants the new defaults hits RESET.
+
+### Verification
+
+- touch-probe §23 cells re-aimed: seat 0's stick and F/BOOST pair now assert
+  right of the centre line, seat 1's left.
+- Landscape + portrait 2P screenshots confirm the mirror end-to-end: camera
+  halves, clusters, top rows and seat-tag yield all flipped.
+- Suite 79/79 green at workers=4 (~2.2 min).
+
+---
+
 ## Build order
 
 1. ~~**0.1 boost**~~ — done (verified: browser probes + user driving test)

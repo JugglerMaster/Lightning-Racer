@@ -334,7 +334,8 @@ test('two-finger and gesture events are cancelled before the zoom applies', asyn
 // row, mirrored stick + F/BOOST) appears only while the scene runs two local
 // seats, and every control routes to its own seat — the tightest viewports get
 // the on-screen check, the shop-gated CYCLE check proves the seat routing end
-// to end.
+// to end. §24 mirrors the sides: seat 0 (the arrow-key player) owns the right
+// half, seat 1 the left.
 for (const d of [
   { name: 'iphone-se-portrait', viewport: { width: 375, height: 667 } },
   { name: 'narrow-landscape', viewport: { width: 568, height: 320 } },
@@ -363,12 +364,21 @@ for (const d of [
       `2P controls off-screen on ${d.name} (${vw}x${vh}): ${JSON.stringify(off)}`,
     ).toEqual([]);
 
-    // the mirroring holds: seat 2's stick sits on the right half of the screen,
-    // seat 1's on the left — each player's cluster owns their own camera half
+    // §24 mirror: seat 0 (the arrow-key player) owns the right half — its
+    // stick and F/BOOST stack sit right of the centre line, seat 1's left
+    // (the top rows stack in portrait, so only the bottom clusters are
+    // side-asserted)
     const stick = (seat) => boxes.find((b) => b.id === 'tcStick' + (seat ? '2' : ''));
     const c0 = stick(0), c1 = stick(1);
-    expect((c0.x + c0.right) / 2, 'seat 1 stick left of centre').toBeLessThan(vw / 2);
-    expect((c1.x + c1.right) / 2, 'seat 2 stick right of centre').toBeGreaterThan(vw / 2);
+    expect((c0.x + c0.right) / 2, 'seat 1 stick right of centre').toBeGreaterThan(vw / 2);
+    expect((c1.x + c1.right) / 2, 'seat 2 stick left of centre').toBeLessThan(vw / 2);
+    const fboost = boxes.filter((b) => b.id === 'ability' || b.id === 'boost');
+    expect(fboost.length, 'both seats carry the F/BOOST pair').toBe(4);
+    for (const b of fboost) {
+      const mid = (b.x + b.right) / 2;
+      if (b.seat === 0) expect(mid, 'seat 1 F/BOOST right of centre').toBeGreaterThan(vw / 2);
+      else expect(mid, 'seat 2 F/BOOST left of centre').toBeLessThan(vw / 2);
+    }
   });
 }
 

@@ -51,11 +51,13 @@
       text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
     }
     #touchUI button.on { background: rgba(240, 176, 96, 0.8); color: #1a1410; }
-    /* drive stick: one knob = steer (x) + gas/brake (y), bottom-left;
-       bottom/left respect the safe area (home indicator / notch side).
-       absolute inside #touchUI — the box tracks the visual viewport.
-       #tcStick2 is seat 2's stick, bottom-right: hidden until the scene
-       reports two local seats (#touchUI.two, js/touch.js refresh) */
+    /* drive stick: one knob = steer (x) + gas/brake (y); bottom/left respect
+       the safe area (home indicator / notch side). absolute inside #touchUI
+       — the box tracks the visual viewport. #tcStick2 is seat 2's stick:
+       hidden until the scene reports two local seats (#touchUI.two,
+       js/touch.js refresh). §24: seat 0 (the arrow-key player) owns the
+       right half, so in .two the sticks swap sides — seat 0 bottom-right,
+       seat 1 bottom-left, mirroring the split cameras */
     #tcStick, #tcStick2 {
       position: absolute;
       bottom: calc(14px + env(safe-area-inset-bottom, 0px));
@@ -73,7 +75,17 @@
       background: rgba(240, 176, 96, 0.16);
       border-color: rgba(245, 223, 160, 0.85);
     }
-    #touchUI.two #tcStick2 { display: block; }
+    /* §24: in .two the sticks swap sides — seat 0's to the bottom-right,
+       seat 1's to the bottom-left, matching their camera halves */
+    #touchUI.two #tcStick {
+      left: auto;
+      right: calc(12px + env(safe-area-inset-right, 0px));
+    }
+    #touchUI.two #tcStick2 {
+      display: block;
+      right: auto;
+      left: calc(12px + env(safe-area-inset-left, 0px));
+    }
     #tcStickKnob, #tcStick2Knob {
       position: absolute; left: 50%; top: 50%;
       width: 56px; height: 56px; margin: -28px 0 0 -28px;
@@ -103,15 +115,20 @@
     }
     #tcRight2 button { width: 56px; height: 64px; font-size: 13px; letter-spacing: 1px; }
     #tcRight2 button[data-touch="boost"] { width: 84px; height: 72px; font-size: 10px; }
-    /* 2P: seat 1's cluster owns the bottom-right corner, so seat 0's F/BOOST
-       stack sits above its stick (bottom-left) instead of the corner —
-       side-by-side corner clusters don't fit a phone-width screen */
+    /* 2P (§24): seat 0 owns the right half — its F/BOOST stack sits above its
+       bottom-right stick instead of the corner, seat 1's above its
+       bottom-left stick. Side-by-side corner clusters don't fit a
+       phone-width screen either way */
     #touchUI.two #tcRight {
-      left: calc(12px + env(safe-area-inset-left, 0px));
-      right: auto;
+      right: calc(12px + env(safe-area-inset-right, 0px));
+      left: auto;
       bottom: calc(140px + env(safe-area-inset-bottom, 0px));
     }
-    #touchUI.two #tcRight2 { display: flex; }
+    #touchUI.two #tcRight2 {
+      display: flex;
+      right: auto;
+      left: calc(10px + env(safe-area-inset-left, 0px));
+    }
     /* top-left: the canvas minimap owns the top-right corner. Two stacked
        rows (cars + RESET / MOVE E HAND II) so nothing runs off a portrait
        phone's right edge; MOVE leads row 2 so it is never the last button
@@ -139,9 +156,16 @@
       width: auto; min-width: 76px; max-width: 120px; padding: 0 10px;
       overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
     }
-    /* seat 2's row (CYCLE / E / HAND — seat 0 keeps MOVE / II): top-right in
-       landscape; in portrait the two rows can't share the top edge on a
-       phone-width screen, so it stacks under seat 0's instead */
+    /* §24: in 2P seat 0's row flips to the top-right — that half is its
+       camera's — and seat 1's row takes the top-left instead */
+    #touchUI.two #tcTop {
+      left: auto;
+      right: calc(10px + env(safe-area-inset-right, 0px));
+    }
+    /* seat 2's row (CYCLE / E / HAND — seat 0 keeps MOVE / II): top-left in
+       landscape (seat 1 owns the left half); in portrait the two rows can't
+       share the top edge on a phone-width screen, so it stacks under seat
+       0's instead */
     #tcTop2 {
       position: absolute;
       top: calc(8px + env(safe-area-inset-top, 0px));
@@ -151,12 +175,18 @@
       gap: 6px;
       max-width: calc(100% - 20px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
     }
-    #touchUI.two #tcTop2 { display: flex; }
+    #touchUI.two #tcTop2 {
+      display: flex;
+      right: auto;
+      left: calc(10px + env(safe-area-inset-left, 0px));
+    }
     @media (orientation: portrait) {
+      /* §24: the stacked rows mirror too — both right-aligned under seat
+         0's top-right row */
       #touchUI.two #tcTop2 {
         top: calc(100px + env(safe-area-inset-top, 0px));
-        right: auto;
-        left: calc(10px + env(safe-area-inset-left, 0px));
+        left: auto;
+        right: calc(10px + env(safe-area-inset-right, 0px));
       }
     }
     #tcReset { display: none; width: 56px; }
@@ -213,6 +243,15 @@
       }
       #tcStick { left: calc(10px + env(safe-area-inset-left, 0px)); }
       #tcStick2 { right: calc(10px + env(safe-area-inset-right, 0px)); }
+      /* §24: .two swaps the stick sides at the shrunken size too */
+      #touchUI.two #tcStick {
+        left: auto;
+        right: calc(10px + env(safe-area-inset-right, 0px));
+      }
+      #touchUI.two #tcStick2 {
+        right: auto;
+        left: calc(10px + env(safe-area-inset-left, 0px));
+      }
       #tcStickKnob, #tcStick2Knob { width: 46px; height: 46px; margin: -23px 0 0 -23px; }
       #tcRight, #tcRight2 { gap: 8px; }
       #tcRight {
@@ -221,12 +260,16 @@
       }
       #tcRight2 { right: calc(8px + env(safe-area-inset-right, 0px)); }
       /* .two: both F/BOOST stacks sit above their (96px) sticks — stick top
-         lands 106 px up, +6 px breathing room */
+         lands 106 px up, +6 px breathing room; seat 0's above its
+         bottom-right stick, seat 1's above its bottom-left (§24) */
       #touchUI.two #tcRight {
-        left: calc(10px + env(safe-area-inset-left, 0px));
+        right: calc(10px + env(safe-area-inset-right, 0px));
+        left: auto;
         bottom: calc(112px + env(safe-area-inset-bottom, 0px));
       }
       #touchUI.two #tcRight2 {
+        right: auto;
+        left: calc(8px + env(safe-area-inset-left, 0px));
         bottom: calc(112px + env(safe-area-inset-bottom, 0px));
       }
       #tcRight button, #tcRight2 button { width: 48px; height: 56px; }

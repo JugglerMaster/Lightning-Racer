@@ -15,12 +15,13 @@
 // the overlay on any device for testing. The game loads in any orientation —
 // portrait just letterboxes the 640x400 canvas.
 //
-// Two seats on one phone (§23): when the scene runs two local seats the
-// overlay grows a second cluster (#touchUI.two). Seat 0 keeps the bottom-left
-// stick with its F/BOOST stacked above it; seat 1 gets the mirrored
-// bottom-right stick + F/BOOST plus its own CYCLE / E / HAND row — top-right
-// in landscape, stacked under seat 0's row in portrait, where the two rows
-// can't share the top edge. In 1P seat 2's controls stay hidden.
+// Two seats on one phone (§23, mirrored in §24): when the scene runs two
+// local seats the overlay grows a second cluster (#touchUI.two). Seat 0 —
+// the arrow-key player, whose screen half is the right one — keeps the
+// bottom-right stick with its F/BOOST stacked above it; seat 1 gets the
+// mirrored bottom-left stick + F/BOOST plus its own CYCLE / E / HAND row —
+// top-left in landscape, stacked under seat 0's row in portrait, where the
+// two rows can't share the top edge. In 1P seat 2's controls stay hidden.
 //
 // Layout editing: tap MOVE to enter edit mode, drag any icon (the stick
 // included) to reposition it, tap DONE when ready. Positions persist in
