@@ -1924,10 +1924,10 @@ has something to chase.
 
 ## 20. Corner jump ramp — the Dust Valley shortcut `[x]`
 
-The inside corner of the bottom-right hairpin (~2865, 1705) is a dirt cut
-under the main ring road — the slow way around. A launch pad on the corner
-apex turns it into a jump shortcut: hit it at speed and the car flies for
-1.5 s straight over the dirt, rejoining the bottom road well past the corner.
+A launch pad a third of the way up the right straight (~2870, 1300), hugging
+the inside (west) road edge: hit it at speed and the car flies for 1.5 s,
+momentum only, with steering live to adjust the landing. Originally a dirt
+mound in the hairpin corner — reworked on user feedback in §22.
 
 ### Design
 
@@ -1944,20 +1944,22 @@ apex turns it into a jump shortcut: hit it at speed and the car flies for
   source (`(abilityActive > 0 && flight) || rampFly > 0`), so the flight
   visual envelope comes free — scale 1→1.25→1, detached shadow, pale orange
   tint, whoosh (wings stay Blaze-only). Flight range ~500-680 px.
-- **Gate rework:** the old corner gate G2 (2950, 1800) is removed; the
-  shortcut is bracketed by two new straight-leg gates — A (2950, 1500) before
-  it on the right road, B (2600, 1800) after it on the bottom road. 7 gates,
-  renumbered, race stays clockwise. Airborne crossings count — the server's
-  gate test is geometric, no gate-logic change.
+- **Gates:** A (2950, 1500) sits 200 px south of the pad — launches off it
+  fly across A's line while still airborne (airborne crossings count: the
+  server's gate test is geometric). B (2600, 1800) guards the bottom road
+  past the hairpin. 7 gates, race clockwise.
 - **Sync:** a `fly` bit in the state payload next to `ab` (pure visual relay):
   the server stores `Player.fly` and skips player↔player and player↔AI
   contact while set (mirroring the `PHASING_CARS` branches) — flyers aren't
   shoved by traffic and are untaggable/non-taggers in tag mode. Remote
   proxies run the same duration-agnostic flight arc for any car; `ab` stays
   ability-only.
-- **Model:** a direction-agnostic baked dirt launch mound (`js/textures.js`,
-  ~64×64, tread lines, no arrow — an arrow would lie about a momentum
-  launch), rendered at prop depth 2 under cars. No minimap marker.
+- **Model:** a direction-agnostic baked launch pad (`js/textures.js`
+  `drawRampPad`, 96×40 — a few inches on screen at zoom 2): the road's own
+  weathered asphalt with the tile's speckle grain, concentric tread rings
+  pressed into it as the "spring", and a worn lighter rim on the west end
+  where the lip curls off the track. No arrow — an arrow would lie about a
+  momentum launch. Rendered at prop depth 2 under cars. No minimap marker.
 - **Editor:** a dedicated `ramps` layer + toggle, the ramp tool on key **J**
   (point entity, no rotation), full round-trip through the LDtk pipeline.
 
@@ -1972,14 +1974,15 @@ apex turns it into a jump shortcut: hit it at speed and the car flies for
 3. `js/cars.js`: `rampFly` state, trigger/kick/cooldown, unified `flying`
    flag, `JUMP!` popup + whoosh; the trigger also sets `flying`/`phase` for
    the launch frame's collision pass.
-4. `js/textures.js` `drawRampMound()` bake + `js/main.js` render at depth 2.
+4. `js/textures.js` `drawRampPad()` bake (reworked from `drawRampMound`, §22) + `js/main.js` render at depth 2.
 5. `js/net.js` `fly` bit; `server.py` `fly` relay + contact/tag exemptions;
    `js/remote.js` any-car flight arc.
 6. `js/editor.js`: ramp tool + layer toggle + palette + hit/draw/prop rows.
 7. Tests: `tests/ramp-jump-probe.spec.js` (dedicated :8238, two tabs) —
    launch kick + `JUMP!`/whoosh, the 1.5 s arc with live steering, the 7 s
    cooldown (blocked then re-arming), AI ignoring the pad, and the server
-   crediting an airborne gate-B crossing in a real race.
+   crediting an airborne gate-A crossing in a real race (§22 repositioned the pad; gate B is
+    out of flight range from it).
 
 ---
 
@@ -2022,6 +2025,49 @@ traffic cruises on its own values.
   meter, default 25) consumed in `updatePlayer`; the meter itself stays
   client-side (the server only mirrors it for display). The manifest
   carries `fuelDrain`, so it's regenerated after the Mosey change.
+
+---
+
+## 22. Ramp rework — road-textured pad on the right straight `[x]`
+
+User feedback on §20's shipped corner pad: it sat "just in the very corner"
+(the inside apex of the bottom-right hairpin, ~2865, 1705) and read as a dirt
+berm. The ask: a pad a third of the way up the right straight, road-textured
+with the tread-ring "spring" kept, small — "a few inches long on screen" —
+with just the lip sticking off the track near the inside road edge.
+
+### What changed
+
+- **Position:** `(2865, 1705)` → `(2870, 1300)`, a third of the way up the
+  right road (hairpin ~y 1800, road top y 350), hugging the inside (west)
+  edge at x 2900. The 45 px hitbox still reaches the road edge, so
+  inside-line drivers clip it; centre-line cars don't (unchanged behaviour).
+  The outside strip was rejected: only ~50 px of sand before the canyon wall
+  at x 3050.
+- **Look:** dirt mound → road-textured asphalt pad (`drawRampPad`, 96×40
+  canvas ≈ 192×80 screen px at zoom 2): the road tile's weathered tarmac
+  (#57575c + its speckle palettes), the mound's concentric tread rings kept
+  as the spring detail (dark rut + light highlight), and a worn lighter rim
+  on the west end where the lip curls off the track into the sand. East-west
+  strip: east tip ~18 px onto the road, west lip ~78 px off it.
+  Direction-agnostic, no arrow — unchanged from §20.
+- **Gates:** the pad no longer sits between gates A and B. Gate A (2950,
+  1500) is ~215 px SSW of it — launches fly across its line airborne (flight
+  reach ~446 px at kick 340; gate B at ~568 px is out of range). The
+  ramp-jump probe's race phase now credits gate A instead of gate B.
+- **Editor marker:** asphalt-tinted to match the pad (was dirt-brown).
+
+### Verification
+
+- Parity green after the `tools/make-course-ldtk.mjs` regen; `ramp-jump-probe`
+  green on :8238 (all five phases).
+- Suite hardened for 4-worker contention while here: ramp-jump timer bands
+  (rf > 1.3 / cd > 6.8 — the reads land frames late under load), garage-slide
+  `endSpeed > 50` (was 60; a wall-clock 600 ms read flaked at 58.67), and
+  collision-probe's rear-end contact detection falls back to crash-rate
+  evidence (a `crash()` within 44 px of the target proves contact when the
+  rAF sampler skips the ~8 px approach band under frame starvation).
+  Three consecutive full-suite runs green at workers=4 (~2.2 min).
 
 ---
 

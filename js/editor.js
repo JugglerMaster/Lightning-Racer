@@ -629,22 +629,22 @@
       ctx.stroke();
     }
 
-    // corner-jump ramps (§6.4): small dirt mounds with a tread ring — the
-    // in-game texture is 64x64 but the editor marker stays compact like the
-    // other point entities
+    // corner-jump ramps (§6.4): the in-game pad is a 96x40 road-textured
+    // strip with tread rings, but the editor marker stays compact like the
+    // other point entities (asphalt-tinted to match the pad)
     if (state.layers.ramps) for (const r of doc.ramps) {
       const isSel = state.sel && state.sel.kind === 'ramp' && state.sel.ref === r;
-      ctx.fillStyle = isSel ? '#e8c34a' : '#a8794a';
+      ctx.fillStyle = isSel ? '#e8c34a' : '#5a5a60';
       ctx.beginPath();
-      ctx.ellipse(r.x, r.y, line(10), line(8), 0, 0, Math.PI * 2);
+      ctx.ellipse(r.x, r.y, line(12), line(7), 0, 0, Math.PI * 2);
       ctx.fill();
-      ctx.strokeStyle = '#7a5530';
+      ctx.strokeStyle = '#3f3f45';
       ctx.lineWidth = line(1.5);
       ctx.stroke();
-      ctx.strokeStyle = '#8a6238';
+      ctx.strokeStyle = '#74747a';
       ctx.lineWidth = line(1);
       ctx.beginPath();
-      ctx.ellipse(r.x, r.y, line(6), line(5), 0, 0, Math.PI * 2);
+      ctx.ellipse(r.x, r.y, line(7), line(4), 0, 0, Math.PI * 2);
       ctx.stroke();
     }
 

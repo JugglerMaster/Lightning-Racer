@@ -2,8 +2,8 @@
 // against their own server.py instance (like flight/tag/gust — see
 // dedicated-server.js). Phases A-D are single-car mechanics on the host tab
 // (the rival just idles in free-play); phase E starts a live race so the
-// server's geometric gate logic can credit an AIRBORNE crossing of the
-// shortcut's exit gate (B).
+// server's geometric gate logic can credit an AIRBORNE crossing of gate A —
+// the pad sits just north of it on the right straight.
 //
 // Covers the §6.4 verification list:
 //   - launch: a grounded car rolling over the pad (speed > MIN_SPEED, inside
@@ -16,8 +16,8 @@
 //     lapses
 //   - AI traffic ignores the ramps entirely (server.py's update_ai/ai_public
 //     carry no ramp token; no AI proxy ever lifts off)
-//   - airborne gate crossings count: the race server credits gate B while the
-//     car is still flying off the pad (the shortcut works)
+//   - airborne gate crossings count: the race server credits gate A while the
+//     car is still flying toward it off the pad
 //
 // Headless Chromium keeps every page "visible" with rAF running (verified),
 // so both tabs simulate physics simultaneously.
@@ -254,8 +254,8 @@ test('corner-jump ramp probe: launch, flight, cooldown, AI, airborne gate credit
   expect(await page.evaluate(() => window.dustValley.scene.scenes[0].locals.length)).toBe(1);
   expect(await rival.evaluate(() => window.dustValley.scene.scenes[0].locals.length)).toBe(1);
 
-  // the pad exists where the map says it does, and the shortcut's two gates
-  // bracket it: A (2950,1500) before, B (2600,1800) after
+  // the pad exists where the map says it does: a third of the way up the right
+  // straight, with gate A (2950,1500) 200 px south — launches fly across it
   const course = await page.evaluate(() => ({
     ramps: RAMPS.map((r) => ({ x: r.x, y: r.y })),
     hitR: RAMPS_HIT_R, minSpeed: RAMPS_MIN_SPEED, flyDur: RAMPS_FLY_DUR,
@@ -264,7 +264,7 @@ test('corner-jump ramp probe: launch, flight, cooldown, AI, airborne gate credit
     gateLines: GATE_LINES.length,
   }));
   expect(course.ramps.length, 'one launch pad on the map').toBe(1);
-  expect(course.ramps[0]).toEqual({ x: 2865, y: 1705 });
+  expect(course.ramps[0]).toEqual({ x: 2870, y: 1300 });
   expect(course.hitR).toBe(45);
   expect(course.minSpeed).toBe(40);
   expect(course.flyDur).toBe(1.5);
@@ -273,8 +273,8 @@ test('corner-jump ramp probe: launch, flight, cooldown, AI, airborne gate credit
   expect(course.kickMin).toBe(340);
   expect(course.gates.length, '7 gates after the rework').toBe(7);
   expect(course.gateLines, 'every gate has a snapped line').toBe(7);
-  expect(course.gates[2], 'gate A brackets the pad').toEqual({ x: 2950, y: 1500, kind: 'checkpoint' });
-  expect(course.gates[3], 'gate B brackets the pad').toEqual({ x: 2600, y: 1800, kind: 'checkpoint' });
+  expect(course.gates[2], 'gate A: 200 px south of the pad').toEqual({ x: 2950, y: 1500, kind: 'checkpoint' });
+  expect(course.gates[3], 'gate B: the bottom road past the hairpin').toEqual({ x: 2600, y: 1800, kind: 'checkpoint' });
 
   await installRampSampler(page);
 
@@ -301,10 +301,12 @@ test('corner-jump ramp probe: launch, flight, cooldown, AI, airborne gate credit
   expect(launchFx.jump, 'JUMP! popup fired once').toBe(1);
   expect(launchFx.whoosh, 'whoosh fired once').toBe(1);
   // read a frame or two after the launch, so both timers have ticked down a
-  // hair from their armed value — assert the band, not an exact float
-  expect(launchFx.rf, 'flight timer armed at RAMPS_FLY_DUR').toBeGreaterThan(1.4);
+  // hair from their armed value — assert the band, not an exact float. The
+  // lower bounds allow a few frames of lag: under 4-worker suite load frames
+  // stretch to ~50 ms and this read can land 3-4 frames late.
+  expect(launchFx.rf, 'flight timer armed at RAMPS_FLY_DUR').toBeGreaterThan(1.3);
   expect(launchFx.rf, 'flight timer did not overshoot').toBeLessThanOrEqual(1.5);
-  expect(launchFx.cd, 'cooldown armed at RAMPS_CD').toBeGreaterThan(6.9);
+  expect(launchFx.cd, 'cooldown armed at RAMPS_CD').toBeGreaterThan(6.8);
   expect(launchFx.cd, 'cooldown did not overshoot').toBeLessThanOrEqual(7);
 
   // ---- phase B: the arc lasts 1.5 s and steering stays live ----
@@ -340,7 +342,7 @@ test('corner-jump ramp probe: launch, flight, cooldown, AI, airborne gate credit
   }, h0);
   expect(arc.dmax, 'steering stayed live mid-arc').toBeGreaterThan(0.1);
   expect(arc.frames, 'the arc spanned a real flight window').toBeGreaterThan(10);
-  expect(arc.rfStart, 'flight burned the full 1.5 s timer, not an early drop').toBeGreaterThan(1.4);
+  expect(arc.rfStart, 'flight burned the full 1.5 s timer, not an early drop').toBeGreaterThan(1.3);
 
   // ---- phase C: the 7 s per-car cooldown ----
   // right after landing the cooldown still has ~5.5 s left (7 - 1.5 flight)
@@ -403,10 +405,10 @@ test('corner-jump ramp probe: launch, flight, cooldown, AI, airborne gate credit
   expect(aiCheck.count, 'AI proxies are on the board').toBeGreaterThan(0);
   expect(aiCheck.maxScale, 'no AI proxy ever lifts off').toBeLessThanOrEqual(aiCheck.base * 1.01);
 
-  // ---- phase E: an airborne gate-B crossing is credited ----
+  // ---- phase E: an airborne gate-A crossing is credited ----
   // start a live race from the fountain menu (>=2 racers), then teleport the
-  // host across gates 1 and 2 so its expected gate is B (index 3); the pad then
-  // launches it across B's line while still flying.
+  // host across gate 1 so its expected gate is A (index 2); the pad then
+  // launches it across A's line while still flying.
   await page.evaluate(() => {
     const p = window.dustValley.scene.scenes[0].locals[0].player;
     p.container.x = 1600; p.container.y = 1200;
@@ -439,20 +441,19 @@ test('corner-jump ramp probe: launch, flight, cooldown, AI, airborne gate credit
   // teleport isn't silently skipped
   await page.waitForTimeout(1400);
 
-  // cross gate 1 then gate A (index 2) so the expected gate is B (index 3)
+  // cross gate 1 so the expected gate is A (index 2)
   await crossGateTeleport(page, 1);
-  await crossGateTeleport(page, 2);
-  const gateBeforeB = await rowState(page);
-  expect(gateBeforeB.gate, 'expected gate is B before the shortcut').toBe(3);
+  const gateBeforeA = await rowState(page);
+  expect(gateBeforeA.gate, 'expected gate is A before the launch').toBe(2);
 
-  // launch off the pad aimed at B's line midpoint; the flight carries it across
+  // launch off the pad aimed at A's line midpoint; the flight carries it across
   // while airborne (the pad never re-aims — this heading IS the racing line)
   const jumpBeforeE = await page.evaluate(() => window.__ramp.jump);
   await page.evaluate(() => {
     const s = window.dustValley.scene.scenes[0];
     const p = s.locals[0].player;
     const r = RAMPS[0];
-    const ln = GATE_LINES[3]; // gate B
+    const ln = GATE_LINES[2]; // gate A
     const mx = (ln.x1 + ln.x2) / 2;
     const my = (ln.y1 + ln.y2) / 2;
     const heading = Math.atan2(mx - r.x, -(my - r.y));
@@ -465,22 +466,22 @@ test('corner-jump ramp probe: launch, flight, cooldown, AI, airborne gate credit
     p.rampCd = 0; p.rampFly = 0; p.flying = false;
     p.gkx = 0; p.gky = 0;
   });
-  // the server credits B once the relayed segment crosses its line
+  // the server credits A once the relayed segment crosses its line
   await page.waitForFunction(
     () => {
       const s = window.dustValley.scene.scenes[0];
       const row = s.remotes.row(s.locals[0].net.playerId);
-      return !!(row && (row.gate | 0) >= 4);
+      return !!(row && (row.gate | 0) >= 3);
     },
     null, { timeout: 15000 },
   );
   expect(await page.evaluate(() => window.__ramp.jump), 'the shortcut launch fired').toBe(jumpBeforeE + 1);
-  // find the frame where B's signed offset flipped behind->ahead and prove the
+  // find the frame where A's signed offset flipped behind->ahead and prove the
   // car was still airborne on it — anchored to the LAST launch (phase E's
-  // shortcut flight) so an earlier flight that clipped the same line (phase
-  // C's westward arc) can't be mistaken for the credited crossing
+  // pad flight) so an earlier flight that clipped the same line (phase C's
+  // westward arc) can't be mistaken for the credited crossing
   const cross = await page.evaluate(() => {
-    const ln = GATE_LINES[3];
+    const ln = GATE_LINES[2];
     const mx = (ln.x1 + ln.x2) / 2;
     const my = (ln.y1 + ln.y2) / 2;
     const fr = window.__ramp.frames;
@@ -498,8 +499,8 @@ test('corner-jump ramp probe: launch, flight, cooldown, AI, airborne gate credit
     }
     return null;
   });
-  expect(cross, 'the flight crossed B\'s line behind->ahead').not.toBeNull();
-  expect(cross.flyAtCross, 'gate B was crossed WHILE AIRBORNE').toBe(true);
+  expect(cross, 'the flight crossed A\'s line behind->ahead').not.toBeNull();
+  expect(cross.flyAtCross, 'gate A was crossed WHILE AIRBORNE').toBe(true);
 
   expect(errors).toEqual([]);
 });

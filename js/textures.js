@@ -112,54 +112,75 @@ function drawRock(ctx, w, h) {
 }
 
 // ---- corner-jump ramp (launch pad, §6.4) ----
-// A dirt launch mound at the inside corner of the loop: a raised ellipse of
-// packed earth with concentric tread berms, lit from the upper left like
-// everything else. Direction-agnostic by design — the momentum launch flies
-// the car along its own heading, so the pad must not point anywhere (no
-// arrow). Drawn at prop depth 2, under every car.
-function drawRampMound(ctx, w, h) {
+// A small road-textured launch pad on the inside (west) edge of the right
+// straight: an asphalt strip wearing the same weathered tarmac as the road
+// tile, its lip sticking off the track into the sand, with concentric tread
+// rings (the "spring") pressed into the pad. Direction-agnostic by design —
+// the momentum launch flies the car along its own heading, so the pad must
+// not point anywhere (no arrow). Drawn at prop depth 2, under every car.
+function rrectPath(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+function drawRampPad(ctx, w, h) {
   ctx.clearRect(0, 0, w, h);
   const cx = w / 2, cy = h / 2;
-  // shadow skirt: a soft dark pool so the mound sits ON the sand
-  ctx.fillStyle = 'rgba(93, 64, 35, 0.4)';
+  // pad footprint: an east-west strip (86 x 26), lip at the west end
+  const padL = 5, padR = 91, padT = 7, padB = 33;
+  // shadow skirt: a soft dark pool so the pad sits ON the sand
+  ctx.fillStyle = 'rgba(70, 50, 28, 0.45)';
   ctx.beginPath();
-  ctx.ellipse(cx + 1, cy + 2, 30, 26, 0, 0, Math.PI * 2);
+  ctx.ellipse(cx + 1, cy + 2, 45, 17, 0, 0, Math.PI * 2);
   ctx.fill();
-  // mound base: packed earth a shade darker than the sand tile
-  ctx.fillStyle = '#a8794a';
+  // pad body: the road's weathered asphalt, grain and all
+  rrectPath(ctx, padL, padT, padR - padL, padB - padT, 8);
+  ctx.fillStyle = '#57575c';
+  ctx.fill();
+  // grain: the road tile's speckle passes, clipped to the pad
+  ctx.save();
+  rrectPath(ctx, padL, padT, padR - padL, padB - padT, 8);
+  ctx.clip();
+  speckles(ctx, w, h, ['#4c4c51', '#626267', '#505056', '#6a6a6f'], 46, 2);
+  speckles(ctx, w, h, ['#75757a', '#7e7e83'], 16, 1);
+  ctx.restore();
+  // edge light: the top rim catches it, the bottom falls away
+  ctx.strokeStyle = '#6d6d72';
+  ctx.lineWidth = 1.5;
   ctx.beginPath();
-  ctx.ellipse(cx, cy, 28, 24, 0, 0, Math.PI * 2);
-  ctx.fill();
-  // a couple of rim lumps break up the perfect ellipse
+  ctx.moveTo(padL + 9, padT + 1);
+  ctx.lineTo(padR - 9, padT + 1);
+  ctx.stroke();
+  ctx.strokeStyle = '#45454a';
   ctx.beginPath();
-  ctx.ellipse(cx - 14, cy - 10, 12, 10, -0.4, 0, Math.PI * 2);
-  ctx.ellipse(cx + 13, cy + 9, 13, 11, 0.5, 0, Math.PI * 2);
+  ctx.moveTo(padL + 9, padB - 1);
+  ctx.lineTo(padR - 9, padB - 1);
+  ctx.stroke();
+  // the lip: the west end curls off the track — a worn, lighter rim reads
+  // as tarmac edge catching the light where the pad ends
+  ctx.fillStyle = '#6a6a70';
+  rrectPath(ctx, padL, padT + 2, 14, padB - padT - 4, 6);
   ctx.fill();
-  // lit crown: lighter up-left, the slope falling away down-right
-  ctx.fillStyle = '#bd8f58';
-  ctx.beginPath();
-  ctx.ellipse(cx - 2, cy - 2, 21, 18, 0, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = '#cfa267';
-  ctx.beginPath();
-  ctx.ellipse(cx - 4, cy - 4, 13, 11, 0, 0, Math.PI * 2);
-  ctx.fill();
-  // tread berms: concentric wheel ruts pressed into the slope, offset
-  // down-right so the light still reads as coming from above
-  ctx.strokeStyle = '#8a6238';
-  ctx.lineWidth = 2;
-  for (const r of [24, 18, 12]) {
+  // tread rings: concentric wheel ruts pressed into the pad — the "spring"
+  // detail — offset down-right so the light still reads as coming from above
+  const ringX = cx + 12;
+  for (const r of [15, 10, 5.5]) {
+    ctx.strokeStyle = '#3f3f45';
+    ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.ellipse(cx + 1, cy + 2, r, r * 0.85, 0, 0, Math.PI * 2);
+    ctx.ellipse(ringX + 1, cy + 1, r, r * 0.75, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.strokeStyle = '#6f6f76';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.ellipse(ringX, cy, r, r * 0.75, 0, 0, Math.PI * 2);
     ctx.stroke();
   }
-  // grain flecks, clipped to the mound so nothing floats on the sand
-  ctx.save();
-  ctx.beginPath();
-  ctx.ellipse(cx, cy, 27, 23, 0, 0, Math.PI * 2);
-  ctx.clip();
-  speckles(ctx, w, h, ['#96683c', '#c99a5e', '#7a5530'], 26, 1);
-  ctx.restore();
 }
 
 // ---- car sprites (top-down) ----
@@ -790,8 +811,8 @@ function generateTextures(game) {
   game.textures.addCanvas('rock', rock);
 
   // corner-jump ramp (launch pad, §6.4)
-  const { canvas: ramp, ctx: rmp } = texCanvas(64, 64);
-  drawRampMound(rmp, 64, 64);
+  const { canvas: ramp, ctx: rmp } = texCanvas(96, 40);
+  drawRampPad(rmp, 96, 40);
   game.textures.addCanvas('ramp', ramp);
 
   // parked car

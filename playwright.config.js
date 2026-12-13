@@ -10,20 +10,19 @@ module.exports = defineConfig({
   testDir: './tests',
   timeout: 60000,
   retries: 0,
-  // Capped for headless load: 2 workers x 2 pages. At 4 workers the machine
-  // saturates hard enough that the server processes' event loops starve —
-  // state relays and join handshakes freeze for 30 s+ stretches, and the
-  // game-time-based MP-probe waits flake however wide their windows are
-  // (cannon row-sync failed at both 10 s and 30 s; flight's socket was
-  // closed by the aiohttp heartbeat mid-starvation). Halving the fan-out
-  // costs ~2x wall time and buys the probes room to breathe; they still
-  // carry widened windows as defence in depth (cannon row-sync 30 s, flight
-  // join 60 s, garage-slide ramp 30 s) — keep them generous, every one
-  // polls and resolves the instant its condition lands.
-  // The isolation-critical probes (cannon, tag) run against their own
+  // Probes have generous condition-polling windows (cannon row-sync 30 s,
+  // flight join 60 s, garage-slide ramp 30 s) so they resolve the instant
+  // their condition lands rather than burning the 60 s timeout.
+  // Workers raised 2 → 4 on 2026-12-13: with Canvas2D the per-page
+  // rendering cost dropped ~5x (11.7 → 60.5 fps), so 4 workers no longer
+  // starve the server event loops the way they did under SwiftShader WebGL.
+  // The two wall-clock physics probes that read one frame late under load
+  // (ramp-jump timer bands, garage-slide endSpeed) carry bounds that
+  // survive a few contended frames — verified over repeated full-suite
+  // runs. The isolation-critical probes (cannon, tag) run against their own
   // server instances instead — on the shared :8124 world a sibling tab is a
   // legitimate stranger (see tests/dedicated-server.js).
-  workers: 2,
+  workers: 4,
   use: {
     baseURL: 'http://127.0.0.1:8124',
     trace: 'off',

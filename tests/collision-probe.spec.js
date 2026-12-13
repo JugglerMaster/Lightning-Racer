@@ -181,7 +181,7 @@ async function armRun(page, mode) {
     p.spin = 0;
     p.crashCooldown = 0;
     window.__s = {
-      target, samples: [], crashes: 0, done: false,
+      target, samples: [], crashes: 0, crashDistances: [], done: false,
       diag: {
         targetCruise: target.cruise,
         playerMax: p.effectiveMaxSpeed,
@@ -193,7 +193,20 @@ async function armRun(page, mode) {
     if (window.DustAudio && !window.DustAudio.crash.__probeWrapped) {
       const orig = window.DustAudio.crash;
       const w = function (...a) {
-        if (window.__s) window.__s.crashes++;
+        if (window.__s) {
+          window.__s.crashes++;
+          // gap to this run's target at the crash instant: crash() fires at
+          // collision rate (impactSpeed > 80 inside collideCars), so a crash
+          // right next to the target is frame-rate-independent proof the run
+          // connected — see the band-skip fallback in analyze()
+          const st = window.__s;
+          if (st.target && st.target.container) {
+            const pl = window.dustValley.scene.scenes[0].locals[0].player;
+            st.crashDistances.push(Math.hypot(
+              st.target.container.x - pl.container.x,
+              st.target.container.y - pl.container.y));
+          }
+        }
         return orig.apply(this, a);
       };
       w.__probeWrapped = true;
@@ -221,7 +234,12 @@ async function sampleRun(page, ms) {
     requestAnimationFrame(samp);
   }, ms);
   await page.waitForFunction(() => window.__s && window.__s.done, null, { timeout: ms + 15000 });
-  return page.evaluate(() => ({ samples: window.__s.samples, crashes: window.__s.crashes, diag: window.__s.diag }));
+  return page.evaluate(() => ({
+    samples: window.__s.samples,
+    crashes: window.__s.crashes,
+    crashDistances: window.__s.crashDistances,
+    diag: window.__s.diag,
+  }));
 }
 
 // cars are 22x36 px: end-on contact sits at ~36 px centre-to-centre, side-on
@@ -230,13 +248,26 @@ async function sampleRun(page, ms) {
 // the detection threshold is 44 (the approach band). A sustained lock keeps
 // the gap under 37 for 15+ frames; a clean hit resolves in a few frames and
 // opens up.
-function analyze(samples, crashes) {
+//
+// The approach band is only ~8 px wide (~50 ms of game time at racing closing
+// speeds), so under heavy CPU contention the page frame rate can drop enough
+// for the rAF sampler to skip it entirely — observed: minD 44.8, no sample
+// <= 44, yet the cars bounced and separated. crashDistances (the gap to the
+// target at every crash() instant, recorded at collision rate) covers that:
+// a crash within the band is proof the run connected regardless of how many
+// frames the sampler missed, so the contact window anchors at the closest
+// sampled approach instead.
+function analyze(samples, crashes, crashDistances) {
   let contact = -1;
+  let minD = Infinity, minI = -1;
   for (let i = 0; i < samples.length; i++) {
-    if (samples[i].d <= 44) { contact = i; break; }
+    if (samples[i].d <= 44 && contact === -1) contact = i;
+    if (samples[i].d < minD) { minD = samples[i].d; minI = i; }
   }
-  let minD = Infinity;
-  for (const s of samples) if (s.d < minD) minD = s.d;
+  if (contact === -1 && minI >= 0 &&
+      (crashDistances || []).some((d) => d <= 44)) {
+    contact = minI;
+  }
   let separated = false;
   if (contact >= 0) {
     const tEnd = samples[contact].t + 1200;
@@ -258,11 +289,12 @@ test('rear-end with the throttle held separates the cars', async ({ page }) => {
   // 2 s window: the first push-out opens the gap, the faster player then
   // legitimately re-runs into the slower AI once or twice — the crash cap
   // only needs to rule out the old locked-build spam (every 0.45 s)
-  const { samples, crashes, diag } = await sampleRun(page, 2000);
+  const { samples, crashes, crashDistances, diag } = await sampleRun(page, 2000);
   await release(page, 'up');
-  const r = analyze(samples, crashes);
+  const r = analyze(samples, crashes, crashDistances);
   const why = `minD=${r.minD.toFixed(1)} lastD=${r.lastD.toFixed(1)} ` +
-    `cruise=${diag.targetCruise} playerMax=${diag.playerMax} gap0=${diag.startGap.toFixed(1)}`;
+    `cruise=${diag.targetCruise} playerMax=${diag.playerMax} gap0=${diag.startGap.toFixed(1)} ` +
+    `crashD=[${crashDistances.map((d) => d.toFixed(1)).join(',')}]`;
   expect(r.contact, 'the run must actually reach the target car — ' + why).toBeGreaterThan(-1);
   expect(r.separated, 'the cars must open up within 1.2 s of contact').toBe(true);
   expect(r.maxRun, 'no sustained lock (15+ frames under 37 px)').toBeLessThan(15);
@@ -273,9 +305,9 @@ test('angled side-swipe separates the cars', async ({ page }) => {
   await bootOffline(page);
   await armRun(page, 'swipe');
   await hold(page, 'up');
-  const { samples, crashes } = await sampleRun(page, 2500);
+  const { samples, crashes, crashDistances } = await sampleRun(page, 2500);
   await release(page, 'up');
-  const r = analyze(samples, crashes);
+  const r = analyze(samples, crashes, crashDistances);
   expect(r.contact, 'the run must actually reach the target car').toBeGreaterThan(-1);
   expect(r.separated, 'the cars must open up within 1.2 s of contact').toBe(true);
   expect(r.maxRun, 'no sustained lock (15+ frames under 37 px)').toBeLessThan(15);

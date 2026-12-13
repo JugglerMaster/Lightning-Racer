@@ -64,19 +64,17 @@ function roadBands() {
 }
 
 // Race course gates (§6.4): the existing dirt loop, clockwise, 7 gates.
-// G2 (2950, 1500) and G3 (2600, 1800) bracket the Dust Valley corner-jump
-// shortcut (js/cars.js RAMPS): the corner ramp launches cars over the dirt
-// under the right/bottom corner, so the checkpoint that used to sit at the
-// corner apex (2950, 1800) moves ahead of the launch (G2, on the right road)
-// and a second one lands after it (G3, on the bottom road). Airborne gate
-// crossings count — the server's gate logic is geometric — so the shortcut
-// can't skip the count.
+// G2 (2950, 1500) sits 200 px south of the corner-jump ramp (js/cars.js
+// RAMPS, a third of the way up the right road): a car launched off the pad
+// flies south across G2's line while still airborne. Airborne gate crossings
+// count — the server's gate logic is geometric — so no launch skips the
+// count. G3 (2600, 1800) guards the bottom road after the hairpin.
 let RACE_GATES = [
   { x: 1400, y: 400, kind: 'finish' },  // G0 finish / start
   { x: 2950, y: 400, kind: 'checkpoint' },
-  // before the corner-jump ramp: the right road north of the launch
+  // 200 px south of the ramp: pad launches fly across this line airborne
   { x: 2950, y: 1500, kind: 'checkpoint' },
-  // after the corner-jump ramp: the bottom road past the landing zone
+  // the bottom road past the hairpin
   { x: 2600, y: 1800, kind: 'checkpoint' },
   // clear of the fountain spur mouth (1550..1650) and the mechanic driveway
   // (1250..1350): the snapped line lands on the unbroken bottom rim between
@@ -86,16 +84,19 @@ let RACE_GATES = [
   { x: 350,  y: 400, kind: 'checkpoint' },
 ];
 
-// Corner-jump ramps (§6.4): launch pads on the sand at the inside corner of
-// the loop. A grounded car within RAMPS_HIT_R of a ramp centre, moving faster
-// than RAMPS_MIN_SPEED, gets launched: velocity scaled along the current
-// heading, 1.5 s of flight (momentum only — no re-aim), steering live, then a
-// soft landing. AI traffic ignores ramps. Coordinates are tunable in the map
-// editor; the ramp texture is baked in js/textures.js (key 'ramp').
+// Corner-jump ramps (§6.4): launch pads hugging the inside (west) edge of the
+// right straight, a third of the way up from the bottom-right hairpin. A
+// grounded car within RAMPS_HIT_R of a ramp centre, moving faster than
+// RAMPS_MIN_SPEED, gets launched: velocity scaled along the current heading,
+// 1.5 s of flight (momentum only — no re-aim), steering live, then a soft
+// landing. AI traffic ignores ramps. Coordinates are tunable in the map
+// editor; the pad texture is baked in js/textures.js (key 'ramp').
 let RAMPS = [
-  { x: 2865, y: 1705 }, // inside corner apex: right road x 2900..3000, bottom
-                        // road y 1750..1850 — the 45 px hitbox reaches both
-                        // road edges, so either approach line fires it
+  { x: 2870, y: 1300 }, // 1/3 up the right road (hairpin ~y 1800, road top
+                        // y 350): the road-textured pad's lip sticks off the
+                        // west road edge (x 2900) into the sand; the 45 px
+                        // hitbox reaches the road edge, so inside-line
+                        // drivers clip it (centre-line cars don't)
 ];
 const RAMPS_HIT_R = 45;   // px — trigger radius from the ramp centre
 const RAMPS_MIN_SPEED = 40; // px/s — below this the car just rolls over

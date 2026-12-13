@@ -308,9 +308,9 @@ function buildWorld(scene) {
     scene.add.image(p.x, p.y, p.key).setDepth(2).setScale(1 / TEX_SCALE);
   }
 
-  // corner-jump ramps (§6.4): launch pads lie on the sand like desert props —
-  // under every car and the gate gantries, above the road/sand tiles. A
-  // course file may move them (the map editor's ramps layer); the pads are
+  // corner-jump ramps (§6.4): launch pads hug the road edges like desert
+  // props — under every car and the gate gantries, above the road/sand tiles.
+  // A course file may move them (the map editor's ramps layer); the pads are
   // purely visual — the launch itself is cars.js's trigger check
   for (const r of RAMPS) {
     scene.add.image(r.x, r.y, 'ramp').setDepth(2).setScale(1 / TEX_SCALE);

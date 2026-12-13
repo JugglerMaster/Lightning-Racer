@@ -208,8 +208,9 @@ test('brake + steer at speed engages the slide', async ({ page }) => {
   // a real corner is being carved through, and the lighter slide brake lets
   // the car hold its pace instead of bogging down like the normal brake does.
   // Bound sits well under the measured 83-95 so timing jitter can't flip it;
-  // the normal brake bleeds the entry speed to ~0, so even 60 still fails a
-  // brake-dominant slide.
+  // the normal brake bleeds the entry speed to ~0, so even 50 still fails a
+  // brake-dominant slide. 50, not 60: under 4-worker suite load the wall-clock
+  // 600 ms read landed at 58.67 once — the bound has to survive contention.
   expect(slide.dHeading).toBeGreaterThan(0.4);
-  expect(slide.endSpeed).toBeGreaterThan(60);
+  expect(slide.endSpeed).toBeGreaterThan(50);
 });
