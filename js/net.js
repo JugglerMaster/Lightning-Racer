@@ -430,6 +430,9 @@ const DustNet = (() => {
         // ability flag (§6.6): the server uses it for tag exemptions and
         // blast rules; other clients use it for the glow
         ab: player.abilityActive > 0 ? 1 : 0,
+        // airborne flag (§6.4 ramp launch + §9 flight): the server relays it
+        // to the other seats (visual flight arc + contact/tag/blast exemptions)
+        fly: player.flying ? 1 : 0,
       }));
     }
 

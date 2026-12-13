@@ -8,7 +8,7 @@
 const { test, expect } = require('@playwright/test');
 
 // The built-in course geometry (js/world.js constants == dust-valley.ldtk contents).
-const GATES = [[1400, 400], [2950, 400], [2950, 1800], [1400, 1800], [350, 1800], [350, 400]];
+const GATES = [[1400, 400], [2950, 400], [2950, 1500], [2600, 1800], [1400, 1800], [350, 1800], [350, 400]];
 
 async function join(page, name) {
   await page.goto('/');
@@ -61,9 +61,9 @@ test('boots, joins and exposes the course geometry', async ({ page }) => {
   });
 
   expect(world.gates).toEqual(GATES);
-  expect(world.gateLines).toBe(6);
+  expect(world.gateLines).toBe(7);
   // one post per line endpoint, both sides of the road
-  expect(world.gatePosts).toBe(12);
+  expect(world.gatePosts).toBe(14);
   expect(world.finish).toEqual({ x: 1384, y: 351.5, w: 32, h: 98.5, cellW: 16, cellH: 20 });
   expect(world.bands).toBe(11);
   expect(world.props).toBe(24);
@@ -103,7 +103,7 @@ test('course registry is served and the course file parses', async ({ page }) =>
   });
   expect(res.ids).toContain('dust-valley');
   expect(res.status).toBe(200);
-  expect(res.gates).toBe(6);
+  expect(res.gates).toBe(7);
   expect(res.bands).toBe(11);
   expect(res.graphNodes).toBe(11);
   expect(res.graphEdges).toBe(11);

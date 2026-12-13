@@ -98,6 +98,7 @@ class KeybindManager {
     this.pressQueues = [new Set(), new Set()]; // actions pressed since last consume, per seat
     this.listening = null;               // {action, seat} awaiting a rebind
     this.panelOpen = false;
+    this.uiCaptures = new Set();         // UI surfaces that own the keyboard
     this.activeSeat = 0;                 // which seat the rebind panel shows
     this.edgeHandlers = new Map();       // action -> [fn]
 
@@ -185,6 +186,27 @@ class KeybindManager {
     this.edgeHandlers.get(action).push(fn);
   }
 
+  // ---- keyboard capture (an open UI surface owns the keyboard) ----
+  // The marshal dock sits over a live game loop: while it is open, keystrokes
+  // are UI input (typing coords, Space on a focused button), not driving — the
+  // car must not move or refuel underneath the panel. Capture drops held and
+  // queued game input, so opening the panel stops the car instead of letting a
+  // held arrow coast until keyup. Keyup still clears state so nothing sticks.
+  holdKeyboard(source) {
+    if (this.uiCaptures.has(source)) return;
+    this.uiCaptures.add(source);
+    this.keyState = Object.create(null);
+    this.clearPresses();
+  }
+
+  releaseKeyboard(source) {
+    this.uiCaptures.delete(source);
+  }
+
+  get keyboardCaptured() {
+    return this.uiCaptures.size > 0;
+  }
+
   // ---- rebinding API ----
 
   startListen(action, seat) {
@@ -232,7 +254,10 @@ class KeybindManager {
 
   _isTyping() {
     const active = document.activeElement;
-    return !!(active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA'));
+    if (!active || active === document.body) return false;
+    const tag = active.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+    return !!active.isContentEditable;
   }
 
   _handleKeyDown(event) {
@@ -263,6 +288,11 @@ class KeybindManager {
       return;
     }
 
+    // a UI surface owns the keyboard (open marshal dock / password lock) or a
+    // form field has focus: none of it is a driving key. This covers held and
+    // one-shot actions, not just the edge actions guarded below.
+    if (this.keyboardCaptured || this._isTyping()) return;
+
     this.keyState[code] = true;
     if (event.repeat) return;
 
@@ -276,7 +306,6 @@ class KeybindManager {
         const bind = binds[def.action];
         if (!bind || bind.code !== code) continue;
         if (def.edge) {
-          if (this._isTyping()) continue;
           if (firedEdges.has(def.action)) continue;
           firedEdges.add(def.action);
           const fns = this.edgeHandlers.get(def.action);
@@ -312,6 +341,9 @@ function openBindsPanel() {
   DustKeys.panelOpen = true;
   DustKeys.cancelListen();
   DustKeys.clearPresses();
+  // a held arrow before opening the panel would otherwise keep the car
+  // accelerating underneath it (keydown is ignored while the panel is up)
+  DustKeys.keyState = Object.create(null);
   const el = document.getElementById('binds');
   if (el) el.classList.remove('hidden');
   renderBindsPanel();

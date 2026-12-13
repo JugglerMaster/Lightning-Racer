@@ -308,6 +308,14 @@ function buildWorld(scene) {
     scene.add.image(p.x, p.y, p.key).setDepth(2).setScale(1 / TEX_SCALE);
   }
 
+  // corner-jump ramps (§6.4): launch pads lie on the sand like desert props —
+  // under every car and the gate gantries, above the road/sand tiles. A
+  // course file may move them (the map editor's ramps layer); the pads are
+  // purely visual — the launch itself is cars.js's trigger check
+  for (const r of RAMPS) {
+    scene.add.image(r.x, r.y, 'ramp').setDepth(2).setScale(1 / TEX_SCALE);
+  }
+
   // Mechanic forecourt: sign posts + tall GARAGE sign hung off the repair
   // building — a course without a garage draws none of it (dust-valley's
   // forecourt is that building plus these offsets).
@@ -2125,60 +2133,94 @@ class DustValleyScene extends Phaser.Scene {
   }
 
   update(time, delta) {
-    const dt = Math.min(delta / 1000, 0.05);
-
     if (this.state.mode === 'paused') {
+      // keep the clock fresh while paused so resume can't fast-forward
+      this._lastSimTime = time;
       DustKeys.clearPresses();
       return;
     }
 
-    if (this.remotes) this.remotes.update(dt);
+    // Wall clock from the raw rAF timestamp — NOT from `delta`. Phaser
+    // smooths delta (TimeStep.smoothDelta) and clamps it to a single target
+    // frame (~16.7 ms) for the first `panicMax` frames after boot/focus/resume
+    // (its _coolDown), so on a slow machine `delta` can report 16.7 ms for a
+    // frame that really took 100+ ms — a lying clock that dragged the sim
+    // into permanent slow motion (fixed-delay probes then sampled too early
+    // and timed waits expired). `time` is the untouched rAF timestamp, so
+    // consecutive differences are the true inter-frame wall time.
+    let wall;
+    if (this._lastSimTime === undefined) {
+      this._lastSimTime = time;
+      wall = Math.min(Math.max(delta / 1000, 0.001), 0.05);
+    } else {
+      wall = (time - this._lastSimTime) / 1000;
+      this._lastSimTime = time;
+      if (!(wall > 0)) wall = 0.0005;  // duplicate timestamps: a token step
+    }
+
+    // Substep budget: physics advances in bounded steps of ≤ 0.05 s so the
+    // integrator stays stable at any frame rate, but the total per-frame
+    // advance tracks wall clock — up to a 0.25 s catch-up cap, beyond which
+    // time is dropped (a suspended tab must not fast-forward the race).
+    // At a healthy frame rate this is exactly one step per frame — identical
+    // to the old flat 0.05 clamp; under load it keeps sim time equal to wall
+    // time instead of entering slow motion.
+    const steps = Math.max(1, Math.min(Math.ceil(wall / 0.05), 5));
+    const dt = Math.min(wall, 0.25) / steps;
+    const simTotal = dt * steps;
+
+    if (this.remotes) this.remotes.update(simTotal);
     for (const local of this.locals) {
       if (local.net) local.net.sendState(local.player, local.roster[local.current].key, local.roster[local.current]);
     }
 
     if (this.state.mode === 'title') {
       DustKeys.clearPresses();
-      if (!this.multiplayer) updateTraffic(this, this.traffic, this.locals, dt);
+      if (!this.multiplayer) updateTraffic(this, this.traffic, this.locals, simTotal);
       return;
     }
 
-    this.state.elapsed += dt;
-    if (this.goFlash > 0) this.goFlash = Math.max(0, this.goFlash - dt);
-    // sustained gust wind (§7): every active Sparkle window — local seat or
-    // remote proxy — pushes the cars this tab owns, before updatePlayer
-    // integrates their gk fields
-    updateGustWind(this, dt);
-    for (const local of this.locals) {
-      // staging convoy driver (§6.3): the AI holds this seat's pedals until
-      // GO, so it must run before the autopilot/clear block below — that
-      // block would otherwise wipe its commands every frame
-      if (local.staging && local.stageTarget) {
-        updateStagingAI(this, local, dt);
-      } else if (window.DustAutopilot && DustAutopilot.enabled(local.seat)) {
-        // AI driver (kid / assist mode): the autopilot writes local.aiCmd,
-        // which updatePlayer reads — fully in kid mode, steering-only in
-        // assistant driver mode
-        DustAutopilot.update(this, local, dt);
-      } else if (local.aiCmd) {
-        local.aiCmd = null;
-        local.ai = null;
-        local.aiFull = false;
+    for (let step = 0; step < steps; step++) {
+      this.state.elapsed += dt;
+      if (this.goFlash > 0) this.goFlash = Math.max(0, this.goFlash - dt);
+      // sustained gust wind (§7): every active Sparkle window — local seat or
+      // remote proxy — pushes the cars this tab owns, before updatePlayer
+      // integrates their gk fields
+      updateGustWind(this, dt);
+      for (const local of this.locals) {
+        // staging convoy driver (§6.3): the AI holds this seat's pedals until
+        // GO, so it must run before the autopilot/clear block below — that
+        // block would otherwise wipe its commands every frame
+        if (local.staging && local.stageTarget) {
+          updateStagingAI(this, local, dt);
+        } else if (window.DustAutopilot && DustAutopilot.enabled(local.seat)) {
+          // AI driver (kid / assist mode): the autopilot writes local.aiCmd,
+          // which updatePlayer reads — fully in kid mode, steering-only in
+          // assistant driver mode
+          DustAutopilot.update(this, local, dt);
+        } else if (local.aiCmd) {
+          local.aiCmd = null;
+          local.ai = null;
+          local.aiFull = false;
+        }
+        updatePlayer(this, local, dt);
       }
-      updatePlayer(this, local, dt);
+      collideLocals(this, this.locals);
+      updateProjectiles(this, dt);
+      if (!this.multiplayer) updateTraffic(this, this.traffic, this.locals, dt);
+      for (const local of this.locals) handleInteractions(this, local, dt);
     }
-    collideLocals(this, this.locals);
-    updateProjectiles(this, dt);
+
+    // Presentation, once per frame: these read sim state and drive
+    // visuals/audio; the beep tracker diffs server rows and the HUD only
+    // needs the frame's totals, so per-substep calls would be wasted work
+    for (const local of this.locals) updateProximity(this, local);
     this.updateRaceFx();
     this.drawGantry();
     this.updateRaceBeeps();
     this.updateDanceFx(time);
-    if (!this.multiplayer) updateTraffic(this, this.traffic, this.locals, dt);
 
     for (const local of this.locals) {
-      handleInteractions(this, local, dt);
-      updateProximity(this, local);
-
       if (window.DustAudio) {
         const car = local.roster[local.current];
         DustAudio.updateEngine(local.seat, {
@@ -2199,7 +2241,7 @@ class DustValleyScene extends Phaser.Scene {
         });
       }
 
-      updateHud(this.huds[local.seat], local, this.traffic, dt, this.remotes, this.onlineInfo[local.seat]);
+      updateHud(this.huds[local.seat], local, this.traffic, simTotal, this.remotes, this.onlineInfo[local.seat]);
     }
   }
 }

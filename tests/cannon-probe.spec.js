@@ -102,9 +102,12 @@ async function settleCar(page) {
   await page.waitForFunction(() => {
     const p = window.dustValley.scene.scenes[0].locals[0].player;
     const h = (window.__settleHist = window.__settleHist || []);
-    h.push({ x: p.container.x, y: p.container.y, t: performance.now() });
-    if (h.length > 8) h.shift();
-    if (h.length < 8) return false;
+    const now = performance.now();
+    h.push({ x: p.container.x, y: p.container.y, t: now });
+    // time-based retention, not a fixed sample count: at 60 fps (the test
+    // Canvas2D path) 8 samples span only ~133 ms and a ">=8 samples over
+    // >=250 ms" window is unreachable — keep whatever covers the last 500 ms
+    while (h.length > 2 && h[0].t < now - 500) h.shift();
     const a = h[0], b = h[h.length - 1];
     return Math.hypot(b.x - a.x, b.y - a.y) < 1 && b.t - a.t >= 250;
   }, null, { timeout: 10000 });

@@ -24,7 +24,7 @@
     {
       "key": "car_mosey",
       "name": "Mosey",
-      "fuelDrain": 0.0042,
+      "fuelDrain": 0.0035,
       "abilityKind": "silk",
       "half": {
         "hw": 11,

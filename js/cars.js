@@ -21,8 +21,9 @@ const ROSTER = [
   {
     key: 'car_boulder', name: 'Boulder', color: '#d8b98a',
     blurb: 'slow · tough · low fuel',
-    maxSpeed: 250, accel: 200, grip: 10.0, turn: 2.3,
+    maxSpeed: 300, accel: 200, grip: 10.0, turn: 2.3,
     fuelDrain: 0.0085, damageMult: 0.50, sandSpeed: 0.68, sandGrip: 0.62,
+    boostRegen: 15, // faster boost recharge than the 25 s default
     // CHARGE (§6.6): a ~1 s unstoppable burst — 200% top speed, throttle
     // pinned, steering only. Plows through AI traffic and other seats (the
     // struck car is spun and damaged, the charger keeps his line); only
@@ -32,17 +33,20 @@ const ROSTER = [
   {
     key: 'car_mosey', name: 'Mosey', color: '#7fa8bd',
     blurb: 'balanced · sips fuel',
-    maxSpeed: 300, accel: 245, grip: 9.0, turn: 2.7,
-    fuelDrain: 0.0042, damageMult: 1.00, sandSpeed: 0.60, sandGrip: 0.50,
+    maxSpeed: 325, accel: 245, grip: 9.0, turn: 2.7,
+    fuelDrain: 0.0035, damageMult: 1.00, sandSpeed: 0.60, sandGrip: 0.50,
+    boostRegen: 18, // faster boost recharge than the 25 s default
     // SILK RIDE (§6.6): 5 s of drift speed retention, full turn rate and
     // phasing through objects (walls stay solid); cannon still hurts but
-    // never knocks him back
+    // never knocks him back. To OTHER players the remote proxy fades to a
+    // near-ghost (0.15 alpha, remote.js) — his own seat keeps the softer
+    // local silk alpha
     ability: { kind: 'silk', letter: 'S', cd: 8, dur: 5, name: 'SILK RIDE' },
   },
   {
     key: 'car_ridge', name: 'Ridge', color: '#82b866',
     blurb: 'jeep · owns the sand',
-    maxSpeed: 310, accel: 250, grip: 8.0, turn: 2.9,
+    maxSpeed: 330, accel: 250, grip: 8.0, turn: 2.9,
     fuelDrain: 0.0052, damageMult: 0.80, sandSpeed: 0.95, sandGrip: 0.95,
     // CANNON (§6.6): fast projectile, 240 px range or first car hit,
     // 5x-size shell with a compact 40 px blast and ~0.22 damage + knockback
@@ -62,7 +66,7 @@ const ROSTER = [
   {
     key: 'car_blaze', name: 'Blaze', color: '#e8641f',
     blurb: 'loose · loud · flies',
-    maxSpeed: 315, accel: 270, grip: 7.0, turn: 3.1,
+    maxSpeed: 330, accel: 270, grip: 7.0, turn: 3.1,
     fuelDrain: 0.0058, damageMult: 0.95, sandSpeed: 0.60, sandGrip: 0.48,
     // FLIGHT (§9): 3 s airborne — climbs over cars, parked cars, traffic,
     // the other seat, the fountain and buildings (walls stay solid), immune
@@ -239,6 +243,10 @@ function createPlayer(scene, local) {
     // FLIGHT (§9): true for the 3 s arc while Blaze is airborne — gates the
     // building pass, every damage path and the scale/shadow ramp
     flying: false,
+    // corner-jump ramp (§6.4): per-car launch cooldown seconds left and the
+    // ramp flight seconds left. rampFly > 0 feeds the unified `flying` flag
+    // below, so every flight behaviour gates on it for free
+    rampCd: 0, rampFly: 0,
   };
   local.player = player;
   return player;
@@ -326,6 +334,11 @@ function updatePlayer(scene, local, dt) {
     }
   }
   if (player.chargeGrace > 0) player.chargeGrace = Math.max(0, player.chargeGrace - dt);
+  // corner-jump ramp (§6.4): the launch cooldown and the ramp-flight timer
+  // tick every frame; rampFly hitting 0 ends the flight (and with it the
+  // unified `flying` flag, which fires the landing nudge below)
+  if (player.rampCd > 0) player.rampCd = Math.max(0, player.rampCd - dt);
+  if (player.rampFly > 0) player.rampFly = Math.max(0, player.rampFly - dt);
   // The press edge is consumed unconditionally: a press made while the
   // ability is on cooldown (or during grid staging, where the AI holds the
   // pedals) is discarded, never buffered. Buffering used to auto-fire the
@@ -337,7 +350,8 @@ function updatePlayer(scene, local, dt) {
   }
   // active-ability visuals: Boulder's charge glows gold, Sparkle's gust a
   // pale lavender, Blaze's flight a pale orange, Mosey's silk ride and
-  // Comet's nitro i-frames a soft blue
+  // Comet's nitro i-frames a soft blue. A ramp-launch flight (§6.4) wears
+  // Blaze's orange too — it's the same airborne state, just not an ability
   if (player.abilityActive > 0 && car.ability) {
     player.sprite.setTint(
       car.ability.kind === 'charge' ? 0xffd24a
@@ -345,6 +359,8 @@ function updatePlayer(scene, local, dt) {
           : car.ability.kind === 'flight' ? 0xffb37a
             : 0x9adcf0
     );
+  } else if (player.rampFly > 0) {
+    player.sprite.setTint(0xffb37a);
   } else {
     player.sprite.clearTint();
   }
@@ -352,7 +368,12 @@ function updatePlayer(scene, local, dt) {
   // overloading of `phase` — the building pass, the damage immunity and the
   // scale/shadow ramp are flight-only, and silk's 0.45 alpha must not leak
   // into the flight visuals. The landing nudge fires the instant the arc ends.
-  const flying = player.abilityActive > 0 && car.ability && car.ability.kind === 'flight';
+  // Corner-jump ramp launch (§6.4) joins the same flag: sand immunity, the
+  // top-speed bonus, no brake slide / engine braking / handbrake drift,
+  // damage-free accel, FLIGHT_DRAG, no skids or dust, crash/spin immunity,
+  // phasing and the landing nudge all gate on it for free
+  const flying = (player.abilityActive > 0 && car.ability && car.ability.kind === 'flight')
+    || player.rampFly > 0;
   if (player.flying && !flying) resolveFlightLanding(scene, local, player);
   player.flying = flying;
   // SILK RIDE phase-through: walls stay solid, everything else is ignored.
@@ -462,7 +483,9 @@ function updatePlayer(scene, local, dt) {
     accel *= 1.4;
     player.boost = Math.max(0, player.boost - dt / 4);   // ~4s per full meter
   } else if (!boostHeld) {
-    player.boost = Math.min(1, player.boost + dt / 25);  // full recharge ~25s
+    // passive recharge — 25 s to a full meter by default; Mosey and Boulder
+    // carry a faster per-car boostRegen (seconds to full)
+    player.boost = Math.min(1, player.boost + dt / (car.boostRegen || 25));
   }
   player.boostActive = wantBoost;
   grip *= 1 - dmg * 0.28;
@@ -610,6 +633,37 @@ function updatePlayer(scene, local, dt) {
   }
   player.container.rotation = player.heading;
 
+  // CORNER-JUMP RAMP (§6.4): a grounded car rolling over a launch pad with
+  // speed flies off for RAMPS_FLY_DUR seconds in the direction it's already
+  // travelling — a momentum launch, no re-aim, and steering stays live
+  // (flying above gates the steering/brake paths). Per-car RAMPS_CD cooldown;
+  // AI traffic ignores ramps entirely. Walls stay solid (clampToWorld below);
+  // everything else is phased through while rampFly > 0
+  if (player.rampCd <= 0 && player.rampFly <= 0 && !player.flying && RAMPS) {
+    for (const r of RAMPS) {
+      const rdx = player.container.x - r.x;
+      const rdy = player.container.y - r.y;
+      if (rdx * rdx + rdy * rdy > RAMPS_HIT_R * RAMPS_HIT_R) continue;
+      const rampSpeed = Math.hypot(player.vx, player.vy);
+      if (rampSpeed <= RAMPS_MIN_SPEED) continue;
+      player.rampFly = RAMPS_FLY_DUR;
+      player.rampCd = RAMPS_CD;
+      // momentum kick: along the current heading, at least RAMPS_KICK_MIN —
+      // the pad adds speed but never picks the direction
+      const kick = Math.max(rampSpeed * RAMPS_KICK_MULT, RAMPS_KICK_MIN);
+      player.vx = Math.sin(player.heading) * kick;
+      player.vy = -Math.cos(player.heading) * kick;
+      // airborne for the rest of this frame too: the collision block below
+      // (and every damage path reading player.flying / player.phase) treats
+      // the car as above the road from the launch frame on
+      player.flying = true;
+      player.phase = true;
+      if (scene.showPopup) scene.showPopup('JUMP!', local.seat);
+      if (window.DustAudio && DustAudio.whoosh) DustAudio.whoosh();
+      break;
+    }
+  }
+
   // fuel burn
   if (!noFuel && (throttle !== 0 || speedAbs > 25)) {
     const burn = car.fuelDrain * dt * (0.25 + 0.75 * Math.abs(throttle) + 0.15 * (speedAbs / Math.max(1, maxSpeed)));
@@ -647,26 +701,37 @@ function updatePlayer(scene, local, dt) {
   // FLIGHT visuals (§9): the sprite scales 1 -> 1.25 -> 1 across the arc
   // (0.4 s climb, 2.2 s cruise, 0.4 s settle) and the ground shadow detaches,
   // shrinks and fades with altitude — scale + shadow separation sells
-  // altitude better than a tint alone
+  // altitude better than a tint alone. Blaze's 3 s ability arc and the 1.5 s
+  // ramp launch (§6.4) share the envelope, scaled to their own duration.
   if (flying) {
-    const t = car.ability.dur - player.abilityActive; // elapsed since takeoff
-    const lift = t < 0.4 ? t / 0.4
-      : t < car.ability.dur - 0.4 ? 1
-        : Math.max(0, (car.ability.dur - t) / 0.4);
+    const blazeFlight = car.ability && car.ability.kind === 'flight'
+      && player.abilityActive > 0;
+    const flyDur = blazeFlight ? car.ability.dur : RAMPS_FLY_DUR;
+    // elapsed since takeoff: Blaze's arc counts down abilityActive, the ramp
+    // flight counts down rampFly — both start at their duration
+    const t = Math.max(0, flyDur
+      - (blazeFlight ? player.abilityActive : player.rampFly));
+    const climb = Math.min(0.4, flyDur * 0.25);
+    const lift = t < climb ? t / climb
+      : t < flyDur - climb ? 1
+        : Math.max(0, (flyDur - t) / climb);
     player.sprite.setScale(CAR_BASE_SCALE * (1 + 0.25 * lift));
     // FLIGHT wings (§9): the baked skap wing pair rides under the sprite,
     // centred on the car (its geometry straddles the origin) so the tips
     // reach one car-width past the half-width body on each side — gone the
-    // instant the arc ends. A slow span pulse reads as a flap without
-    // moving the hitbox.
-    if (!player.wings && scene.textures.exists('blaze_wings')) {
-      player.wings = scene.add.image(0, 0, 'blaze_wings');
-      player.container.addAt(player.wings, 1); // between shadow and sprite
-    }
-    if (player.wings) {
-      player.wings.setVisible(true);
-      player.wings.setScale(
-        CAR_BASE_SCALE * (1 + Math.sin(t * 13) * 0.05), CAR_BASE_SCALE);
+    // instant the arc ends, and Blaze-only: a ramp launch is a jump, not a
+    // flight ability. A slow span pulse reads as a flap without moving the
+    // hitbox.
+    if (blazeFlight) {
+      if (!player.wings && scene.textures.exists('blaze_wings')) {
+        player.wings = scene.add.image(0, 0, 'blaze_wings');
+        player.container.addAt(player.wings, 1); // between shadow and sprite
+      }
+      if (player.wings) {
+        player.wings.setVisible(true);
+        player.wings.setScale(
+          CAR_BASE_SCALE * (1 + Math.sin(t * 13) * 0.05), CAR_BASE_SCALE);
+      }
     }
     // the shadow detaches: it keeps a fixed world-space offset (down-and-
     // right, as if lit from the upper left) while shrinking and fading with
@@ -1206,8 +1271,10 @@ function applyBlast(scene, x, y, byId, ownerLocal) {
     const active = p.abilityActive > 0;
     const kind = car.ability ? car.ability.kind : null;
     // cannon can't touch a charging Boulder, Comet's nitro i-frames block it
-    // too — only solid contact stops the charge — and a flying Blaze is over
-    // the top of everything (§9)
+    // too — only solid contact stops the charge — a flying Blaze is over
+    // the top of everything (§9) and a car airborne on a ramp launch too
+    // (§6.4)
+    if (p.rampFly > 0) continue;
     if (active && (kind === 'nitro' || kind === 'charge' || kind === 'flight')) continue;
     car.damage = Math.min(1, car.damage + 0.22);
     if (!(active && kind === 'silk')) {
@@ -1316,7 +1383,9 @@ function updateGustWind(scene, dt) {
       const p = l.player;
       const car = l.roster[l.current];
       // immunities (consistent with §6.6): the wind doesn't touch an active
-      // ability — nitro i-frames, mid-CHARGE, mid-SILK, mid-FLIGHT
+      // ability — nitro i-frames, mid-CHARGE, mid-SILK, mid-FLIGHT — nor a
+      // car airborne on a ramp launch (§6.4)
+      if (p.rampFly > 0) continue;
       if (p.abilityActive > 0 && car.ability) {
         const kind = car.ability.kind;
         if (kind === 'nitro' || kind === 'charge' || kind === 'silk' || kind === 'flight') continue;

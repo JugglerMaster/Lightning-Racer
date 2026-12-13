@@ -23,6 +23,7 @@
 //     services: { gas|mechanic|burger|fountain: {x, y, r, label}, ... },
 //     graph: { nodes: [{name, kind, goal, x, y}], edges: [{from, to, through}] },
 //     spawns: [{key, name, x, y, heading, cruise, wp}],
+//     ramps: [{x, y}],
 //     fountain: {x, y, r} | null }
 
 const LdtkExport = (() => {
@@ -74,6 +75,10 @@ const LdtkExport = (() => {
       field('key', 'String', 'car or parked_car texture key'),
       field('rotation', 'Float', 'radians'),
     ] });
+    ENT.Ramp = entityDef('Ramp', { pivot: [0.5, 0.5], color: '#b08050', fields: [
+      // no fields: a ramp is a point entity — the trigger radius, launch
+      // speed and flight time are constants in js/world.js
+    ] });
     ENT.InteractPoint = entityDef('InteractPoint', { pivot: [0.5, 0.5], color: '#4aa8c0', fields: [
       field('kind', 'String', 'gas|mechanic|burger|fountain'),
       field('label', 'String', 'interaction label'),
@@ -103,7 +108,7 @@ const LdtkExport = (() => {
   }
 
   const LAYER_IDS = [
-    'roads', 'gates', 'buildings', 'props', 'cars', 'services',
+    'roads', 'gates', 'ramps', 'buildings', 'props', 'cars', 'services',
     'roadgraph', 'traffic', 'misc',
   ];
 
@@ -157,6 +162,9 @@ const LdtkExport = (() => {
       layerEntities.gates.push(point(ENT.Gate, g.x, g.y, [
         ['kind', g.kind || 'checkpoint'], ['index', g.index || 0],
       ]));
+    }
+    for (const r of doc.ramps || []) {
+      layerEntities.ramps.push(point(ENT.Ramp, r.x, r.y, []));
     }
     for (const b of doc.buildings || []) {
       layerEntities.buildings.push(rect(ENT.Building, b.x, b.y, b.w, b.h, [

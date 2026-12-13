@@ -82,6 +82,7 @@ print(json.dumps({
     "wall": course.wall,
     "bands": course.bands,
     "ai_defs": course.ai_defs,
+    "ramps": course.ramps,
     "fountain": list(course.fountain),
     # false = that piece is the built-in fallback, not the parsed file
     "source": course.source,

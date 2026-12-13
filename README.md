@@ -132,7 +132,7 @@ fails the suite on drift):
 | --- | --- | --- |
 | **Comet** | fast, fragile, thirsty | **NITRO** — ~96px dash with i-frames (0.3s), `cd 6s` |
 | **Boulder** | slow, tough, low fuel | **CHARGE** — ~1s unstoppable burst (200% speed, steering only), `cd 7s` |
-| **Mosey** | balanced, sips fuel | **SILK RIDE** — 5s of drift speed retention, passes through objects, `cd 8s` |
+| **Mosey** | balanced, sips fuel | **SILK RIDE** — 5s of drift speed retention, passes through objects, near-invisible to other players, `cd 8s` |
 | **Ridge** | jeep, owns the sand | **CANNON** — 240px shell with a 40px blast, ~0.22 damage + knockback, `cd 6s` |
 | **Sparkle** | fast, gusty, light | **GUST** — 1.2s wind corridor ahead: +35% top speed, +50% accel, pushes cars |
 | **Blaze** | loose, loud, flies | **FLIGHT** — 3s airborne over cars and objects, immune to every damage path, `cd 7s` |

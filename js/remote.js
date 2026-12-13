@@ -55,6 +55,9 @@ function createRemoteManager(scene) {
       // network particles (§5 of PLAN.md): relayed cosmetic state + emission
       // timers; snapTimer suppresses effects right after a respawn teleport
       sk: false, dmg: 0, ab: false,
+      // airborne flag (§6.4 ramp launch + §9 flight): the state sync's `fly`
+      // bit — any car can be up there, not just Blaze
+      fly: false,
       dustTimer: 0, skidTimer: 0, smokeTimer: 0, snapTimer: 0,
       // DANCE (§14): the red roof lamp — lazy created on the first dance,
       // shown only while the mode is up (the update loop flips it at 4 Hz)
@@ -67,8 +70,10 @@ function createRemoteManager(scene) {
       // nose — the gold tint alone reads too subtle on the tan body against
       // sand, so the proxy carries the same blade the local car shows
       scoop: null,
-      // FLIGHT (§9): seconds flown on the proxy's own copy of Blaze's 3 s
-      // arc — the `ab` flag only marks the window, the proxy runs the ramp
+      // FLIGHT (§9 + §6.4 ramp): seconds flown on the proxy's own copy of
+      // the flight arc — the `fly` flag only marks the window, the proxy
+      // runs the ramp (0.4 s climb, cruise, 0.4 s settle, scaled to the
+      // car's own flight duration)
       flightT: 0,
     };
   }
@@ -120,6 +125,16 @@ function createRemoteManager(scene) {
     };
   }
 
+  // ability glow colours (§6.6): Boulder gold, Sparkle lavender, Blaze pale
+  // orange, everyone else (Mosey's silk, Comet's nitro) soft blue. Shared by
+  // the ab edge below and the fly landing restore
+  function abilityTint(carKey) {
+    return carKey === 'car_boulder' ? 0xffd24a
+      : carKey === 'car_sparkle' ? 0xd9b8ff
+        : carKey === 'car_blaze' ? 0xffb37a
+          : 0x9adcf0;
+  }
+
   function applyPlayer(info) {
     if (!info || typeof info.id !== 'string' || selfIds.has(info.id)) return;
     const nx = Number(info.x);
@@ -163,12 +178,7 @@ function createRemoteManager(scene) {
     if (abOn !== entity.ab) {
       entity.ab = abOn;
       if (abOn) {
-        entity.sprite.setTint(
-          entity.car === 'car_boulder' ? 0xffd24a
-            : entity.car === 'car_sparkle' ? 0xd9b8ff
-              : entity.car === 'car_blaze' ? 0xffb37a
-                : 0x9adcf0
-        );
+        entity.sprite.setTint(abilityTint(entity.car));
         // a remote Blaze takeoff starts the proxy's own copy of the 3 s arc
         if (entity.car === 'car_blaze') entity.flightT = 0;
         // §13: remote ability fire sounds, placed like crashes. Ridge's
@@ -186,9 +196,37 @@ function createRemoteManager(scene) {
         entity.sprite.clearTint();
       }
     }
-    // Mosey's silk ride (§6.6) makes the remote car see-through too, matching
-    // the local treatment in cars.js
-    entity.container.setAlpha(abOn && entity.car === 'car_mosey' ? 0.45 : 1);
+    // Mosey's silk ride (§6.6) makes the remote car a near-ghost for everyone
+    // else: the see-through treatment of cars.js, but far stronger — a
+    // barely-there 0.15 alpha shape with the blue glow/shimmer kept, so other
+    // players can still make him out but can't track him. His own seat still
+    // renders the softer local 0.45 silk.
+    entity.container.setAlpha(abOn && entity.car === 'car_mosey' ? 0.15 : 1);
+
+    // airborne flag (§6.4 ramp launch + §9 flight): the state sync carries
+    // the `fly` bit — any car can be up there, not just Blaze. A ramp-launch
+    // proxy wears the same pale orange as the local flier (unless an ability
+    // is already tinting it — the ability glow wins, as in cars.js) and the
+    // whoosh marks the launch. Blaze's ability flight already whooshed on
+    // its own ab edge above, so the two never double up
+    const flyOn = !!info.fly;
+    if (flyOn !== entity.fly) {
+      entity.fly = flyOn;
+      if (flyOn) {
+        entity.flightT = 0; // start the proxy's own copy of the flight arc
+        if (!(abOn && entity.car === 'car_blaze')) {
+          if (!entity.ab) entity.sprite.setTint(0xffb37a);
+          if (window.DustAudio) {
+            const opts = abilityOpts(entity);
+            if (opts) DustAudio.whoosh(opts);
+          }
+        }
+      } else if (entity.ab) {
+        // back on the ground with an ability still up (silk under a ramp
+        // flight, say): restore its glow
+        entity.sprite.setTint(abilityTint(entity.car));
+      }
+    }
   }
 
   function applyAi(info) {
@@ -381,27 +419,34 @@ function createRemoteManager(scene) {
       } else if (entity.scoop && entity.scoop.visible) {
         entity.scoop.setVisible(false);
       }
-      // FLIGHT (§9): a remote Blaze rides its own copy of the 3 s arc — the
-      // `ab` flag marks the window, flightT drives the same scale/shadow
-      // ramp the local car uses (0.4 s climb, 2.2 s cruise, 0.4 s settle)
-      if (entity.ab && entity.car === 'car_blaze') {
-        entity.flightT = Math.min(entity.flightT + dt, FLIGHT_DUR);
+      // FLIGHT (§9 + §6.4 ramp): a remote car with the `fly` bit up rides its
+      // own copy of the flight arc — flightT drives the same scale/shadow
+      // ramp the local car uses, scaled to the car's own flight duration
+      // (Blaze's 3 s ability arc, everyone else's 1.5 s ramp launch: climb,
+      // cruise, settle)
+      if (entity.fly) {
+        const dur = entity.car === 'car_blaze' ? FLIGHT_DUR : RAMPS_FLY_DUR;
+        entity.flightT = Math.min(entity.flightT + dt, dur);
         const t = entity.flightT;
-        const lift = t < 0.4 ? t / 0.4
-          : t < FLIGHT_DUR - 0.4 ? 1
-            : Math.max(0, (FLIGHT_DUR - t) / 0.4);
+        const climb = Math.min(0.4, dur * 0.25);
+        const lift = t < climb ? t / climb
+          : t < dur - climb ? 1
+            : Math.max(0, (dur - t) / climb);
         entity.sprite.setScale(CAR_BASE_SCALE * (1 + 0.25 * lift));
-        // FLIGHT wings (§9): the baked wing pair rides the proxy too — same
-        // lazy image + span-pulsing flap as the local car, gone the instant
-        // the ab flag drops
-        if (!entity.wings && scene.textures.exists('blaze_wings')) {
-          entity.wings = scene.add.image(0, 0, 'blaze_wings');
-          entity.container.addAt(entity.wings, 1); // between shadow and sprite
-        }
-        if (entity.wings) {
-          entity.wings.setVisible(true);
-          entity.wings.setScale(
-            CAR_BASE_SCALE * (1 + Math.sin(scene.state.elapsed * 13) * 0.05), CAR_BASE_SCALE);
+        // FLIGHT wings (§9): the baked wing pair rides the Blaze proxy too —
+        // same lazy image + span-pulsing flap as the local car, gone the
+        // instant the arc ends. Blaze-only: a ramp launch is a jump, not a
+        // flight ability
+        if (entity.car === 'car_blaze') {
+          if (!entity.wings && scene.textures.exists('blaze_wings')) {
+            entity.wings = scene.add.image(0, 0, 'blaze_wings');
+            entity.container.addAt(entity.wings, 1); // between shadow and sprite
+          }
+          if (entity.wings) {
+            entity.wings.setVisible(true);
+            entity.wings.setScale(
+              CAR_BASE_SCALE * (1 + Math.sin(scene.state.elapsed * 13) * 0.05), CAR_BASE_SCALE);
+          }
         }
         // shadow detaches with a fixed world-space offset (the proxy's
         // default alpha is 0.18, not the locals' 0.20)
@@ -517,9 +562,11 @@ function createRemoteManager(scene) {
   function playerBoxes() {
     return [...players.values()].map((p) => ({
       x: p.x, y: p.y, heading: p.heading, key: p.car,
-      // phasing ability active (SILK RIDE / FLIGHT) — other clients must not
-      // push themselves out of a phasing car the same way the server skips it
-      phasing: !!(p.ab && (p.car === 'car_mosey' || p.car === 'car_blaze')),
+      // phasing ability active (SILK RIDE / FLIGHT) or airborne on a ramp
+      // launch (§6.4) — other clients must not push themselves out of a
+      // phasing car the same way the server skips it
+      phasing: !!(p.ab && (p.car === 'car_mosey' || p.car === 'car_blaze'))
+        || !!p.fly,
     }));
   }
 

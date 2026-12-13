@@ -79,6 +79,23 @@ every agent uses different dev ports and never touches another's server.
 - **rAF throttling**: background tabs (and some unfocused setups) run the game
   loop at ~1 fps. Never assert with fixed `waitForTimeout` alone — poll with
   `waitForFunction`. Headless Playwright pages run rAF normally.
+- **Headless WebGL is slow on CPU-only boxes**: headless Chromium falls back
+  to SwiftShader (software GL), which rendered the game at ~12 fps here while
+  Canvas2D ran the same page at 60 fps — the scene logic itself costs <1 ms per
+  frame (measured with a preupdate/postupdate probe), so the rasterizer, not
+  the game, was the bottleneck and every timing probe flaked. Tests force the
+  Canvas path via `DUSTVALLEY_FORCE_CANVAS`: `server.py`'s index handler
+  injects `window.FORCE_CANVAS` when it's set (same test-hook convention as
+  `--dev`), `playwright.config.js` webServer.env + `tests/dedicated-server.js`
+  set it for their servers, and collision-probe's own static server injects
+  directly. Any new page-serving helper must honour the env var too. Real
+  users keep Phaser's AUTO (WebGL) default.
+- **Phaser's `delta` argument lies early in a page's life**: TimeStep clamps
+  delta to a single target frame (~16.7 ms) for the first `panicMax` (120)
+  frames after boot/focus/resume, so on a slow machine it reports 16.7 ms for
+  frames that really took 100+ ms. `main.js update()` measures wall time from
+  the raw rAF `time` argument instead — copy that pattern if a probe needs
+  honest sim time.
 - **No `/index.html` route**: `server.py` serves `/` and `/webgl-test.html`
   only. Health-check and `goto` URLs must be `/`.
 - **Console-error assertions** must ignore favicon 404s (and ideally any

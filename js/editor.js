@@ -33,7 +33,7 @@
     labels: true,
     showAiPath: true,
     showTextures: true,
-    layers: { bands: true, decor: true, graph: true, gates: true, spawns: true, services: true },
+    layers: { bands: true, decor: true, graph: true, gates: true, ramps: true, spawns: true, services: true },
     edgeFrom: null,       // pending edge source node (node tool flow)
     drag: null,           // {ent, kind, startWX, startWY, ox, oy, moved, items?}
     bandDrag: null,       // {x0, y0, x1, y1} rubber band while painting
@@ -317,6 +317,8 @@
       return false;
     }
     state.doc = draft.doc;
+    // drafts saved before the ramps layer landed have no ramp list
+    if (!Array.isArray(state.doc.ramps)) state.doc.ramps = [];
     const m = draft.meta && typeof draft.meta === 'object' ? draft.meta : {};
     state.meta = {
       id: String(m.id || ''), name: String(m.name || 'New Map'),
@@ -346,6 +348,7 @@
         { index: 0, kind: 'finish', x: 1200, y: 250 },
         { index: 1, kind: 'checkpoint', x: 2150, y: 800 },
       ],
+      ramps: [],
       buildings: [], props: [], cars: [],
       services: {
         fountain: { x: 1200, y: 800, r: 130, label: 'FOUNTAIN PLAZA' },
@@ -626,6 +629,25 @@
       ctx.stroke();
     }
 
+    // corner-jump ramps (§6.4): small dirt mounds with a tread ring — the
+    // in-game texture is 64x64 but the editor marker stays compact like the
+    // other point entities
+    if (state.layers.ramps) for (const r of doc.ramps) {
+      const isSel = state.sel && state.sel.kind === 'ramp' && state.sel.ref === r;
+      ctx.fillStyle = isSel ? '#e8c34a' : '#a8794a';
+      ctx.beginPath();
+      ctx.ellipse(r.x, r.y, line(10), line(8), 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#7a5530';
+      ctx.lineWidth = line(1.5);
+      ctx.stroke();
+      ctx.strokeStyle = '#8a6238';
+      ctx.lineWidth = line(1);
+      ctx.beginPath();
+      ctx.ellipse(r.x, r.y, line(6), line(5), 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
     // gates: diamonds, index label, finish flagged — plus the snapped
     // gantry preview. The game derives every line from the gate point alone
     // (js/gate-snap.js), so the preview shows exactly where a placed point
@@ -797,6 +819,11 @@
       for (const n of state.doc.graph.nodes) byName[n.name] = n;
       const a = byName[r.from], b = byName[r.to];
       if (a && b) { ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke(); }
+    } else if (sel.kind === 'ramp') {
+      // the mound marker is an ellipse, so the selection ring follows it
+      ctx.beginPath();
+      ctx.ellipse(r.x, r.y, line(13) + pad, line(11) + pad, 0, 0, Math.PI * 2);
+      ctx.stroke();
     } else if (sel.kind === 'fountain' || sel.kind === 'node' || sel.kind === 'spawn' ||
                sel.kind === 'prop' || sel.kind === 'car' || sel.kind === 'gate') {
       ctx.beginPath(); ctx.arc(r.x, r.y, line(16) + pad, 0, Math.PI * 2); ctx.stroke();
@@ -838,6 +865,7 @@
     const doc = state.doc;
     // point entities first (topmost by draw order, reversed)
     if (state.layers.gates) for (const g of doc.gates) if (near(g.x, g.y)) return { kind: 'gate', ref: g };
+    if (state.layers.ramps) for (const r of doc.ramps) if (near(r.x, r.y)) return { kind: 'ramp', ref: r };
     if (state.layers.graph) for (const n of doc.graph.nodes) if (near(n.x, n.y)) return { kind: 'node', ref: n };
     if (state.layers.spawns) for (const s of doc.spawns) if (near(s.x, s.y)) return { kind: 'spawn', ref: s };
     if (state.layers.services) for (const kind of Object.keys(doc.services)) {
@@ -983,6 +1011,10 @@
       for (const n of state.doc.graph.nodes) byName[n.name] = n;
       const a = byName[r.from], b = byName[r.to];
       if (a && b) { ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke(); }
+    } else if (hov.kind === 'ramp') {
+      ctx.beginPath();
+      ctx.ellipse(r.x, r.y, line(13) + pad, line(11) + pad, 0, 0, Math.PI * 2);
+      ctx.stroke();
     } else if (typeof r.x === 'number') {
       ctx.beginPath(); ctx.arc(r.x, r.y, line(14) + pad, 0, Math.PI * 2); ctx.stroke();
     }
@@ -1069,6 +1101,12 @@
       const g = { index: doc.gates.length, kind: doc.gates.length ? 'checkpoint' : 'finish', x, y };
       doc.gates.push(g);
       setSelection({ kind: 'gate', ref: g });
+    } else if (tool === 'ramp') {
+      // corner-jump launch pad (§6.4): a point entity like a gate — no
+      // rotation, the momentum launch flies along the car's own heading
+      const r = { x, y };
+      doc.ramps.push(r);
+      setSelection({ kind: 'ramp', ref: r });
     } else if (tool === 'node') {
       let i = 1;
       const names = new Set(doc.graph.nodes.map((n) => n.name));
@@ -1123,6 +1161,7 @@
       if (!ref || seen.has(ref)) continue;
       seen.add(ref);
       if (sel.kind === 'gate') { const i = doc.gates.indexOf(ref); if (i >= 0) doc.gates.splice(i, 1); }
+      else if (sel.kind === 'ramp') { const i = doc.ramps.indexOf(ref); if (i >= 0) doc.ramps.splice(i, 1); }
       else if (sel.kind === 'node') {
         const i = doc.graph.nodes.indexOf(ref);
         if (i >= 0) doc.graph.nodes.splice(i, 1);
@@ -1150,6 +1189,7 @@
     const doc = state.doc;
     switch (kind) {
       case 'gate': return doc.gates;
+      case 'ramp': return doc.ramps;
       case 'node': return doc.graph.nodes;
       case 'spawn': return doc.spawns;
       case 'prop': return doc.props;
@@ -1412,7 +1452,7 @@
       draw();
       return;
     }
-    if (['gate', 'node', 'spawn', 'service', 'fountain',
+    if (['gate', 'ramp', 'node', 'spawn', 'service', 'fountain',
       'building', 'prop', 'car'].includes(tool)) {
       placeAt(tool, wx, wy);
       return;
@@ -1688,7 +1728,7 @@
     }
     const toolKeys = { v: 'select', b: 'band', g: 'gate', n: 'node', e: 'edge',
       t: 'spawn', s: 'service', f: 'fountain', h: 'building', p: 'prop', c: 'car',
-      x: 'delete' };
+      j: 'ramp', x: 'delete' };
     const tool = toolKeys[e.key.toLowerCase()];
     if (tool) { setTool(tool); return; }
     if (e.key === 'Delete' || e.key === 'Backspace') { deleteSel(); return; }
@@ -1729,6 +1769,12 @@
       case 'gate': return [
         { key: 'kind', label: 'kind', type: 'select', options: ['finish', 'checkpoint', 'corner'], get: () => r.kind, set: (v) => { r.kind = v; } },
         { key: 'index', label: 'index', type: 'num', get: () => r.index, set: (v) => { r.index = v; } },
+        { key: 'x', label: 'x', type: 'num', get: () => r.x, set: (v) => { r.x = v; } },
+        { key: 'y', label: 'y', type: 'num', get: () => r.y, set: (v) => { r.y = v; } },
+      ];
+      case 'ramp': return [
+        // no kind/rotation: the pad is direction-agnostic (the launch keeps
+        // the car's heading) — position is the only knob
         { key: 'x', label: 'x', type: 'num', get: () => r.x, set: (v) => { r.x = v; } },
         { key: 'y', label: 'y', type: 'num', get: () => r.y, set: (v) => { r.y = v; } },
       ];
@@ -1952,6 +1998,7 @@
     const doc = state.doc;
     const hits = [];
     if (kind === 'gate') for (const g of doc.gates) hits.push({ kind: 'gate', ref: g });
+    else if (kind === 'ramp') for (const r of doc.ramps) hits.push({ kind: 'ramp', ref: r });
     else if (kind === 'spawn') for (const s of doc.spawns) hits.push({ kind: 'spawn', ref: s });
     else if (kind === 'prop') for (const p of doc.props) hits.push({ kind: 'prop', ref: p });
     else if (kind === 'building') for (const b of doc.buildings) hits.push({ kind: 'building', ref: b });
@@ -2443,6 +2490,8 @@
       const json = await res.json();
       const doc = window.DustLdk.parse(json);
       if (!doc) throw new Error('unparseable course file');
+      // course files written before the ramps layer landed parse without one
+      if (!Array.isArray(doc.ramps)) doc.ramps = [];
       state.doc = doc;
       state.meta = {
         id: entry.id,
@@ -2646,6 +2695,7 @@
   bindLayer('layerDecor', 'decor');
   bindLayer('layerGraph', 'graph');
   bindLayer('layerGates', 'gates');
+  bindLayer('layerRamps', 'ramps');
   bindLayer('layerSpawns', 'spawns');
   bindLayer('layerServices', 'services');
 
@@ -2705,7 +2755,7 @@
     const body = $('helpBody');
     body.textContent = '';
     const items = [
-      ['V', 'Select tool'], ['B', 'Paint band'], ['G', 'Place gate'], ['N', 'Node tool'], ['E', 'Edge tool'],
+      ['V', 'Select tool'], ['B', 'Paint band'], ['G', 'Place gate'], ['J', 'Place ramp'], ['N', 'Node tool'], ['E', 'Edge tool'],
       ['T', 'Traffic spawn'], ['S', 'Service marker'], ['F', 'Fountain'],
       ['Arrow keys', 'Nudge selection (1px)'], ['Shift + Arrow', 'Nudge selection (10px)'],
       ['Ctrl/Cmd + Z', 'Undo'], ['Ctrl/Cmd + Y / Shift+Z', 'Redo'],
@@ -2718,7 +2768,7 @@
       ['Shift + click', 'Add/remove from multi-selection'],
       ['Align/Distribute buttons', 'Batch-align selected items (2+/3+)'],
       ['Send back / Bring front', 'Reorder selected band/decor item'],
-      ['Layers checkboxes', 'Show/hide bands/decor/graph/gates/spawns/services'],
+      ['Layers checkboxes', 'Show/hide bands/decor/graph/gates/ramps/spawns/services'],
       ['Graph panel', 'Select loop/spurs/bad edges, reverse selected edge(s)'],
       ['Select type / Focus', 'Bulk-select entity type or focus current selection'],
       ['Graph inspector', 'Node/edge degree, loop membership and edge length'],

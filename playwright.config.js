@@ -33,6 +33,12 @@ module.exports = defineConfig({
     // AI fuel (see tests/fuel-probe.spec.js + server.py handle_aidev)
     command: 'python server.py --port 8124 --dev',
     url: 'http://127.0.0.1:8124/',
+    // DUSTVALLEY_FORCE_CANVAS makes server.py inject window.FORCE_CANVAS
+    // into the served page: headless SwiftShader renders Phaser's WebGL at
+    // ~12 fps on CPU-only boxes (Canvas2D: 60 fps), and that frame
+    // starvation is what makes the timing probes flake here. See server.py
+    // index() + tests/dedicated-server.js (same flag for private servers).
+    env: { DUSTVALLEY_FORCE_CANVAS: '1' },
     reuseExistingServer: !process.env.CI,
     timeout: 30000,
   },

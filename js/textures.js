@@ -111,6 +111,57 @@ function drawRock(ctx, w, h) {
   fill(ctx, w / 2 - 2, h / 2 - 2, 4, 3, '#8a7a68');
 }
 
+// ---- corner-jump ramp (launch pad, §6.4) ----
+// A dirt launch mound at the inside corner of the loop: a raised ellipse of
+// packed earth with concentric tread berms, lit from the upper left like
+// everything else. Direction-agnostic by design — the momentum launch flies
+// the car along its own heading, so the pad must not point anywhere (no
+// arrow). Drawn at prop depth 2, under every car.
+function drawRampMound(ctx, w, h) {
+  ctx.clearRect(0, 0, w, h);
+  const cx = w / 2, cy = h / 2;
+  // shadow skirt: a soft dark pool so the mound sits ON the sand
+  ctx.fillStyle = 'rgba(93, 64, 35, 0.4)';
+  ctx.beginPath();
+  ctx.ellipse(cx + 1, cy + 2, 30, 26, 0, 0, Math.PI * 2);
+  ctx.fill();
+  // mound base: packed earth a shade darker than the sand tile
+  ctx.fillStyle = '#a8794a';
+  ctx.beginPath();
+  ctx.ellipse(cx, cy, 28, 24, 0, 0, Math.PI * 2);
+  ctx.fill();
+  // a couple of rim lumps break up the perfect ellipse
+  ctx.beginPath();
+  ctx.ellipse(cx - 14, cy - 10, 12, 10, -0.4, 0, Math.PI * 2);
+  ctx.ellipse(cx + 13, cy + 9, 13, 11, 0.5, 0, Math.PI * 2);
+  ctx.fill();
+  // lit crown: lighter up-left, the slope falling away down-right
+  ctx.fillStyle = '#bd8f58';
+  ctx.beginPath();
+  ctx.ellipse(cx - 2, cy - 2, 21, 18, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#cfa267';
+  ctx.beginPath();
+  ctx.ellipse(cx - 4, cy - 4, 13, 11, 0, 0, Math.PI * 2);
+  ctx.fill();
+  // tread berms: concentric wheel ruts pressed into the slope, offset
+  // down-right so the light still reads as coming from above
+  ctx.strokeStyle = '#8a6238';
+  ctx.lineWidth = 2;
+  for (const r of [24, 18, 12]) {
+    ctx.beginPath();
+    ctx.ellipse(cx + 1, cy + 2, r, r * 0.85, 0, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  // grain flecks, clipped to the mound so nothing floats on the sand
+  ctx.save();
+  ctx.beginPath();
+  ctx.ellipse(cx, cy, 27, 23, 0, 0, Math.PI * 2);
+  ctx.clip();
+  speckles(ctx, w, h, ['#96683c', '#c99a5e', '#7a5530'], 26, 1);
+  ctx.restore();
+}
+
 // ---- car sprites (top-down) ----
 // Portrait silhouettes (22 wide x 36 long) so the long axis runs along travel
 // and the nose/tail are far apart. Forward is up (y = 0).
@@ -737,6 +788,11 @@ function generateTextures(game) {
   const { canvas: rock, ctx: rtk } = texCanvas(16, 16);
   drawRock(rtk, 16, 16);
   game.textures.addCanvas('rock', rock);
+
+  // corner-jump ramp (launch pad, §6.4)
+  const { canvas: ramp, ctx: rmp } = texCanvas(64, 64);
+  drawRampMound(rmp, 64, 64);
+  game.textures.addCanvas('ramp', ramp);
 
   // parked car
   const parkedBaked = bakedCarCanvas('parked_car');

@@ -4,10 +4,10 @@
 		"app": "LDtk",
 		"createdBy": "Lightning Racer tools/make-course-ldtk.mjs"
 	},
-	"iid": "course-iid-0101",
+	"iid": "course-iid-0104",
 	"jsonVersion": "1.3.0",
 	"worldLayout": "Free",
-	"nextUid": 119,
+	"nextUid": 121,
 	"defaultGridSize": 16,
 	"defaultEntityWidth": 32,
 	"defaultEntityHeight": 32,
@@ -43,41 +43,47 @@
 			{
 				"uid": 103,
 				"type": "Entities",
-				"identifier": "buildings",
+				"identifier": "ramps",
 				"gridSize": 16
 			},
 			{
 				"uid": 104,
 				"type": "Entities",
-				"identifier": "props",
+				"identifier": "buildings",
 				"gridSize": 16
 			},
 			{
 				"uid": 105,
 				"type": "Entities",
-				"identifier": "cars",
+				"identifier": "props",
 				"gridSize": 16
 			},
 			{
 				"uid": 106,
 				"type": "Entities",
-				"identifier": "services",
+				"identifier": "cars",
 				"gridSize": 16
 			},
 			{
 				"uid": 107,
 				"type": "Entities",
-				"identifier": "roadgraph",
+				"identifier": "services",
 				"gridSize": 16
 			},
 			{
 				"uid": 108,
 				"type": "Entities",
-				"identifier": "traffic",
+				"identifier": "roadgraph",
 				"gridSize": 16
 			},
 			{
 				"uid": 109,
+				"type": "Entities",
+				"identifier": "traffic",
+				"gridSize": 16
+			},
+			{
+				"uid": 110,
 				"type": "Entities",
 				"identifier": "misc",
 				"gridSize": 16
@@ -269,8 +275,23 @@
 				"showLabels": false
 			},
 			{
-				"identifier": "InteractPoint",
+				"identifier": "Ramp",
 				"uid": "2006",
+				"fieldDefs": [],
+				"resizableX": false,
+				"resizableY": false,
+				"width": 32,
+				"height": 32,
+				"pivotX": 0.5,
+				"pivotY": 0.5,
+				"color": "#b08050",
+				"tags": [],
+				"showName": false,
+				"showLabels": false
+			},
+			{
+				"identifier": "InteractPoint",
+				"uid": "2007",
 				"fieldDefs": [
 					{
 						"identifier": "kind",
@@ -310,7 +331,7 @@
 			},
 			{
 				"identifier": "RoadNode",
-				"uid": "2007",
+				"uid": "2008",
 				"fieldDefs": [
 					{
 						"identifier": "name",
@@ -350,7 +371,7 @@
 			},
 			{
 				"identifier": "RoadEdge",
-				"uid": "2008",
+				"uid": "2009",
 				"fieldDefs": [
 					{
 						"identifier": "from",
@@ -390,7 +411,7 @@
 			},
 			{
 				"identifier": "AiSpawn",
-				"uid": "2009",
+				"uid": "2010",
 				"fieldDefs": [
 					{
 						"identifier": "key",
@@ -446,7 +467,7 @@
 			},
 			{
 				"identifier": "Fountain",
-				"uid": "2010",
+				"uid": "2011",
 				"fieldDefs": [
 					{
 						"identifier": "radius",
@@ -473,7 +494,7 @@
 	"levels": [
 		{
 			"identifier": "DustValley",
-			"iid": "course-iid-0091",
+			"iid": "course-iid-0093",
 			"worldX": 0,
 			"worldY": 0,
 			"worldDepth": 0,
@@ -494,8 +515,8 @@
 				{
 					"__identifier": "roads",
 					"__type": "Entities",
-					"iid": "course-iid-0092",
-					"levelId": 110,
+					"iid": "course-iid-0094",
+					"levelId": 111,
 					"layerDefUid": 101,
 					"__cWid": 200,
 					"__cHei": 150,
@@ -973,8 +994,8 @@
 				{
 					"__identifier": "gates",
 					"__type": "Entities",
-					"iid": "course-iid-0093",
-					"levelId": 111,
+					"iid": "course-iid-0095",
+					"levelId": 112,
 					"layerDefUid": 102,
 					"__cWid": 200,
 					"__cHei": 150,
@@ -1063,13 +1084,13 @@
 							"__identifier": "Gate",
 							"px": [
 								2934,
-								1784
+								1484
 							],
 							"__worldX": 2934,
-							"__worldY": 1784,
+							"__worldY": 1484,
 							"__grid": [
 								183,
-								112
+								93
 							],
 							"__pivot": [
 								0.5,
@@ -1079,7 +1100,7 @@
 							"fieldInstances": [
 								{
 									"__identifier": "kind",
-									"__value": "corner",
+									"__value": "checkpoint",
 									"__type": "String",
 									"defUid": 1004
 								},
@@ -1098,13 +1119,13 @@
 							"defUid": 2002,
 							"__identifier": "Gate",
 							"px": [
-								1384,
+								2584,
 								1784
 							],
-							"__worldX": 1384,
+							"__worldX": 2584,
 							"__worldY": 1784,
 							"__grid": [
-								87,
+								162,
 								112
 							],
 							"__pivot": [
@@ -1134,6 +1155,42 @@
 							"defUid": 2002,
 							"__identifier": "Gate",
 							"px": [
+								1384,
+								1784
+							],
+							"__worldX": 1384,
+							"__worldY": 1784,
+							"__grid": [
+								87,
+								112
+							],
+							"__pivot": [
+								0.5,
+								0.5
+							],
+							"__tags": [],
+							"fieldInstances": [
+								{
+									"__identifier": "kind",
+									"__value": "checkpoint",
+									"__type": "String",
+									"defUid": 1004
+								},
+								{
+									"__identifier": "index",
+									"__value": 4,
+									"__type": "Int",
+									"defUid": 1005
+								}
+							],
+							"width": 32,
+							"height": 32
+						},
+						{
+							"iid": "course-iid-0017",
+							"defUid": 2002,
+							"__identifier": "Gate",
+							"px": [
 								334,
 								1784
 							],
@@ -1157,7 +1214,7 @@
 								},
 								{
 									"__identifier": "index",
-									"__value": 4,
+									"__value": 5,
 									"__type": "Int",
 									"defUid": 1005
 								}
@@ -1166,7 +1223,7 @@
 							"height": 32
 						},
 						{
-							"iid": "course-iid-0017",
+							"iid": "course-iid-0018",
 							"defUid": 2002,
 							"__identifier": "Gate",
 							"px": [
@@ -1193,7 +1250,7 @@
 								},
 								{
 									"__identifier": "index",
-									"__value": 5,
+									"__value": 6,
 									"__type": "Int",
 									"defUid": 1005
 								}
@@ -1204,10 +1261,10 @@
 					]
 				},
 				{
-					"__identifier": "buildings",
+					"__identifier": "ramps",
 					"__type": "Entities",
-					"iid": "course-iid-0094",
-					"levelId": 112,
+					"iid": "course-iid-0096",
+					"levelId": 113,
 					"layerDefUid": 103,
 					"__cWid": 200,
 					"__cHei": 150,
@@ -1219,7 +1276,47 @@
 					"seed": 0,
 					"entityInstances": [
 						{
-							"iid": "course-iid-0018",
+							"iid": "course-iid-0019",
+							"defUid": 2006,
+							"__identifier": "Ramp",
+							"px": [
+								2849,
+								1689
+							],
+							"__worldX": 2849,
+							"__worldY": 1689,
+							"__grid": [
+								178,
+								106
+							],
+							"__pivot": [
+								0.5,
+								0.5
+							],
+							"__tags": [],
+							"fieldInstances": [],
+							"width": 32,
+							"height": 32
+						}
+					]
+				},
+				{
+					"__identifier": "buildings",
+					"__type": "Entities",
+					"iid": "course-iid-0097",
+					"levelId": 114,
+					"layerDefUid": 104,
+					"__cWid": 200,
+					"__cHei": 150,
+					"__gridSize": 16,
+					"visible": true,
+					"opacity": 1,
+					"pxOffsetX": 0,
+					"pxOffsetY": 0,
+					"seed": 0,
+					"entityInstances": [
+						{
+							"iid": "course-iid-0020",
 							"defUid": 2003,
 							"__identifier": "Building",
 							"px": [
@@ -1273,7 +1370,7 @@
 							"height": 64
 						},
 						{
-							"iid": "course-iid-0019",
+							"iid": "course-iid-0021",
 							"defUid": 2003,
 							"__identifier": "Building",
 							"px": [
@@ -1327,7 +1424,7 @@
 							"height": 64
 						},
 						{
-							"iid": "course-iid-0020",
+							"iid": "course-iid-0022",
 							"defUid": 2003,
 							"__identifier": "Building",
 							"px": [
@@ -1381,7 +1478,7 @@
 							"height": 48
 						},
 						{
-							"iid": "course-iid-0021",
+							"iid": "course-iid-0023",
 							"defUid": 2003,
 							"__identifier": "Building",
 							"px": [
@@ -1435,7 +1532,7 @@
 							"height": 48
 						},
 						{
-							"iid": "course-iid-0022",
+							"iid": "course-iid-0024",
 							"defUid": 2003,
 							"__identifier": "Building",
 							"px": [
@@ -1489,7 +1586,7 @@
 							"height": 48
 						},
 						{
-							"iid": "course-iid-0023",
+							"iid": "course-iid-0025",
 							"defUid": 2003,
 							"__identifier": "Building",
 							"px": [
@@ -1543,7 +1640,7 @@
 							"height": 48
 						},
 						{
-							"iid": "course-iid-0024",
+							"iid": "course-iid-0026",
 							"defUid": 2003,
 							"__identifier": "Building",
 							"px": [
@@ -1597,7 +1694,7 @@
 							"height": 48
 						},
 						{
-							"iid": "course-iid-0025",
+							"iid": "course-iid-0027",
 							"defUid": 2003,
 							"__identifier": "Building",
 							"px": [
@@ -1655,9 +1752,9 @@
 				{
 					"__identifier": "props",
 					"__type": "Entities",
-					"iid": "course-iid-0095",
-					"levelId": 113,
-					"layerDefUid": 104,
+					"iid": "course-iid-0098",
+					"levelId": 115,
+					"layerDefUid": 105,
 					"__cWid": 200,
 					"__cHei": 150,
 					"__gridSize": 16,
@@ -1668,7 +1765,7 @@
 					"seed": 0,
 					"entityInstances": [
 						{
-							"iid": "course-iid-0026",
+							"iid": "course-iid-0028",
 							"defUid": 2004,
 							"__identifier": "Prop",
 							"px": [
@@ -1679,66 +1776,6 @@
 							"__worldY": 284,
 							"__grid": [
 								24,
-								18
-							],
-							"__pivot": [
-								0.5,
-								0.5
-							],
-							"__tags": [],
-							"fieldInstances": [
-								{
-									"__identifier": "key",
-									"__value": "cactus",
-									"__type": "String",
-									"defUid": 1011
-								}
-							],
-							"width": 32,
-							"height": 32
-						},
-						{
-							"iid": "course-iid-0027",
-							"defUid": 2004,
-							"__identifier": "Prop",
-							"px": [
-								484,
-								284
-							],
-							"__worldX": 484,
-							"__worldY": 284,
-							"__grid": [
-								30,
-								18
-							],
-							"__pivot": [
-								0.5,
-								0.5
-							],
-							"__tags": [],
-							"fieldInstances": [
-								{
-									"__identifier": "key",
-									"__value": "rock",
-									"__type": "String",
-									"defUid": 1011
-								}
-							],
-							"width": 32,
-							"height": 32
-						},
-						{
-							"iid": "course-iid-0028",
-							"defUid": 2004,
-							"__identifier": "Prop",
-							"px": [
-								2684,
-								284
-							],
-							"__worldX": 2684,
-							"__worldY": 284,
-							"__grid": [
-								168,
 								18
 							],
 							"__pivot": [
@@ -1762,6 +1799,66 @@
 							"defUid": 2004,
 							"__identifier": "Prop",
 							"px": [
+								484,
+								284
+							],
+							"__worldX": 484,
+							"__worldY": 284,
+							"__grid": [
+								30,
+								18
+							],
+							"__pivot": [
+								0.5,
+								0.5
+							],
+							"__tags": [],
+							"fieldInstances": [
+								{
+									"__identifier": "key",
+									"__value": "rock",
+									"__type": "String",
+									"defUid": 1011
+								}
+							],
+							"width": 32,
+							"height": 32
+						},
+						{
+							"iid": "course-iid-0030",
+							"defUid": 2004,
+							"__identifier": "Prop",
+							"px": [
+								2684,
+								284
+							],
+							"__worldX": 2684,
+							"__worldY": 284,
+							"__grid": [
+								168,
+								18
+							],
+							"__pivot": [
+								0.5,
+								0.5
+							],
+							"__tags": [],
+							"fieldInstances": [
+								{
+									"__identifier": "key",
+									"__value": "cactus",
+									"__type": "String",
+									"defUid": 1011
+								}
+							],
+							"width": 32,
+							"height": 32
+						},
+						{
+							"iid": "course-iid-0031",
+							"defUid": 2004,
+							"__identifier": "Prop",
+							"px": [
 								2784,
 								284
 							],
@@ -1788,7 +1885,7 @@
 							"height": 32
 						},
 						{
-							"iid": "course-iid-0030",
+							"iid": "course-iid-0032",
 							"defUid": 2004,
 							"__identifier": "Prop",
 							"px": [
@@ -1818,7 +1915,7 @@
 							"height": 32
 						},
 						{
-							"iid": "course-iid-0031",
+							"iid": "course-iid-0033",
 							"defUid": 2004,
 							"__identifier": "Prop",
 							"px": [
@@ -1848,7 +1945,7 @@
 							"height": 32
 						},
 						{
-							"iid": "course-iid-0032",
+							"iid": "course-iid-0034",
 							"defUid": 2004,
 							"__identifier": "Prop",
 							"px": [
@@ -1878,7 +1975,7 @@
 							"height": 32
 						},
 						{
-							"iid": "course-iid-0033",
+							"iid": "course-iid-0035",
 							"defUid": 2004,
 							"__identifier": "Prop",
 							"px": [
@@ -1908,7 +2005,7 @@
 							"height": 32
 						},
 						{
-							"iid": "course-iid-0034",
+							"iid": "course-iid-0036",
 							"defUid": 2004,
 							"__identifier": "Prop",
 							"px": [
@@ -1938,7 +2035,7 @@
 							"height": 32
 						},
 						{
-							"iid": "course-iid-0035",
+							"iid": "course-iid-0037",
 							"defUid": 2004,
 							"__identifier": "Prop",
 							"px": [
@@ -1968,7 +2065,7 @@
 							"height": 32
 						},
 						{
-							"iid": "course-iid-0036",
+							"iid": "course-iid-0038",
 							"defUid": 2004,
 							"__identifier": "Prop",
 							"px": [
@@ -1998,7 +2095,7 @@
 							"height": 32
 						},
 						{
-							"iid": "course-iid-0037",
+							"iid": "course-iid-0039",
 							"defUid": 2004,
 							"__identifier": "Prop",
 							"px": [
@@ -2028,7 +2125,7 @@
 							"height": 32
 						},
 						{
-							"iid": "course-iid-0038",
+							"iid": "course-iid-0040",
 							"defUid": 2004,
 							"__identifier": "Prop",
 							"px": [
@@ -2058,7 +2155,7 @@
 							"height": 32
 						},
 						{
-							"iid": "course-iid-0039",
+							"iid": "course-iid-0041",
 							"defUid": 2004,
 							"__identifier": "Prop",
 							"px": [
@@ -2088,7 +2185,7 @@
 							"height": 32
 						},
 						{
-							"iid": "course-iid-0040",
+							"iid": "course-iid-0042",
 							"defUid": 2004,
 							"__identifier": "Prop",
 							"px": [
@@ -2118,7 +2215,7 @@
 							"height": 32
 						},
 						{
-							"iid": "course-iid-0041",
+							"iid": "course-iid-0043",
 							"defUid": 2004,
 							"__identifier": "Prop",
 							"px": [
@@ -2148,7 +2245,7 @@
 							"height": 32
 						},
 						{
-							"iid": "course-iid-0042",
+							"iid": "course-iid-0044",
 							"defUid": 2004,
 							"__identifier": "Prop",
 							"px": [
@@ -2178,7 +2275,7 @@
 							"height": 32
 						},
 						{
-							"iid": "course-iid-0043",
+							"iid": "course-iid-0045",
 							"defUid": 2004,
 							"__identifier": "Prop",
 							"px": [
@@ -2208,7 +2305,7 @@
 							"height": 32
 						},
 						{
-							"iid": "course-iid-0044",
+							"iid": "course-iid-0046",
 							"defUid": 2004,
 							"__identifier": "Prop",
 							"px": [
@@ -2238,7 +2335,7 @@
 							"height": 32
 						},
 						{
-							"iid": "course-iid-0045",
+							"iid": "course-iid-0047",
 							"defUid": 2004,
 							"__identifier": "Prop",
 							"px": [
@@ -2268,7 +2365,7 @@
 							"height": 32
 						},
 						{
-							"iid": "course-iid-0046",
+							"iid": "course-iid-0048",
 							"defUid": 2004,
 							"__identifier": "Prop",
 							"px": [
@@ -2298,7 +2395,7 @@
 							"height": 32
 						},
 						{
-							"iid": "course-iid-0047",
+							"iid": "course-iid-0049",
 							"defUid": 2004,
 							"__identifier": "Prop",
 							"px": [
@@ -2328,7 +2425,7 @@
 							"height": 32
 						},
 						{
-							"iid": "course-iid-0048",
+							"iid": "course-iid-0050",
 							"defUid": 2004,
 							"__identifier": "Prop",
 							"px": [
@@ -2358,7 +2455,7 @@
 							"height": 32
 						},
 						{
-							"iid": "course-iid-0049",
+							"iid": "course-iid-0051",
 							"defUid": 2004,
 							"__identifier": "Prop",
 							"px": [
@@ -2392,9 +2489,9 @@
 				{
 					"__identifier": "cars",
 					"__type": "Entities",
-					"iid": "course-iid-0096",
-					"levelId": 114,
-					"layerDefUid": 105,
+					"iid": "course-iid-0099",
+					"levelId": 116,
+					"layerDefUid": 106,
 					"__cWid": 200,
 					"__cHei": 150,
 					"__gridSize": 16,
@@ -2405,7 +2502,7 @@
 					"seed": 0,
 					"entityInstances": [
 						{
-							"iid": "course-iid-0050",
+							"iid": "course-iid-0052",
 							"defUid": 2005,
 							"__identifier": "ParkedCar",
 							"px": [
@@ -2441,7 +2538,7 @@
 							"height": 32
 						},
 						{
-							"iid": "course-iid-0051",
+							"iid": "course-iid-0053",
 							"defUid": 2005,
 							"__identifier": "ParkedCar",
 							"px": [
@@ -2477,7 +2574,7 @@
 							"height": 32
 						},
 						{
-							"iid": "course-iid-0052",
+							"iid": "course-iid-0054",
 							"defUid": 2005,
 							"__identifier": "ParkedCar",
 							"px": [
@@ -2513,7 +2610,7 @@
 							"height": 32
 						},
 						{
-							"iid": "course-iid-0053",
+							"iid": "course-iid-0055",
 							"defUid": 2005,
 							"__identifier": "ParkedCar",
 							"px": [
@@ -2549,7 +2646,7 @@
 							"height": 32
 						},
 						{
-							"iid": "course-iid-0054",
+							"iid": "course-iid-0056",
 							"defUid": 2005,
 							"__identifier": "ParkedCar",
 							"px": [
@@ -2585,7 +2682,7 @@
 							"height": 32
 						},
 						{
-							"iid": "course-iid-0055",
+							"iid": "course-iid-0057",
 							"defUid": 2005,
 							"__identifier": "ParkedCar",
 							"px": [
@@ -2621,7 +2718,7 @@
 							"height": 32
 						},
 						{
-							"iid": "course-iid-0056",
+							"iid": "course-iid-0058",
 							"defUid": 2005,
 							"__identifier": "ParkedCar",
 							"px": [
@@ -2657,7 +2754,7 @@
 							"height": 32
 						},
 						{
-							"iid": "course-iid-0057",
+							"iid": "course-iid-0059",
 							"defUid": 2005,
 							"__identifier": "ParkedCar",
 							"px": [
@@ -2693,7 +2790,7 @@
 							"height": 32
 						},
 						{
-							"iid": "course-iid-0058",
+							"iid": "course-iid-0060",
 							"defUid": 2005,
 							"__identifier": "ParkedCar",
 							"px": [
@@ -2729,7 +2826,7 @@
 							"height": 32
 						},
 						{
-							"iid": "course-iid-0059",
+							"iid": "course-iid-0061",
 							"defUid": 2005,
 							"__identifier": "ParkedCar",
 							"px": [
@@ -2769,9 +2866,9 @@
 				{
 					"__identifier": "services",
 					"__type": "Entities",
-					"iid": "course-iid-0097",
-					"levelId": 115,
-					"layerDefUid": 106,
+					"iid": "course-iid-0100",
+					"levelId": 117,
+					"layerDefUid": 107,
 					"__cWid": 200,
 					"__cHei": 150,
 					"__gridSize": 16,
@@ -2782,8 +2879,8 @@
 					"seed": 0,
 					"entityInstances": [
 						{
-							"iid": "course-iid-0060",
-							"defUid": 2006,
+							"iid": "course-iid-0062",
+							"defUid": 2007,
 							"__identifier": "InteractPoint",
 							"px": [
 								1284,
@@ -2824,8 +2921,8 @@
 							"height": 32
 						},
 						{
-							"iid": "course-iid-0061",
-							"defUid": 2006,
+							"iid": "course-iid-0063",
+							"defUid": 2007,
 							"__identifier": "InteractPoint",
 							"px": [
 								1284,
@@ -2866,8 +2963,8 @@
 							"height": 32
 						},
 						{
-							"iid": "course-iid-0062",
-							"defUid": 2006,
+							"iid": "course-iid-0064",
+							"defUid": 2007,
 							"__identifier": "InteractPoint",
 							"px": [
 								2184,
@@ -2908,8 +3005,8 @@
 							"height": 32
 						},
 						{
-							"iid": "course-iid-0063",
-							"defUid": 2006,
+							"iid": "course-iid-0065",
+							"defUid": 2007,
 							"__identifier": "InteractPoint",
 							"px": [
 								1584,
@@ -2954,9 +3051,9 @@
 				{
 					"__identifier": "roadgraph",
 					"__type": "Entities",
-					"iid": "course-iid-0098",
-					"levelId": 116,
-					"layerDefUid": 107,
+					"iid": "course-iid-0101",
+					"levelId": 118,
+					"layerDefUid": 108,
 					"__cWid": 200,
 					"__cHei": 150,
 					"__gridSize": 16,
@@ -2967,8 +3064,8 @@
 					"seed": 0,
 					"entityInstances": [
 						{
-							"iid": "course-iid-0064",
-							"defUid": 2007,
+							"iid": "course-iid-0066",
+							"defUid": 2008,
 							"__identifier": "RoadNode",
 							"px": [
 								334,
@@ -3009,8 +3106,8 @@
 							"height": 32
 						},
 						{
-							"iid": "course-iid-0065",
-							"defUid": 2007,
+							"iid": "course-iid-0067",
+							"defUid": 2008,
 							"__identifier": "RoadNode",
 							"px": [
 								1284,
@@ -3051,8 +3148,8 @@
 							"height": 32
 						},
 						{
-							"iid": "course-iid-0066",
-							"defUid": 2007,
+							"iid": "course-iid-0068",
+							"defUid": 2008,
 							"__identifier": "RoadNode",
 							"px": [
 								2184,
@@ -3093,8 +3190,8 @@
 							"height": 32
 						},
 						{
-							"iid": "course-iid-0067",
-							"defUid": 2007,
+							"iid": "course-iid-0069",
+							"defUid": 2008,
 							"__identifier": "RoadNode",
 							"px": [
 								2934,
@@ -3135,8 +3232,8 @@
 							"height": 32
 						},
 						{
-							"iid": "course-iid-0068",
-							"defUid": 2007,
+							"iid": "course-iid-0070",
+							"defUid": 2008,
 							"__identifier": "RoadNode",
 							"px": [
 								2934,
@@ -3177,8 +3274,8 @@
 							"height": 32
 						},
 						{
-							"iid": "course-iid-0069",
-							"defUid": 2007,
+							"iid": "course-iid-0071",
+							"defUid": 2008,
 							"__identifier": "RoadNode",
 							"px": [
 								2934,
@@ -3219,8 +3316,8 @@
 							"height": 32
 						},
 						{
-							"iid": "course-iid-0070",
-							"defUid": 2007,
+							"iid": "course-iid-0072",
+							"defUid": 2008,
 							"__identifier": "RoadNode",
 							"px": [
 								1284,
@@ -3261,8 +3358,8 @@
 							"height": 32
 						},
 						{
-							"iid": "course-iid-0071",
-							"defUid": 2007,
+							"iid": "course-iid-0073",
+							"defUid": 2008,
 							"__identifier": "RoadNode",
 							"px": [
 								334,
@@ -3303,8 +3400,8 @@
 							"height": 32
 						},
 						{
-							"iid": "course-iid-0072",
-							"defUid": 2007,
+							"iid": "course-iid-0074",
+							"defUid": 2008,
 							"__identifier": "RoadNode",
 							"px": [
 								334,
@@ -3345,8 +3442,8 @@
 							"height": 32
 						},
 						{
-							"iid": "course-iid-0073",
-							"defUid": 2007,
+							"iid": "course-iid-0075",
+							"defUid": 2008,
 							"__identifier": "RoadNode",
 							"px": [
 								1284,
@@ -3387,8 +3484,8 @@
 							"height": 32
 						},
 						{
-							"iid": "course-iid-0074",
-							"defUid": 2007,
+							"iid": "course-iid-0076",
+							"defUid": 2008,
 							"__identifier": "RoadNode",
 							"px": [
 								1284,
@@ -3429,8 +3526,8 @@
 							"height": 32
 						},
 						{
-							"iid": "course-iid-0075",
-							"defUid": 2008,
+							"iid": "course-iid-0077",
+							"defUid": 2009,
 							"__identifier": "RoadEdge",
 							"px": [
 								809,
@@ -3471,8 +3568,8 @@
 							"height": 32
 						},
 						{
-							"iid": "course-iid-0076",
-							"defUid": 2008,
+							"iid": "course-iid-0078",
+							"defUid": 2009,
 							"__identifier": "RoadEdge",
 							"px": [
 								1734,
@@ -3513,8 +3610,8 @@
 							"height": 32
 						},
 						{
-							"iid": "course-iid-0077",
-							"defUid": 2008,
+							"iid": "course-iid-0079",
+							"defUid": 2009,
 							"__identifier": "RoadEdge",
 							"px": [
 								2559,
@@ -3555,8 +3652,8 @@
 							"height": 32
 						},
 						{
-							"iid": "course-iid-0078",
-							"defUid": 2008,
+							"iid": "course-iid-0080",
+							"defUid": 2009,
 							"__identifier": "RoadEdge",
 							"px": [
 								2934,
@@ -3597,8 +3694,8 @@
 							"height": 32
 						},
 						{
-							"iid": "course-iid-0079",
-							"defUid": 2008,
+							"iid": "course-iid-0081",
+							"defUid": 2009,
 							"__identifier": "RoadEdge",
 							"px": [
 								2934,
@@ -3639,8 +3736,8 @@
 							"height": 32
 						},
 						{
-							"iid": "course-iid-0080",
-							"defUid": 2008,
+							"iid": "course-iid-0082",
+							"defUid": 2009,
 							"__identifier": "RoadEdge",
 							"px": [
 								2109,
@@ -3681,8 +3778,8 @@
 							"height": 32
 						},
 						{
-							"iid": "course-iid-0081",
-							"defUid": 2008,
+							"iid": "course-iid-0083",
+							"defUid": 2009,
 							"__identifier": "RoadEdge",
 							"px": [
 								809,
@@ -3723,8 +3820,8 @@
 							"height": 32
 						},
 						{
-							"iid": "course-iid-0082",
-							"defUid": 2008,
+							"iid": "course-iid-0084",
+							"defUid": 2009,
 							"__identifier": "RoadEdge",
 							"px": [
 								334,
@@ -3765,8 +3862,8 @@
 							"height": 32
 						},
 						{
-							"iid": "course-iid-0083",
-							"defUid": 2008,
+							"iid": "course-iid-0085",
+							"defUid": 2009,
 							"__identifier": "RoadEdge",
 							"px": [
 								334,
@@ -3807,8 +3904,8 @@
 							"height": 32
 						},
 						{
-							"iid": "course-iid-0084",
-							"defUid": 2008,
+							"iid": "course-iid-0086",
+							"defUid": 2009,
 							"__identifier": "RoadEdge",
 							"px": [
 								1284,
@@ -3849,8 +3946,8 @@
 							"height": 32
 						},
 						{
-							"iid": "course-iid-0085",
-							"defUid": 2008,
+							"iid": "course-iid-0087",
+							"defUid": 2009,
 							"__identifier": "RoadEdge",
 							"px": [
 								1284,
@@ -3895,9 +3992,9 @@
 				{
 					"__identifier": "traffic",
 					"__type": "Entities",
-					"iid": "course-iid-0099",
-					"levelId": 117,
-					"layerDefUid": 108,
+					"iid": "course-iid-0102",
+					"levelId": 119,
+					"layerDefUid": 109,
 					"__cWid": 200,
 					"__cHei": 150,
 					"__gridSize": 16,
@@ -3908,8 +4005,8 @@
 					"seed": 0,
 					"entityInstances": [
 						{
-							"iid": "course-iid-0086",
-							"defUid": 2009,
+							"iid": "course-iid-0088",
+							"defUid": 2010,
 							"__identifier": "AiSpawn",
 							"px": [
 								884,
@@ -3962,8 +4059,8 @@
 							"height": 32
 						},
 						{
-							"iid": "course-iid-0087",
-							"defUid": 2009,
+							"iid": "course-iid-0089",
+							"defUid": 2010,
 							"__identifier": "AiSpawn",
 							"px": [
 								2934,
@@ -4016,8 +4113,8 @@
 							"height": 32
 						},
 						{
-							"iid": "course-iid-0088",
-							"defUid": 2009,
+							"iid": "course-iid-0090",
+							"defUid": 2010,
 							"__identifier": "AiSpawn",
 							"px": [
 								2484,
@@ -4070,8 +4167,8 @@
 							"height": 32
 						},
 						{
-							"iid": "course-iid-0089",
-							"defUid": 2009,
+							"iid": "course-iid-0091",
+							"defUid": 2010,
 							"__identifier": "AiSpawn",
 							"px": [
 								334,
@@ -4128,9 +4225,9 @@
 				{
 					"__identifier": "misc",
 					"__type": "Entities",
-					"iid": "course-iid-0100",
-					"levelId": 118,
-					"layerDefUid": 109,
+					"iid": "course-iid-0103",
+					"levelId": 120,
+					"layerDefUid": 110,
 					"__cWid": 200,
 					"__cHei": 150,
 					"__gridSize": 16,
@@ -4141,8 +4238,8 @@
 					"seed": 0,
 					"entityInstances": [
 						{
-							"iid": "course-iid-0090",
-							"defUid": 2010,
+							"iid": "course-iid-0092",
+							"defUid": 2011,
 							"__identifier": "Fountain",
 							"px": [
 								1584,

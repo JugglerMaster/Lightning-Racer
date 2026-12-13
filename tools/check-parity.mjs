@@ -292,6 +292,21 @@ function compare({ parsed, geometry, applied, error }, server) {
   }
   add('spawns', spawnProblems, `${cs.length} AI defs, ids a0..a${cs.length - 1}`);
 
+  // ---- corner-jump ramps: file order on both sides (client RAMPS vs server
+  // Course.ramps). The client launches cars off them; the server only relays
+  // the flight flag, so a divergence means one side launches where the other
+  // doesn't see the pads at all ----
+  const rampProblems = [];
+  const cr = geometry.RAMPS || [];
+  const sr = server.ramps || [];
+  if (cr.length !== sr.length) rampProblems.push(`count: client ${cr.length} vs server ${sr.length}`);
+  for (let i = 0; i < Math.min(cr.length, sr.length); i++) {
+    if (!close(cr[i].x, sr[i][0]) || !close(cr[i].y, sr[i][1])) {
+      rampProblems.push(`#${i}: client ${fmtPt([cr[i].x, cr[i].y])} vs server ${fmtPt(sr[i])}`);
+    }
+  }
+  add('ramps', rampProblems, `${cr.length} launch pads`);
+
   // ---- fountain gate: server FOUNTAIN_X/Y/R vs the client's services-layer
   // kind='fountain' InteractPoint — NOT the misc-layer visual basin ----
   const fountainProblems = [];
@@ -313,6 +328,7 @@ function compare({ parsed, geometry, applied, error }, server) {
   if (!server.source.course) sourceProblems.push('server fell back to built-in constants (_course_ldtk rejected the file)');
   if (!server.source.bands) sourceProblems.push('server ignored the roads layer (missing/incomplete ring) — built-in default bands in force');
   if (!server.source.spawns) sourceProblems.push('server ignored the traffic layer (no AiSpawn entities) — built-in default AI spawns in force');
+  if (!server.source.ramps) sourceProblems.push('server ignored the ramps layer (no Ramp entities) — built-in default ramps in force');
   if (!server.source.fountain) sourceProblems.push('server ignored the services fountain (missing/malformed) — built-in default plaza in force');
   add('sources', sourceProblems,
     sourceProblems.length ? 'fallbacks in force' : 'both sides read the file');

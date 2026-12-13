@@ -404,3 +404,108 @@ test('teleport, tune, refuel, repair, driver mode and pick-spot all land on the 
   // instead of hiding behind a timeout
   expect(pageErrors, 'the marshal page threw no uncaught errors').toEqual([]);
 });
+
+test('the open dock owns the keyboard and never rewrites typed coords', async () => {
+  await ensureDock(adminPage);
+
+  // capture follows the panel: expanded ⇒ captured, collapsed ⇒ released
+  await expect.poll(
+    () => adminPage.evaluate(() => window.DustKeys.keyboardCaptured),
+  ).toBe(true);
+
+  // a leak would move the marshal's own car underneath the panel. First put
+  // the car on a standstill: the command test above ends with teleport-to-me
+  // (the victim lands ON the marshal's car) and the separation push can
+  // leave it sliding when this test starts — a coasting car would blow the
+  // bound below for reasons that have nothing to do with the keyboard.
+  await adminPage.evaluate(() => {
+    const p = window.dustValley.scene.scenes[0].locals[0].player;
+    p.vx = 0;
+    p.vy = 0;
+    p.spin = 0;
+  });
+  await adminPage.waitForFunction(() => {
+    const p = window.dustValley.scene.scenes[0].locals[0].player;
+    const h = (window.__dockSettle = window.__dockSettle || []);
+    const now = performance.now();
+    h.push({ x: p.container.x, y: p.container.y, t: now });
+    // time-based retention (not a fixed sample count): at 60 fps 8 samples
+    // span only ~133 ms and a ">=250 ms window" can never close
+    while (h.length > 2 && h[0].t < now - 500) h.shift();
+    const a = h[0], b = h[h.length - 1];
+    return Math.hypot(b.x - a.x, b.y - a.y) < 1 && b.t - a.t >= 250;
+  }, null, { timeout: 8000 }).catch((e) => {
+    throw new Error("the marshal's car never comes to rest — something is "
+      + "pushing it (collision/prop overlap?) rather than the keyboard: "
+      + e.message);
+  });
+
+  const before = await adminPage.evaluate(TARGET_EXPR);
+  await adminPage.keyboard.down('ArrowUp');
+  await adminPage.waitForTimeout(700);
+  await adminPage.keyboard.up('ArrowUp');
+  const after = await adminPage.evaluate(TARGET_EXPR);
+  expect(Math.hypot(after.x - before.x, after.y - before.y),
+    'held drive keys do not reach the car while the dock is up').toBeLessThan(2);
+
+  // edge actions (mute) stay with the panel too
+  const muted0 = await adminPage.evaluate(() => window.DustAudio.muted);
+  await adminPage.keyboard.press('KeyM');
+  await adminPage.waitForTimeout(150);
+  expect(await adminPage.evaluate(() => window.DustAudio.muted),
+    'the mute key does not reach the game').toBe(muted0);
+
+  // collapse is the "give the keyboard back" gesture
+  await adminPage.click('#adCollapse');
+  await expect.poll(
+    () => adminPage.evaluate(() => window.DustKeys.keyboardCaptured),
+  ).toBe(false);
+  await adminPage.keyboard.press('KeyM');
+  await adminPage.waitForTimeout(150);
+  expect(await adminPage.evaluate(() => window.DustAudio.muted),
+    'mute works again once the dock is collapsed').toBe(!muted0);
+
+  await adminPage.click('#adTab');
+  await expect.poll(
+    () => adminPage.evaluate(() => window.DustKeys.keyboardCaptured),
+  ).toBe(true);
+
+  // the live x/y sync must not rewrite coordinates the marshal typed, even
+  // after focus leaves the field (a click elsewhere in the panel)
+  const row = adminPage.locator('.ad-prow').first();
+  await row.locator('.ad-pname').click();
+  const live = await adminPage.evaluate(() => {
+    const l = window.dustValley.scene.scenes[0].locals[0];
+    return {
+      x: Math.round(l.player.container.x),
+      y: Math.round(l.player.container.y),
+    };
+  });
+  const tx = live.x === 4321 ? 1234 : 4321;
+  const ty = live.y === 765 ? 567 : 765;
+  await adminPage.fill('#adX', String(tx));
+  await adminPage.fill('#adY', String(ty));
+  await adminPage.click('#adTargetName');
+  await adminPage.waitForTimeout(900); // two live-gauge ticks
+  await expect(adminPage.locator('#adX'), 'typed x survives the live sync').
+    toHaveValue(String(tx));
+  await expect(adminPage.locator('#adY'), 'typed y survives the live sync').
+    toHaveValue(String(ty));
+
+  // a mouse-clicked command button releases focus, so the next SPACE (boost)
+  // can't re-fire it — the "click REFUEL, then refuel again" accident
+  await adminPage.evaluate(() => {
+    window.__probeAcks = [];
+    window.DustNet.on('admin-message', (m) => window.__probeAcks.push(m));
+  });
+  await row.locator('button[data-cmd="refuel"]').click();
+  await adminPage.waitForTimeout(400);
+  const refuels = () => adminPage.evaluate(() =>
+    window.__probeAcks.filter((a) => a.action === 'refuel').length);
+  expect(await refuels(), 'the click sends one refuel').toBe(1);
+  expect(await adminPage.evaluate(() => document.activeElement.tagName),
+    'the command button does not keep focus').not.toBe('BUTTON');
+  await adminPage.keyboard.press('Space');
+  await adminPage.waitForTimeout(500);
+  expect(await refuels(), 'SPACE does not re-fire the refuel').toBe(1);
+});

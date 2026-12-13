@@ -44,7 +44,11 @@ async function startDedicatedServer(port, env) {
     cwd: ROOT,
     stdio: 'ignore',
     windowsHide: true,
-    env: Object.assign({}, process.env, env || {}),
+    // DUSTVALLEY_FORCE_CANVAS: same test-only Canvas2D forcing as the suite
+    // server (playwright.config.js webServer.env) — private worlds need it
+    // too, or their pages render at SwiftShader's ~12 fps.
+    env: Object.assign({}, process.env,
+      { DUSTVALLEY_FORCE_CANVAS: '1' }, env || {}),
   });
   // swallow spawn/exit errors — the readiness poll below reports failures
   proc.on('error', () => {});

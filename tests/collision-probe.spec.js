@@ -70,6 +70,15 @@ function startStaticServer(port) {
         res.end('not found');
         return;
       }
+      if (urlPath === '/index.html') {
+        // test-only Canvas2D forcing — same hook as server.py's index():
+        // headless SwiftShader renders Phaser's WebGL at ~12 fps on
+        // CPU-only boxes, which starves every timing probe (60 fps on
+        // Canvas2D). See playwright.config.js webServer.env.
+        data = Buffer.from(data.toString().replace(
+          '<head>',
+          '<head>\n  <script>window.FORCE_CANVAS = true;</script>'));
+      }
       res.writeHead(200, {
         'Content-Type': MIME[path.extname(file).toLowerCase()] || 'application/octet-stream',
       });

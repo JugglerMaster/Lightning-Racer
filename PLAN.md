@@ -410,6 +410,10 @@ beat-up engine look the same from any seat.
   ~2 fps and the `dt` clamp (~0.05 s) makes the sim run ~0.1× — probes must
   step `scene.update()` manually; steering alone doesn't accumulate `lat`
   (the car orbits), handbrake + steer is the reliable drift trigger.
+  (2026-12-13 update: the sim now tracks wall clock — `update()` measures
+  wall time from the raw rAF timestamp and substeps ≤ 0.05 s — and headless
+  pages run 60 fps on the test-forced Canvas2D path, so manual stepping is
+  no longer needed; the steering/handbrake notes still hold. See TOOLING.md.)
 - Deferred (not v1, see "Optional later"): wall-crash relay, out-of-fuel smoke
   for remotes, boost flames, brake lights.
 
@@ -1918,6 +1922,109 @@ has something to chase.
 
 ---
 
+## 20. Corner jump ramp — the Dust Valley shortcut `[x]`
+
+The inside corner of the bottom-right hairpin (~2865, 1705) is a dirt cut
+under the main ring road — the slow way around. A launch pad on the corner
+apex turns it into a jump shortcut: hit it at speed and the car flies for
+1.5 s straight over the dirt, rejoining the bottom road well past the corner.
+
+### Design
+
+- **Momentum launch, not an aimed jump.** No direction field — you fly off in
+  the heading you already had, and steering stays live for the whole arc
+  (adjust course to land on the bottom road). All cars can use the pad; AI
+  traffic ignores it.
+- **Trigger:** grounded car within 45 px of the ramp centre, speed > 40 px/s,
+  per-car 7 s cooldown ready, not already airborne. Launch kick: velocity set
+  to `max(speed × 1.3, 340)` px/s along the current heading.
+- **Flight:** a `rampFly = 1.5 s` timer reusing Blaze's FLIGHT machinery —
+  top speed × 1.3 (`FLIGHT_SPEED_BONUS`), `FLIGHT_DRAG` 0.18, terrain/damage
+  immunity, phases everything but walls. `player.flying` gains a second
+  source (`(abilityActive > 0 && flight) || rampFly > 0`), so the flight
+  visual envelope comes free — scale 1→1.25→1, detached shadow, pale orange
+  tint, whoosh (wings stay Blaze-only). Flight range ~500-680 px.
+- **Gate rework:** the old corner gate G2 (2950, 1800) is removed; the
+  shortcut is bracketed by two new straight-leg gates — A (2950, 1500) before
+  it on the right road, B (2600, 1800) after it on the bottom road. 7 gates,
+  renumbered, race stays clockwise. Airborne crossings count — the server's
+  gate test is geometric, no gate-logic change.
+- **Sync:** a `fly` bit in the state payload next to `ab` (pure visual relay):
+  the server stores `Player.fly` and skips player↔player and player↔AI
+  contact while set (mirroring the `PHASING_CARS` branches) — flyers aren't
+  shoved by traffic and are untaggable/non-taggers in tag mode. Remote
+  proxies run the same duration-agnostic flight arc for any car; `ab` stays
+  ability-only.
+- **Model:** a direction-agnostic baked dirt launch mound (`js/textures.js`,
+  ~64×64, tread lines, no arrow — an arrow would lie about a momentum
+  launch), rendered at prop depth 2 under cars. No minimap marker.
+- **Editor:** a dedicated `ramps` layer + toggle, the ramp tool on key **J**
+  (point entity, no rotation), full round-trip through the LDtk pipeline.
+
+### Build sketch (as built)
+
+1. `assets/courses/dust-valley.ldtk`: new gate set + `ramps` layer
+   (regenerated via `tools/make-course-ldtk.mjs` / `js/ldtk-export.js`);
+   parity green (`tools/check-parity.mjs` compares ramps client/server).
+2. `js/world.js`: `RAMPS_*` constants (hit radius 45, min speed 40, fly 1.5 s,
+   cd 7 s, kick ×1.3 min 340) + `applyCourse` wiring; `js/ldtk.js` +
+   `server.py` parse the layer.
+3. `js/cars.js`: `rampFly` state, trigger/kick/cooldown, unified `flying`
+   flag, `JUMP!` popup + whoosh; the trigger also sets `flying`/`phase` for
+   the launch frame's collision pass.
+4. `js/textures.js` `drawRampMound()` bake + `js/main.js` render at depth 2.
+5. `js/net.js` `fly` bit; `server.py` `fly` relay + contact/tag exemptions;
+   `js/remote.js` any-car flight arc.
+6. `js/editor.js`: ramp tool + layer toggle + palette + hit/draw/prop rows.
+7. Tests: `tests/ramp-jump-probe.spec.js` (dedicated :8238, two tabs) —
+   launch kick + `JUMP!`/whoosh, the 1.5 s arc with live steering, the 7 s
+   cooldown (blocked then re-arming), AI ignoring the pad, and the server
+   crediting an airborne gate-B crossing in a real race.
+
+---
+
+## 21. Balance pass — Mosey's ghost ride + car speeds `[x]`
+
+Two user-driven tweaks after §20 shipped.
+
+### Mosey — SILK RIDE goes ghost
+
+On activation the remote proxy drops to a **barely-there 0.15 alpha** for
+other players (was 0.45): a faint shape with the blue glow and shimmer kept,
+so he's hard to track but not literally invisible. His own seat keeps the
+softer local 0.45 silk. All silk handling is unchanged — drift speed
+retention, full turn, phasing, cannon knockback immunity — and the ability
+kind stays `'silk'`, so the manifest-derived server logic (`PHASING_CARS`) is
+untouched. Client-side rendering only.
+
+### Car speeds — lift the slow tier
+
+Bumped the slower cars' `maxSpeed`; the cars whose ability already grants
+speed go up less (user rule) — Boulder then got an explicit user-set 300:
+
+| Car | Before | After | Ability vs speed |
+| --- | ------ | ----- | ---------------- |
+| Boulder | 250 | 300 | CHARGE bursts to 200% (user-set number) |
+| Mosey | 300 | 325 | SILK RIDE grants no speed |
+| Ridge | 310 | 330 | CANNON is offence — no speed |
+| Blaze | 315 | 330 | FLIGHT is traversal — up less |
+| Comet / Sparkle | 350 | 350 | top tier, both already fast + speed abilities |
+
+`maxSpeed` is client-only — the roster manifest carries no speeds and AI
+traffic cruises on its own values.
+
+### Fuel + boost regen
+
+- **Mosey** sips less still: `fuelDrain` 0.0042 → 0.0035, and his boost
+  meter recharges in **18 s** instead of the 25 s default.
+- **Boulder**'s boost meter recharges in **15 s**.
+- `boostRegen` is a new optional per-car ROSTER field (seconds to a full
+  meter, default 25) consumed in `updatePlayer`; the meter itself stays
+  client-side (the server only mirrors it for display). The manifest
+  carries `fuelDrain`, so it's regenerated after the Mosey change.
+
+---
+
 ## Build order
 
 1. ~~**0.1 boost**~~ — done (verified: browser probes + user driving test)
@@ -1961,6 +2068,10 @@ has something to chase.
 21. ~~**19 best-lap times**~~ — done (server-timed laps, per-car room records
     persisted to records.json, in-race lap line + results times/PB;
     dedicated :8246 probe)
+22. ~~**20 corner jump ramp**~~ — done (momentum launch over the Dust Valley
+    dirt cut, gate rework, ramp model + editor tool, `fly` sync bit;
+    dedicated :8238 probe)
+23. ~~**21 balance pass**~~ — done (Mosey ghost silk + slow-tier speed lifts)
 
 ## Verification checklist (per feature)
 

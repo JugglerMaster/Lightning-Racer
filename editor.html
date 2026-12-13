@@ -152,6 +152,7 @@
       <button class="tool" data-tool="select" type="button">Select <small>(V)</small></button>
       <button class="tool" data-tool="band" type="button">Band <small>(B)</small></button>
       <button class="tool" data-tool="gate" type="button">Gate <small>(G)</small></button>
+      <button class="tool" data-tool="ramp" type="button">Ramp <small>(J)</small></button>
       <button class="tool" data-tool="node" type="button">Node <small>(N)</small></button>
       <button class="tool" data-tool="edge" type="button">Edge <small>(E)</small></button>
       <button class="tool" data-tool="spawn" type="button">Spawn <small>(T)</small></button>
@@ -221,6 +222,7 @@
       <label class="opt"><input id="layerDecor" type="checkbox" checked> decor</label>
       <label class="opt"><input id="layerGraph" type="checkbox" checked> graph</label>
       <label class="opt"><input id="layerGates" type="checkbox" checked> gates</label>
+      <label class="opt"><input id="layerRamps" type="checkbox" checked> ramps</label>
       <label class="opt"><input id="layerSpawns" type="checkbox" checked> spawns</label>
       <label class="opt"><input id="layerServices" type="checkbox" checked> services</label>
       <hr>
@@ -246,6 +248,7 @@
         <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;">
           <select id="selectType" style="font-size:11px;padding:2px 4px;max-width:140px;">
             <option value="gate">gates</option>
+            <option value="ramp">ramps</option>
             <option value="spawn">spawns</option>
             <option value="prop">props</option>
             <option value="building">buildings</option>

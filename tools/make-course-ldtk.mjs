@@ -46,7 +46,9 @@ const { buildProject } = vm.runInNewContext('LdtkExport', ctx);
 
 // ---- build the course document from the constants (the shape js/ldtk.js
 // parse() produces — see js/ldtk-export.js for the contract) ----
-const GATE_KINDS = ['finish', 'corner', 'corner', 'checkpoint', 'corner', 'corner'];
+// Kind per gate, kept in sync with the RACE_GATES table in js/world.js
+// (corner = on a bend of the loop, checkpoint = straight run).
+const GATE_KINDS = ['finish', 'corner', 'checkpoint', 'checkpoint', 'checkpoint', 'corner', 'corner'];
 
 const doc = {
   world: { width: W.WORLD.width, height: W.WORLD.height, wall: W.WORLD.wall },
@@ -58,6 +60,7 @@ const doc = {
   services: {},
   graph: { nodes: [], edges: [] },
   spawns: [],
+  ramps: W.RAMPS.map((r) => ({ x: r.x, y: r.y })),
   fountain: { x: W.FOUNTAIN.x, y: W.FOUNTAIN.y, r: W.FOUNTAIN.r },
 };
 for (const key of ['top', 'bottom', 'left', 'right']) {

@@ -63,11 +63,21 @@ function roadBands() {
     .concat(DRIVEWAYS, FOUNTAIN_ROAD);
 }
 
-// Race course gates (§6.4): the existing dirt loop, clockwise, 6 gates.
+// Race course gates (§6.4): the existing dirt loop, clockwise, 7 gates.
+// G2 (2950, 1500) and G3 (2600, 1800) bracket the Dust Valley corner-jump
+// shortcut (js/cars.js RAMPS): the corner ramp launches cars over the dirt
+// under the right/bottom corner, so the checkpoint that used to sit at the
+// corner apex (2950, 1800) moves ahead of the launch (G2, on the right road)
+// and a second one lands after it (G3, on the bottom road). Airborne gate
+// crossings count — the server's gate logic is geometric — so the shortcut
+// can't skip the count.
 let RACE_GATES = [
   { x: 1400, y: 400, kind: 'finish' },  // G0 finish / start
   { x: 2950, y: 400, kind: 'checkpoint' },
-  { x: 2950, y: 1800, kind: 'checkpoint' },
+  // before the corner-jump ramp: the right road north of the launch
+  { x: 2950, y: 1500, kind: 'checkpoint' },
+  // after the corner-jump ramp: the bottom road past the landing zone
+  { x: 2600, y: 1800, kind: 'checkpoint' },
   // clear of the fountain spur mouth (1550..1650) and the mechanic driveway
   // (1250..1350): the snapped line lands on the unbroken bottom rim between
   // the two mouths, so the gantry posts never block either mouth
@@ -75,6 +85,24 @@ let RACE_GATES = [
   { x: 350,  y: 1800, kind: 'checkpoint' },
   { x: 350,  y: 400, kind: 'checkpoint' },
 ];
+
+// Corner-jump ramps (§6.4): launch pads on the sand at the inside corner of
+// the loop. A grounded car within RAMPS_HIT_R of a ramp centre, moving faster
+// than RAMPS_MIN_SPEED, gets launched: velocity scaled along the current
+// heading, 1.5 s of flight (momentum only — no re-aim), steering live, then a
+// soft landing. AI traffic ignores ramps. Coordinates are tunable in the map
+// editor; the ramp texture is baked in js/textures.js (key 'ramp').
+let RAMPS = [
+  { x: 2865, y: 1705 }, // inside corner apex: right road x 2900..3000, bottom
+                        // road y 1750..1850 — the 45 px hitbox reaches both
+                        // road edges, so either approach line fires it
+];
+const RAMPS_HIT_R = 45;   // px — trigger radius from the ramp centre
+const RAMPS_MIN_SPEED = 40; // px/s — below this the car just rolls over
+const RAMPS_FLY_DUR = 1.5; // s of flight
+const RAMPS_CD = 7;       // s per-car cooldown between launches
+const RAMPS_KICK_MULT = 1.3; // launch speed = max(speed * this, RAMPS_KICK_MIN)
+const RAMPS_KICK_MIN = 340;  // px/s floor — a slow car still clears the corner
 
 // Course markings (§6.4 rework): each gate line is DERIVED from its point by
 // js/gate-snap.js — the endpoints snap to the outer edge line and the
@@ -323,6 +351,13 @@ function applyCourse(c) {
   const finishIdx = c.gates.findIndex((g) => g.kind === 'finish');
   if (finishIdx >= 0) FINISH_BAND = finishBandFor(GATE_LINES[finishIdx]);
 
+  // ramps layer: a file that carries it replaces the built-in ramp list; a
+  // file without it keeps the defaults above (an old course still boots,
+  // exactly like the roadgraph layer)
+  if (Array.isArray(c.ramps)) {
+    RAMPS = c.ramps.map((r) => ({ x: r.x, y: r.y }));
+  }
+
   BUILDINGS = c.buildings.map((b) => {
     const out = { key: b.key, x: b.x, y: b.y, w: b.w, h: b.h, label: b.label };
     if (b.refuel) out.refuel = true;
@@ -366,7 +401,7 @@ function world() {
   return {
     WORLD, ROAD, DRIVEWAYS, FOUNTAIN_ROAD, FOUNTAIN, BUILDINGS, INTERACT,
     RACE_GATES, GATE_LINES, GATE_POSTS, FINISH_BAND, PARKED_CARS, DESERT_PROPS,
-    AI_GRAPH, AI_WAYPOINTS, AI_SPAWN,
+    RAMPS, AI_GRAPH, AI_WAYPOINTS, AI_SPAWN,
     terrainAt, roadBands,
   };
 }

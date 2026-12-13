@@ -49,8 +49,30 @@
   let logLines = [];      // newest-last action log
   let toastTimer = null;
   let renderPending = false;
+  let coordsDirty = false; // marshal typed a spot — don't live-sync over it
 
   const net = () => window.DustNet;
+
+  // ---- keyboard ownership ----
+  // The lock and the dock sit over a live game loop. While either is up, the
+  // keyboard belongs to the panel: typing coordinates or pressing Space on a
+  // button must not steer, refuel or car-swap the marshal's own car. Capture
+  // is dropped when the dock is collapsed (= "give me back the car") or hidden.
+  function syncKeyboardCapture() {
+    if (!window.DustKeys) return;
+    const dockOpen = unlocked &&
+      !els.dock.classList.contains('hidden') &&
+      !els.dock.classList.contains('ad-collapsed');
+    const lockOpen = !els.lock.classList.contains('hidden');
+    if (dockOpen || lockOpen) DustKeys.holdKeyboard('marshal');
+    else DustKeys.releaseKeyboard('marshal');
+  }
+
+  // every show / hide / collapse goes through a class toggle, so one observer
+  // keeps the capture flag in step with the DOM instead of sprinkling calls
+  const visibilityObserver = new MutationObserver(syncKeyboardCapture);
+  visibilityObserver.observe(els.dock, { attributes: true, attributeFilter: ['class'] });
+  visibilityObserver.observe(els.lock, { attributes: true, attributeFilter: ['class'] });
 
   // player-controlled strings go through here before touching innerHTML
   function esc(s) {
@@ -182,8 +204,12 @@
     }
 
     // keep the detail section's coords in step with the target's live position
+    // — but only until the marshal types their own spot. Live-syncing over an
+    // edited field silently rewrote the destination (and, after a click away
+    // from the input, GO then teleported the target to its own position).
     const t = players.get(targetId);
-    if (t && document.activeElement !== els.x && document.activeElement !== els.y) {
+    if (t && !coordsDirty &&
+        document.activeElement !== els.x && document.activeElement !== els.y) {
       els.x.value = Math.round(Number(t.x) || 0);
       els.y.value = Math.round(Number(t.y) || 0);
     }
@@ -214,7 +240,11 @@
   els.players.addEventListener('click', (e) => {
     const btn = e.target.closest('button[data-cmd]');
     const row = e.target.closest('.ad-prow');
-    if (row) targetId = row.dataset.id;
+    if (row) {
+      // a new target re-arms the live x/y sync unless the marshal had typed coords
+      if (row.dataset.id !== targetId) coordsDirty = false;
+      targetId = row.dataset.id;
+    }
     render();
     if (!btn || !row) return;
     const id = row.dataset.id;
@@ -224,6 +254,11 @@
     }
     cmdFor(id, cmd);
   });
+
+  // typed coordinates win over the live position until a teleport lands
+  for (const field of [els.x, els.y]) {
+    field.addEventListener('input', () => { coordsDirty = true; });
+  }
 
   els.go.addEventListener('click', () => {
     if (!targetId) { addLog('pick a target first', true); return; }
@@ -367,8 +402,13 @@
     if (!(e.ctrlKey && e.shiftKey && e.code === 'KeyL')) return;
     const tag = (e.target && e.target.tagName) || '';
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-    if (!unlocked) openLock();
-    else {
+    if (!unlocked) {
+      openLock();
+    } else if (!els.dock.classList.contains('hidden') &&
+               !els.dock.classList.contains('ad-collapsed')) {
+      // already up: collapse it and hand the keyboard back to the car
+      els.dock.classList.add('ad-collapsed');
+    } else {
       els.dock.classList.remove('hidden');
       els.dock.classList.remove('ad-collapsed');
       applyDockPos();
@@ -383,6 +423,15 @@
   });
   els.collapse.addEventListener('click', () => {
     els.dock.classList.add('ad-collapsed');
+  });
+
+  // A command button that keeps keyboard focus re-fires on the next Space or
+  // Enter — the classic accident: click REFUEL, then press Space to boost and
+  // refuel the same car again. Mouse clicks release focus; keyboard users
+  // (Tab + Enter) still keep it and can operate the panel without a mouse.
+  els.dock.addEventListener('click', (e) => {
+    const btn = e.target.closest('button');
+    if (btn) btn.blur();
   });
 
   // ---- movable panel: drag by the header, position persisted ----
@@ -487,6 +536,10 @@
           render();
         } else {
           addLog(msg.action + ' → ' + nameOf(msg.target));
+          // a teleport landed: resume tracking the target's live position
+          if (msg.action === 'teleport' && msg.target === targetId) {
+            coordsDirty = false;
+          }
         }
         return;
       }

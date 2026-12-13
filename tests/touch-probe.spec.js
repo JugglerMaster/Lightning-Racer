@@ -264,8 +264,19 @@ test('two-finger and gesture events are cancelled before the zoom applies', asyn
 
     // double-tap guard: two same-spot taps within the window, the second is
     // the zoom attempt — cancelled; a later, distant tap is not
+    // The double-tap guard measures its gap with performance.now() at
+    // dispatch time and its window is 350 ms — but setTimeout callbacks
+    // stretch past that window when the main thread is starved (slow
+    // hardware), so the second tap would read as a fresh one. Busy-wait
+    // instead: the gap stays real no matter how the scheduler behaves.
+    // (The 400 ms wait below only needs to be a minimum — a stretched
+    // setTimeout can only widen it, never break it.)
+    const busyWait = (ms) => {
+      const end = performance.now() + ms;
+      while (performance.now() < end) { /* spin */ }
+    };
     const firstTap = fire('touchend', [], t1);
-    await new Promise((r) => setTimeout(r, 100));
+    busyWait(100);
     const secondTap = fire('touchend', [], t1);
     await new Promise((r) => setTimeout(r, 400));
     const farTap = fire('touchend', [], [mkTouch(3)]);

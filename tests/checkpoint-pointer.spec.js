@@ -153,6 +153,10 @@ test('checkpoint pointer: arrow tracks the next gate, hides near it, returns aft
     },
     null, { timeout: 40000 },
   );
+  // tRace: this tab's GO observation — the server broadcasts "go" and flips
+  // phase in the same instant it presets last_gate_at, so this is the closest
+  // client-side proxy for the server's GO clock (phase-3's gap wait needs it)
+  const tRace = Date.now();
   await rival.waitForFunction(
     () => {
       const s = window.dustValley.scene.scenes[0];
@@ -214,6 +218,18 @@ test('checkpoint pointer: arrow tracks the next gate, hides near it, returns aft
   // 100 px clear of the AI patrol path (x = 2950) — so the relayed segment
   // (2950, 295) -> (2850, 650) crosses G1 at ~73% of its span and the
   // server credits the pass.
+  //
+  // But the server's GATE_MIN_GAP (1.2 s, server.py _tick_race) also gates
+  // the FIRST pass: GO presets every racer's last_gate_at, and a crossing
+  // relayed inside the gap is skipped. A teleport leaves the car standing
+  // still afterwards, so the skipped segment is the only crossing it ever
+  // makes — the wait would then time out with no credit ever coming (measured:
+  // teleport at GO+1.0 s never credits, at GO+4.3 s credits in 44 ms). The
+  // settle + phase-2 overhead lands the teleport ~1.0 s after GO — right on
+  // the boundary, which is why this probe flipped from passing to failing
+  // once the Canvas2D speedup shrank the overhead. Wait the gap out first.
+  const gapLeft = 1600 - (Date.now() - tRace);
+  if (gapLeft > 0) await page.waitForTimeout(gapLeft);
   await placeCar(page, 2850, 650);
   await page.waitForFunction(
     () => {
@@ -228,13 +244,13 @@ test('checkpoint pointer: arrow tracks the next gate, hides near it, returns aft
   expect(st.gate).toBe(2);
   expect(st.visible, 'arrow returns after passing').toBe(true);
   expect(st.textVisible).toBe(true);
-  // gate 2 is the bottom-right corner: the car sits ~1150 px above it, so
-  // the bearing is ~south. The target is the gate POINT (y 1800), not the
-  // snapped line's midpoint (y ~1778.75) — the 21 px gap is what the +-3 px
-  // window pins (main.js updateRaceFx aims at RACE_GATES[gi])
+  // gate 2 is the pre-ramp checkpoint on the right road (2950, 1500): the car
+  // sits ~850 px above it, so the bearing is ~south. The target is the gate
+  // POINT, not the snapped line's midpoint — main.js updateRaceFx aims at
+  // RACE_GATES[gi], which the +-3 px window pins
   const wantAng3 = Math.atan2(st.gateY - st.carY, st.gateX - st.carX);
   expect(angleDiff(st.rotation, wantAng3), 'rotation tracks gate 2').toBeLessThan(0.05);
-  expect(Math.abs(st.gateY - st.carY - 1150), 'gate 2 is ~1150 px below').toBeLessThan(3);
+  expect(Math.abs(st.gateY - st.carY - 850), 'gate 2 is ~850 px below').toBeLessThan(3);
   const wantDist3 = Math.hypot(st.gateX - st.carX, st.gateY - st.carY);
   expect(Math.abs(Number(st.text) - Math.round(wantDist3)), 'distance readout matches').toBeLessThanOrEqual(2);
 

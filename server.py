@@ -130,11 +130,11 @@ CRASH_RADIUS = 650
 # ---- fountain plaza modes (§6 of PLAN.md) ----
 # Fallback plaza gate; a course file's services layer overrides it when present.
 FOUNTAIN_X, FOUNTAIN_Y, FOUNTAIN_R = 1600, 1200, 130
-# the dirt loop, clockwise — gate 0 is the finish / start line. G3 sits at
+# the dirt loop, clockwise — gate 0 is the finish / start line. G4 sits at
 # (1400, 1800) on the unbroken bottom rim between the mechanic driveway mouth
 # (1250..1350) and the fountain spur mouth (1550..1650), so its gantry posts
 # never block either mouth. Mirrors js/world.js RACE_GATES.
-_RACE_GATES_DEFAULT = [(1400, 400), (2950, 400), (2950, 1800), (1400, 1800), (350, 1800), (350, 400)]
+_RACE_GATES_DEFAULT = [(1400, 400), (2950, 400), (2950, 1500), (2600, 1800), (1400, 1800), (350, 1800), (350, 400)]
 LAPS = 3
 GATE_MIN_GAP = 1.2      # seconds — anti-teleport sanity between gate passes
 STAGE_TIMEOUT = 20.0    # seconds to fill the grid before the countdown runs
@@ -557,7 +557,7 @@ def _course_ldtk(path):
     """Read course geometry from one course file — the same file the client
     boots from (see js/ldtk.js and tools/make-course-ldtk.mjs). Entity centres
     are px + size/2 (point entities pivot at 0.5). Returns
-    (gates, graph, w, h, wall, bands, spawns, fountain) or None on any
+    (gates, graph, w, h, wall, bands, spawns, ramps, fountain) or None on any
     problem, in which case the built-in constants stay in force for the course. graph
     is the roadgraph layer's {nodes, edges} or None when the layer is missing
     or empty (the caller then keeps the built-in default graph); an INVALID
@@ -566,13 +566,17 @@ def _course_ldtk(path):
     than falling back. bands is None when the roads layer is missing, empty
     or lacks a full ring — the caller then keeps _ROAD_BANDS_DEFAULT. spawns
     is the traffic layer's AiSpawn entities in file order (empty when the
-    layer has none); the caller then keeps _AI_DEFS_DEFAULT. fountain is the
+    layer has none); the caller then keeps _AI_DEFS_DEFAULT. ramps is the
+    ramps layer's Ramp entities in file order (empty when the layer has none)
+    — the client launches cars off them; the server only relays the flight
+    flag and ignores the ramps themselves. fountain is the
     services layer's kind='fountain' InteractPoint as (x, y, radius) or None
     when missing or malformed; the caller then keeps FOUNTAIN_X/Y/R."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         level = data["levels"][0]
-        gates, bands, spawns = [], [], []
+        gates, bands, spawns, ramps = [], [], [], []
+        ramps_seen = False
         graph = {"nodes": [], "edges": []}
         fountain = None
         for layer in level.get("layerInstances", []):
@@ -584,6 +588,14 @@ def _course_ldtk(path):
                 cy = inst["px"][1] + inst["height"] / 2
                 if name == "gates":
                     gates.append((vals.get("index", 0), cx, cy))
+                elif name == "ramps":
+                    # point entities, pivot 0.5, no fields: a launch pad on
+                    # the sand (js/world.js RAMPS). ramps_seen tracks whether
+                    # the layer was present at all — an empty layer means the
+                    # map genuinely has no ramps, a missing one means the file
+                    # predates the feature (the caller keeps its defaults)
+                    ramps_seen = True
+                    ramps.append((cx, cy))
                 elif name == "traffic":
                     kind = inst.get("__identifier")
                     if kind == "AiSpawn":
@@ -671,6 +683,7 @@ def _course_ldtk(path):
             wall,
             bands or None,
             spawns,
+            ramps if ramps_seen else None,
             fountain,
         )
     except Exception as exc:  # missing/corrupt file: keep the defaults
@@ -1128,11 +1141,12 @@ class Course:
         self.bands = [b[:4] for b in self.band_full]
         self.ai_defs = _AI_DEFS_DEFAULT
         self.fountain = (FOUNTAIN_X, FOUNTAIN_Y, FOUNTAIN_R)
+        self.ramps = []
         self.source = {"course": False, "bands": False,
-                       "spawns": False, "fountain": False}
+                       "spawns": False, "ramps": False, "fountain": False}
         parsed = _course_ldtk(COURSES_DIR / self.file)
         if parsed:
-            gates, graph, w, h, wall, bands, spawns, fountain = parsed
+            gates, graph, w, h, wall, bands, spawns, ramps, fountain = parsed
             self.gates = list(gates)
             self.w, self.h, self.wall = w, h, wall
             self.source["course"] = True
@@ -1143,6 +1157,11 @@ class Course:
             if spawns:
                 self.ai_defs = _ldtk_ai_defs(spawns)
                 self.source["spawns"] = True
+            if ramps is not None:
+                # the ramps layer was present (empty = a map with no ramps;
+                # missing = an old file whose defaults stay in force)
+                self.ramps = list(ramps)
+                self.source["ramps"] = True
             if fountain:
                 # take the parsed gate only when it is complete and its radius
                 # coerces cleanly (the field may serialize as int or float);
@@ -1392,7 +1411,7 @@ def crash_car_key(car) -> str:
 class Player:
     __slots__ = (
         "id", "name", "car", "slot", "ws", "x", "y", "heading", "vx", "vy",
-        "joined", "bump_ready", "hit_ready", "sk", "dmg", "ab",
+        "joined", "bump_ready", "hit_ready", "sk", "dmg", "ab", "fly",
         "pos", "gate", "lap", "fin", "ft", "arrived", "last_gate_at",
         "px", "py",
         # §19 best laps: lap clock origin, per-race lap times (ms), PB flag
@@ -1431,6 +1450,10 @@ class Player:
         # ability flag (§6.6): 1 while an ability effect is active — the tag
         # logic refuses swaps involving a charging Boulder
         self.ab = False
+        # corner-jump ramp flight flag (§6.4): 1 while the client says the car
+        # is airborne (ramp launch or flight ability) — a pure visual relay
+        # for remote cars plus the phasing exemption below
+        self.fly = False
         # fountain mode state (§6.2-6.5), refreshed every tick while racing
         self.pos = 0          # live race position (1-based), 0 when not racing
         self.gate = 0         # index of the next gate to pass
@@ -1461,6 +1484,7 @@ class Player:
             "sk": 1 if self.sk else 0,
             "dmg": round(self.dmg, 2),
             "ab": 1 if self.ab else 0,
+            "fly": 1 if self.fly else 0,
             # marshal dock gauges (§16): client-relayed fuel / boost mirrors
             # (fuel isn't a secret — the roster shows it to every player)
             "fu": round(self.fuel, 2),
@@ -2360,9 +2384,12 @@ class Game:
         p = self.players.get(hit)
         if p is None or not p.joined or hit == self.it:
             return
-        # exemptions: a charging Boulder plows through (no capture), and a
-        # phasing car never made contact in the first place
+        # exemptions: a charging Boulder plows through (no capture), a
+        # phasing car never made contact in the first place, and a car
+        # airborne on a ramp launch can't be tagged either
         if p.ab and (p.car == "car_boulder" or p.car in PHASING_CARS):
+            return
+        if p.fly:
             return
         old_it = self.it
         self.it = hit
@@ -2394,6 +2421,10 @@ class Game:
         player.sk = bool(data.get("sk"))
         player.dmg = clamp(number(data.get("dmg"), player.dmg), 0.0, 1.0)
         player.ab = bool(data.get("ab"))
+        # corner-jump ramp flight flag (§6.4): pure visual relay — the client
+        # says whether this car is airborne; the server only echoes it to the
+        # other seats and exempts fliers from contacts (see resolve_contacts)
+        player.fly = bool(data.get("fly"))
         # marshal dock gauges (§16): mirrors relayed by the owning client;
         # the admin panel's set commands write here and relay the result back
         player.fuel = clamp(number(data.get("fu"), player.fuel), 0.0, 1.0)
@@ -2910,9 +2941,11 @@ class Game:
                 # no bump/hit/spin relay. The client already skips seat-vs-seat
                 # collisions while phasing, but online this loop was the last
                 # contact authority: its shove + bump relay dragged the silk car
-                # out of every player it tried to phase through.
+                # out of every player it tried to phase through. Ramp-flying
+                # cars phase too — they're above the road, not on it.
                 if (first.ab and first.car in PHASING_CARS) \
-                        or (second.ab and second.car in PHASING_CARS):
+                        or (second.ab and second.car in PHASING_CARS) \
+                        or first.fly or second.fly:
                     continue
                 depth = math.hypot(mtv[0], mtv[1])
                 ux = mtv[0] / depth
@@ -3013,8 +3046,8 @@ class Game:
             # events. Online the server is the only collision authority for
             # AI cars (the client skips traffic collisions while multiplayer),
             # so without this check a silk/flight car gets shoved out of
-            # every car it tries to phase through.
-            if player.ab and player.car in PHASING_CARS:
+            # every car it tries to phase through. Ramp-flying cars phase too.
+            if (player.ab and player.car in PHASING_CARS) or player.fly:
                 continue
             boulder_charging = player.ab and player.car == "car_boulder"
             for ai in self.ai:
@@ -3161,7 +3194,17 @@ async def no_cache_js(request, handler):
 
 
 async def index(request):
-    return web.FileResponse(BASE / "index.html")
+    html = (BASE / "index.html").read_text()
+    if os.environ.get("DUSTVALLEY_FORCE_CANVAS"):
+        # Test-only hook (same convention as --dev): headless SwiftShader
+        # makes Phaser's WebGL path ~5x slower than Canvas2D on CPU-only
+        # boxes (measured 88 ms vs 17 ms per frame at identical scene load),
+        # and that frame starvation is what drags the timing probes into
+        # flakiness. Real users keep Phaser's AUTO (WebGL) default.
+        html = html.replace(
+            "<head>",
+            "<head>\n  <script>window.FORCE_CANVAS = true;</script>", 1)
+    return web.Response(text=html, content_type="text/html")
 
 
 async def editor_page(request):
