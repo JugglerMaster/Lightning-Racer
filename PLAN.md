@@ -2201,6 +2201,49 @@ can still see his car while phasing.
 
 ---
 
+## 26. Sparkle's GUST throws — blow-away on first cloud contact `[x]`
+
+User request: touching the GUST cloud area should **throw players away** —
+not the gentle sustained shove §7 shipped.
+
+### What changed
+
+- **`js/cars.js` (updateGustWind):** the first cloud touch inside a window
+  now lands a one-shot **GUST_BLOW 900 px/s** impulse on top of the sustained
+  wind, on the same decaying gkx/gky field the cannon knock uses — a
+  stationary car launches at ~860 px/s and slides **~280 px** down the lane
+  (8× the cannon's 34 px knock), clearing the 175 px corridor reach in ~0.2 s
+  before the tail decays. A per-player **gustBlown** flag re-arms when the car
+  leaves the line or no Sparkle window is up anywhere (the early-return sweep),
+  so a re-entering car — or the next window — throws again. The loop is now
+  per-victim across all sources, so two overlapping windows can't double-reset
+  the flag.
+- **GUST_KMAX 330 → 1100:** the old wind cap would have eaten the blow on the
+  very next frame. The sustained equilibrium (ACC/3.5 ≈ 257) is unchanged; the
+  cap now only ever binds on dt spikes / pile-ups.
+- **`server.py` mirror:** AI_GUST_BLOW 900 + AI_GUST_KMAX 1100, the same
+  first-contact blow and re-arm (`gustBlown` on the AI dict, cleared when the
+  car is out of every line or no window is up), added at spawn.
+- **Unchanged:** every immunity (nitro i-frames / mid-CHARGE / mid-SILK /
+  mid-FLIGHT / ramp flight), the shooter self-skip, the corridor math, the
+  +35 %/+50 % surge, and the no-damage rule.
+
+### Verification
+
+- `tests/gust-probe.spec.js` re-aimed: the victim's gk spikes past 700 on the
+  first touch (the sustained wind alone plateaus near 184), the slide holds
+  past 200 px (~280 measured), the blown flag fires and clears after the
+  window; the synthetic phase adds the corridor-exit re-arm, the window-close
+  sweep and a re-entry re-throw, with the control blow measured at ~999 over
+  eight frames.
+- Throwaway two-tab trace: the flag fires ~160 ms after the window opens, gk
+  jumps 0 → 859 in one frame, and the car clears the reach in ~0.2 s before
+  the tail decays; a synthetic unit sweep (blow magnitude, no double blow,
+  re-arm ×3) passes end to end.
+- `node --check` + `py_compile`; suite green at workers=4.
+
+---
+
 ## Build order
 
 1. ~~**0.1 boost**~~ — done (verified: browser probes + user driving test)

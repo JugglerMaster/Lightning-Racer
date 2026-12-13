@@ -173,7 +173,12 @@ AI_GUST_REACH = 175      # px ahead of Sparkle's centre: past the cloud's 128
                          # px visual so its far end still takes a real push
 AI_GUST_HALF_W = 34      # half the corridor width (68 px across ≈ three cars)
 AI_GUST_ACC = 900        # peak push acceleration at the nose, px/s² on kx/ky
-AI_GUST_KMAX = 330       # wind-speed cap on the kx/ky field, px/s
+AI_GUST_KMAX = 1100      # safety ceiling on the kx field, px/s — must clear the
+                         # §26 blow plus a few frames of wind build-up (the wind
+                         # equilibrium is AI_GUST_ACC/3.5 ≈ 257, so this only
+                         # ever binds on dt spikes / pile-ups)
+AI_GUST_BLOW = 900       # §26 one-shot throw on first cloud contact: the AI is
+                         # flung ~AI_GUST_BLOW/3.5 ≈ 260 px down the lane
 
 
 def _gust_scale(sx, sy, heading, x, y):
@@ -1526,6 +1531,10 @@ class Game:
                 # every tick, so a plain impulse there would be overwritten)
                 "kx": 0.0,
                 "ky": 0.0,
+                # §26 gust blow-away: one-shot "touched the cloud" flag,
+                # re-arms when the car leaves the corridor or the last window
+                # closes (update_ai)
+                "gustBlown": False,
                 # Boulder spin-out (§6.6): seconds left of the whip + direction
                 "spin": 0.0,
                 "spin_dir": 1,
@@ -2442,6 +2451,11 @@ class Game:
             (p.x, p.y, p.heading) for p in players
             if p.car == "car_sparkle" and p.ab
         ]
+        if not gust_sources:
+            # no Sparkle window up: every blow flag re-arms, so the next
+            # window's first cloud touch throws again (§26)
+            for ai in self.ai:
+                ai["gustBlown"] = False
 
         for ai in self.ai:
             # ---- Boulder spin-out (§6.6): a car struck while a charging
@@ -2856,17 +2870,27 @@ class Game:
             ai["speed"] += (target - ai["speed"]) * min(1, dt * 2.5)
             ai["vx"] = math.sin(ai["heading"]) * ai["speed"]
             ai["vy"] = -math.cos(ai["heading"]) * ai["speed"]
-            # Sparkle gust wind (§7): every active Sparkle window blows this AI
-            # along the corridor — continuous acceleration onto the same
-            # decaying kx/ky field the cannon knock uses, clamped to the wind
-            # cap. Traffic has no ability so nothing is immune, and the shooter
-            # is a player, never an AI, so there's no self-push.
+            # Sparkle gust wind (§7) + blow-away (§26): every active Sparkle
+            # window blows this AI along the corridor — the first cloud touch
+            # lands a one-shot AI_GUST_BLOW throw, then continuous acceleration
+            # rides the same decaying kx/ky field the cannon knock uses,
+            # clamped to the wind cap. Traffic has no ability so nothing is
+            # immune, and the shooter is a player, never an AI, so there's no
+            # self-push.
+            blown_here = False
             for sx, sy, sh in gust_sources:
                 scale = _gust_scale(sx, sy, sh, ai["x"], ai["y"])
                 if not scale:
                     continue
                 hfx = math.sin(sh)
                 hfy = -math.cos(sh)
+                if not ai.get("gustBlown"):
+                    # §26: first touch of the cloud throws the car — a one-shot
+                    # impulse on top of the sustained wind
+                    ai["kx"] += hfx * AI_GUST_BLOW
+                    ai["ky"] += hfy * AI_GUST_BLOW
+                    ai["gustBlown"] = True
+                blown_here = True
                 kx = ai["kx"] + hfx * AI_GUST_ACC * scale * dt
                 ky = ai["ky"] + hfy * AI_GUST_ACC * scale * dt
                 mag = math.hypot(kx, ky)
@@ -2875,6 +2899,8 @@ class Game:
                     ky *= AI_GUST_KMAX / mag
                 ai["kx"] = kx
                 ai["ky"] = ky
+            if not blown_here:
+                ai["gustBlown"] = False  # out of every line: re-arm (§26)
             ai["x"] += (ai["vx"] + ai["kx"]) * dt
             ai["y"] += (ai["vy"] + ai["ky"]) * dt
             # cannon knock decays quickly; the AI steers itself back onto

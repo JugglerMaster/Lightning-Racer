@@ -60,7 +60,8 @@ const ROSTER = [
     // GUST (§7): a 1.2 s sustained wind corridor — +35% top speed, +50% accel,
     // no i-frames — blowing a car-sized cloud line ahead of the nose. Every
     // car inside the line takes a continuous forward push on the decaying gk
-    // field: a point-blank car slides ~170 px down the lane, never any damage
+    // field, and the first touch of the cloud also takes a one-shot blow
+    // (§26): a point-blank car is thrown ~280 px down the lane, never damage
     ability: { kind: 'gust', letter: 'W', cd: 6, name: 'GUST' },
   },
   {
@@ -237,6 +238,9 @@ function createPlayer(scene, local) {
     // decayed in updatePlayer like the traffic cannon knock (kx/ky), fed
     // per frame by updateGustWind while a Sparkle window is up
     gkx: 0, gky: 0,
+    // GUST blow-away (§26): the one-shot "touched the cloud" flag — re-arms
+    // when the car leaves the corridor or the last window closes
+    gustBlown: false,
     // GUST cloud line (§7): the baked 44x128 cloud riding the nose, lazy
     // created on the first gust and shown only while the window is up
     gustCloud: null,
@@ -1316,7 +1320,9 @@ function applyBlast(scene, x, y, byId, ownerLocal) {
 // press edge opens a 1.2 s window (3x the old 0.4 s burst) and a car-sized
 // cloud line rides the nose; while the window is up, every car inside that
 // line — GUST_REACH px of reach, GUST_HALF_W px wide — takes a continuous
-// forward acceleration on the decaying gkx/gky field. There is no gust event
+// forward acceleration on the decaying gkx/gky field, and the FIRST touch of
+// the cloud lands a one-shot GUST_BLOW impulse on top (§26): whoever the
+// wind catches is thrown away, not just nudged. There is no gust event
 // to relay: every client and the server derive the corridor from the synced
 // position / heading / ab state (updateGustWind below, _gust_scale in
 // server.py), so the push stays in sync across snapshots and hidden tabs.
@@ -1335,7 +1341,12 @@ const GUST_REACH = 175;     // px ahead of Sparkle's centre: past the cloud's
                             // push (the old 130 zeroed the falloff right there)
 const GUST_HALF_W = 34;     // half the corridor width (68 px across ≈ three cars)
 const GUST_ACC = 900;       // peak push acceleration at the nose, px/s² on gkx/gky
-const GUST_KMAX = 330;      // wind-speed cap on the gk field, px/s
+const GUST_KMAX = 1100;     // safety ceiling on the gk field, px/s — must clear
+                            // the §26 blow plus a few frames of wind build-up
+                            // (the wind equilibrium is GUST_ACC/3.5 ≈ 257, so
+                            // this only ever binds on dt spikes / pile-ups)
+const GUST_BLOW = 900;      // §26 one-shot throw on first cloud contact: a
+                            // point-blank car slides ~GUST_BLOW/3.5 ≈ 260 px
 const GUST_CLOUD_OFF = 64;  // px ahead of the centre the baked cloud rides
 
 // Corridor membership: 0 outside the cloud line, else the forward falloff
@@ -1357,10 +1368,12 @@ function gustScaleAt(sx, sy, heading, x, y) {
 // Every Sparkle window that is up — a local seat or a remote proxy — blows
 // the cars this tab owns: the other seats and (offline) the AI traffic. The
 // push lands on the same decaying gk field the cannon knock uses, so the
-// slide is gk/3.5 once the window ends: a point-blank car now travels ~250
-// px down the lane instead of the old ~40. Remote proxies are never touched
-// here (the victim's own tab pushes them, and online the server pushes its
-// AI with the same corridor math); the shooter never pushes itself.
+// slide is gk/3.5 once the window ends: on first cloud contact a stationary
+// car takes the §26 one-shot GUST_BLOW throw — at 900 px/s it clears the
+// 175 px reach in ~0.2 s (~280 px of total slide), the sustained wind mostly
+// riding the launch out of the line. Remote proxies are never touched here (the victim's
+// own tab pushes them, and online the server pushes its AI with the same
+// corridor math); the shooter never pushes itself.
 function updateGustWind(scene, dt) {
   const sources = [];
   for (const l of scene.locals) {
@@ -1375,14 +1388,19 @@ function updateGustWind(scene, dt) {
       sources.push({ x: e.x, y: e.y, heading: e.heading, id: e.id });
     }
   }
-  if (!sources.length) return;
-  for (const src of sources) {
-    const hfx = Math.sin(src.heading);
-    const hfy = -Math.cos(src.heading);
-    for (const l of scene.locals) {
+  if (!sources.length) {
+    // no Sparkle window up anywhere: every blow flag re-arms, so the next
+    // window's first cloud touch throws again (§26)
+    for (const l of scene.locals) l.player.gustBlown = false;
+    for (const t of scene.traffic) t.gustBlown = false;
+    return;
+  }
+  for (const l of scene.locals) {
+    const p = l.player;
+    const car = l.roster[l.current];
+    let inWind = false;
+    for (const src of sources) {
       if (src.seat === l || (src.id && l.net && l.net.playerId === src.id)) continue;
-      const p = l.player;
-      const car = l.roster[l.current];
       // immunities (consistent with §6.6): the wind doesn't touch an active
       // ability — nitro i-frames, mid-CHARGE, mid-SILK, mid-FLIGHT — nor a
       // car airborne on a ramp launch (§6.4)
@@ -1393,26 +1411,51 @@ function updateGustWind(scene, dt) {
       }
       const scale = gustScaleAt(src.x, src.y, src.heading, p.container.x, p.container.y);
       if (!scale) continue;
-      let gx = (p.gkx || 0) + hfx * GUST_ACC * scale * dt;
-      let gy = (p.gky || 0) + hfy * GUST_ACC * scale * dt;
+      const hfx = Math.sin(src.heading);
+      const hfy = -Math.cos(src.heading);
+      inWind = true;
+      if (!p.gustBlown) {
+        // §26 blow-away: the first touch of the cloud throws the car — a
+        // one-shot GUST_BLOW impulse on top of the sustained wind, sliding a
+        // stationary car ~GUST_BLOW/3.5 px down the lane
+        p.gkx = (p.gkx || 0) + hfx * GUST_BLOW;
+        p.gky = (p.gky || 0) + hfy * GUST_BLOW;
+        p.gustBlown = true;
+      }
+      let gx = p.gkx + hfx * GUST_ACC * scale * dt;
+      let gy = p.gky + hfy * GUST_ACC * scale * dt;
       const mag = Math.hypot(gx, gy);
       if (mag > GUST_KMAX) { gx *= GUST_KMAX / mag; gy *= GUST_KMAX / mag; }
       p.gkx = gx;
       p.gky = gy;
     }
-    // offline AI traffic gets the same corridor; online the server applies
-    // it to its AI inside update_ai
-    if (!scene.state.multiplayer) {
-      for (const t of scene.traffic) {
+    if (!inWind) p.gustBlown = false; // out of every line: re-arm (§26)
+  }
+  // offline AI traffic gets the same corridor; online the server applies
+  // it to its AI inside update_ai
+  if (!scene.state.multiplayer) {
+    for (const t of scene.traffic) {
+      if (t.gustBlown == null) t.gustBlown = false;
+      let inWind = false;
+      for (const src of sources) {
         const scale = gustScaleAt(src.x, src.y, src.heading, t.container.x, t.container.y);
         if (!scale) continue;
-        let kx = (t.kx || 0) + hfx * GUST_ACC * scale * dt;
-        let ky = (t.ky || 0) + hfy * GUST_ACC * scale * dt;
+        const hfx = Math.sin(src.heading);
+        const hfy = -Math.cos(src.heading);
+        inWind = true;
+        if (!t.gustBlown) {
+          t.kx = (t.kx || 0) + hfx * GUST_BLOW;
+          t.ky = (t.ky || 0) + hfy * GUST_BLOW;
+          t.gustBlown = true;
+        }
+        let kx = t.kx + hfx * GUST_ACC * scale * dt;
+        let ky = t.ky + hfy * GUST_ACC * scale * dt;
         const mag = Math.hypot(kx, ky);
         if (mag > GUST_KMAX) { kx *= GUST_KMAX / mag; ky *= GUST_KMAX / mag; }
         t.kx = kx;
         t.ky = ky;
       }
+      if (!inWind) t.gustBlown = false; // out of every line: re-arm (§26)
     }
   }
 }

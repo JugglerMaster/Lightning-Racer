@@ -5,16 +5,24 @@
 // press opens a 1.2 s window and a car-sized cloud line rides Sparkle's nose.
 // While the window is up, every car inside the line — GUST_REACH 175 px of
 // reach, GUST_HALF_W 34 px wide — takes a continuous forward acceleration on
-// the decaying gkx/gky field. There is no relayed gust event any more: every
-// client and the server derive the corridor from the synced position / heading
-// / ab state (js/cars.js updateGustWind + remote.js gustList, server.py
-// _gust_scale), so the push stays in sync across snapshots and hidden tabs.
+// the decaying gkx/gky field. On top of that, the FIRST touch of the cloud
+// lands a one-shot GUST_BLOW 900 px/s throw (§26 blow-away): whoever the wind
+// catches is flung ~GUST_BLOW/3.5 ≈ 260 px down the lane, the flag re-arming
+// when the car leaves the line or the window closes. There is no relayed gust
+// event any more: every client and the server derive the corridor from the
+// synced position / heading / ab state (js/cars.js updateGustWind + remote.js
+// gustList, server.py _gust_scale), so the push stays in sync across snapshots
+// and hidden tabs.
 //
-// Covers PLAN §7's verification list end to end:
+// Covers PLAN §7 (+ §26 blow-away) verification end to end:
 //   - roster length 6 (Sparkle is #5; §9's Blaze came after), key 5 selects
 //     Sparkle (through the mechanic gate)
-//   - two-tab gust: the victim's car slides forward down the lane, zero
-//     damage, the shooter never pushes itself, remote tint + cloud visible
+//   - two-tab gust: the first cloud touch throws the victim's car down the
+//     lane (gk spikes to ~GUST_BLOW, ~280 px of slide — at 900 px/s the car
+//     clears the 175 px reach in ~0.2 s, then the tail decays), zero damage,
+//     the shooter never pushes itself, remote tint + cloud visible
+//   - §26 re-arm: leaving the corridor (or the window closing) re-arms the
+//     one-shot flag, so a re-entering / next-window car is thrown again
 //   - gust immunities: nitro i-frames / mid-CHARGE / mid-SILK / mid-FLIGHT
 //     resist the wind (updateGustWind skips them)
 //   - surge: +35% top speed / +50% accel for the 1.2 s window
@@ -23,7 +31,8 @@
 //   shooter (2000,1000) heading PI/2 -> forward (1,0) (east)
 //   victim  (2050,1008): rel (50,8), fwd 50 <= 175 and lat 8 <= 34 -> inside
 //   the corridor, scale 1 - 50/175 = 0.714. The push is purely forward (east):
-//   the victim slides down the lane with no lateral component. The 50 px gap
+//   the blow + wind slide the victim down the lane with no lateral component
+//   (the lane runs clear to the right road band at x 2900). The 50 px gap
 //   is deliberate: cars are 36 px long, so anything under 36 px puts the two
 //   boxes in contact and the client's car-on-car separation (the MP overlap
 //   fix) shoves the shooter out from under the victim — the "shooter never
@@ -163,7 +172,7 @@ async function localState(page) {
   });
 }
 
-test('Sparkle gust probe: corridor push, immunities, surge, remote tint + cloud', async ({ page, context }) => {
+test('Sparkle gust probe: blow-away throw, corridor push, immunities, surge, remote tint + cloud', async ({ page, context }) => {
   const victim = await context.newPage();
   const errors = [];
   for (const [tag, p] of [['shooter', page], ['victim', victim]]) {
@@ -255,6 +264,18 @@ test('Sparkle gust probe: corridor push, immunities, surge, remote tint + cloud'
     p.vy = 0;
     p.gkx = 0;
     p.gky = 0;
+    p.gustBlown = false;
+    // §26: record the peak gk magnitude + the blow flag across the window —
+    // the one-shot throw spikes the field to ~GUST_BLOW on the first cloud
+    // touch, far above the ~220 the sustained wind alone could reach
+    window.__gustPeak = { gk: 0, blown: false };
+    const samp = () => {
+      const q = window.dustValley.scene.scenes[0].locals[0].player;
+      window.__gustPeak.gk = Math.max(window.__gustPeak.gk, Math.hypot(q.gkx || 0, q.gky || 0));
+      if (q.gustBlown) window.__gustPeak.blown = true;
+      requestAnimationFrame(samp);
+    };
+    requestAnimationFrame(samp);
   });
   // let the shooter's position + car reach the server so the victim's remote
   // Sparkle proxy is in place before the window opens: poll the victim's own
@@ -298,6 +319,7 @@ test('Sparkle gust probe: corridor push, immunities, surge, remote tint + cloud'
 
   const after = await localState(victim);
   const tint = await victim.evaluate(() => window.__tint);
+  const gustPeak = await victim.evaluate(() => window.__gustPeak);
   const shooterAfter = await page.evaluate(() => {
     const l = window.dustValley.scene.scenes[0].locals[0];
     return {
@@ -310,8 +332,15 @@ test('Sparkle gust probe: corridor push, immunities, surge, remote tint + cloud'
 
   const dx = after.x - before.x;
   const dy = after.y - before.y;
-  expect(dx, 'victim slid forward down the lane').toBeGreaterThan(50);
+  // measured ~280 px: the 900 px/s launch clears the 175 px corridor reach in
+  // ~0.2 s, so the slide is the blow's tail (~GUST_BLOW/3.5 ≈ 260) plus a
+  // brief wind burst — well clear of the ~200 the sustained wind alone gives
+  expect(dx, 'victim was thrown forward down the lane by the blow + wind').toBeGreaterThan(200);
   expect(Math.abs(dy), 'the push is forward, not lateral').toBeLessThan(25);
+  // §26 blow-away: the sustained wind alone plateaus near GUST_ACC*scale/3.5
+  // ≈ 184 px/s, so a peak above 700 can only be the one-shot GUST_BLOW throw
+  expect(gustPeak.gk, 'the first cloud touch spiked gk to the blow').toBeGreaterThan(700);
+  expect(gustPeak.blown, "the victim's one-shot flag fired").toBe(true);
   expect(after.damage).toBe(before.damage); // the gust deals no damage
   expect(after.abilityActive).toBe(0);      // the victim wasn't the shooter
   expect(tint.tintSeen, 'remote lavender tint landed').toBe(true);
@@ -336,7 +365,8 @@ test('Sparkle gust probe: corridor push, immunities, surge, remote tint + cloud'
     const p = l.player;
     const origGustList = s.remotes.gustList;
     // a Sparkle 30 px behind the victim, facing east, dead-centre in the lane
-    s.remotes.gustList = () => [{ id: 'probe-src', x: 2000, y: 1000, heading: Math.PI / 2 }];
+    const probeSrc = () => [{ id: 'probe-src', x: 2000, y: 1000, heading: Math.PI / 2 }];
+    s.remotes.gustList = probeSrc;
     if (!window.__origAbility) window.__origAbility = l.roster[l.current].ability;
     const reset = () => {
       p.container.x = 2030;
@@ -347,10 +377,25 @@ test('Sparkle gust probe: corridor push, immunities, surge, remote tint + cloud'
     };
     const run = () => { for (let i = 0; i < 8; i++) updateGustWind(s, 1 / 60); };
     const results = {};
-    // control: an ordinary car gets shoved forward (east) by the wind
+    // control: an ordinary car is thrown forward (east) by the §26 blow —
+    // 900 px/s one-shot + 8 frames of wind build-up, no decay in between
     reset();
     run();
     results.control = { gkx: p.gkx || 0, gky: p.gky || 0 };
+    // §26 re-arm: leaving the line clears the flag, re-entering throws again
+    // (one-shot per contact, not per window)
+    reset();
+    p.container.x = 1700; // 300 px behind the source: fwd <= 0, out of the line
+    run();
+    results.rearm = { gkx: p.gkx || 0, blown: !!p.gustBlown };
+    p.container.x = 2030;
+    run();
+    results.reblow = { gkx: p.gkx || 0 };
+    // §26 window close: with no window anywhere the sweep re-arms the flag
+    s.remotes.gustList = () => [];
+    run();
+    results.noWindow = { blown: !!p.gustBlown };
+    s.remotes.gustList = probeSrc;
     for (const kind of ['nitro', 'charge', 'silk', 'flight']) {
       reset();
       l.roster[l.current].ability = Object.assign({}, window.__origAbility, { kind });
@@ -364,8 +409,12 @@ test('Sparkle gust probe: corridor push, immunities, surge, remote tint + cloud'
     s.remotes.gustList = origGustList;
     return results;
   });
-  expect(immunity.control.gkx, 'control was shoved forward').toBeGreaterThan(40);
-  expect(immunity.control.gky, 'the push has no lateral component').toBeCloseTo(0, 5);
+  expect(immunity.control.gkx, 'control was thrown forward by the §26 blow').toBeGreaterThan(400);
+  expect(immunity.control.gky, 'the blow has no lateral component').toBeCloseTo(0, 5);
+  expect(immunity.rearm.gkx, 'out of the line the wind is idle').toBe(0);
+  expect(immunity.rearm.blown, 'leaving the corridor re-armed the flag').toBe(false);
+  expect(immunity.reblow.gkx, 're-entering the cloud threw again').toBeGreaterThan(400);
+  expect(immunity.noWindow.blown, 'a closed window re-armed the flag').toBe(false);
   for (const kind of ['nitro', 'charge', 'silk', 'flight']) {
     expect(immunity[kind].gkx, `${kind} mid-ability was pushed`).toBe(0);
     expect(immunity[kind].gky).toBe(0);
