@@ -196,12 +196,15 @@ function createRemoteManager(scene) {
         entity.sprite.clearTint();
       }
     }
-    // Mosey's silk ride (§6.6) makes the remote car a near-ghost for everyone
-    // else: the see-through treatment of cars.js, but far stronger — a
-    // barely-there 0.15 alpha shape with the blue glow/shimmer kept, so other
-    // players can still make him out but can't track him. His own seat still
-    // renders the softer local 0.45 silk.
-    entity.container.setAlpha(abOn && entity.car === 'car_mosey' ? 0.15 : 1);
+    // Mosey's silk ride (§6.6, taken to its end in §25) makes the remote car
+    // fully invisible for everyone else: alpha 0 hides sprite and shadow
+    // together, and the floating name tag goes too — no ghost shape, no
+    // floating name over empty sand. The blue glow tint and the shimmer fire
+    // sound stay (the tint sits under the zero alpha; the sound still
+    // announces him). His own seat still renders the softer local 0.45 silk.
+    const silkGhost = abOn && entity.car === 'car_mosey';
+    entity.container.setAlpha(silkGhost ? 0 : 1);
+    entity.tag.setVisible(!silkGhost);
 
     // airborne flag (§6.4 ramp launch + §9 flight): the state sync carries
     // the `fly` bit — any car can be up there, not just Blaze. A ramp-launch
@@ -521,9 +524,12 @@ function createRemoteManager(scene) {
       }
       const rig = entity.danceRig;
       if (!rig) continue;
+      // §25: a silk-riding Mosey is invisible to everyone else — no disco rig
+      // floating above a car nobody can see
+      const ghost = entity.ab && entity.car === 'car_mosey';
       rig.setPosition(entity.container.x, entity.container.y - 22);
-      rig.setVisible(on);
-      if (!on) continue;
+      rig.setVisible(on && !ghost);
+      if (!on || ghost) continue;
       rig.rotation = t * 2.4; // spin the whole rig
       const len = CAR_LEN * 2 * (0.45 + pulse * 0.65);
       const alpha = 0.15 + pulse * 0.75;

@@ -1994,8 +1994,8 @@ Two user-driven tweaks after §20 shipped.
 
 On activation the remote proxy drops to a **barely-there 0.15 alpha** for
 other players (was 0.45): a faint shape with the blue glow and shimmer kept,
-so he's hard to track but not literally invisible. His own seat keeps the
-softer local 0.45 silk. All silk handling is unchanged — drift speed
+so he's hard to track but not literally invisible (§25 later made it exactly
+that). His own seat keeps the softer local 0.45 silk. All silk handling is unchanged — drift speed
 retention, full turn, phasing, cannon knockback immunity — and the ability
 kind stays `'silk'`, so the manifest-derived server logic (`PHASING_CARS`) is
 untouched. Client-side rendering only.
@@ -2163,6 +2163,41 @@ owns the right, seat 1 (P2, WASD) the left.
 - Landscape + portrait 2P screenshots confirm the mirror end-to-end: camera
   halves, clusters, top rows and seat-tag yield all flipped.
 - Suite 79/79 green at workers=4 (~2.2 min).
+
+---
+
+## 25. Mosey goes full ghost — invisible to other players `[x]`
+
+User request on top of §21's ghost pass: SILK RIDE should make Mosey
+**100 % transparent to everyone else** — not a faint 0.15 shape that can
+still be made out — while **his own seat keeps the 0.45 self-view** so he
+can still see his car while phasing.
+
+### What changed
+
+- **`js/remote.js` (applyPlayer):** the remote proxy's container drops to
+  **alpha 0** while the `ab` flag is up on a `car_mosey` — sprite and shadow
+  vanish together — and the floating **name tag hides** with it (the tag is
+  a sibling of the container, so the alpha alone would leave a name hanging
+  over empty sand). The blue glow tint and the shimmer fire sound stay: the
+  tint sits under the zero alpha, and the sound still announces him.
+- **`js/remote.js` (danceLights):** the 5-ray disco rig no longer floats
+  above a silk-riding Mosey during the fountain party — the same
+  invisibility rule as the tag.
+- **`js/cars.js`:** behaviour untouched — the local seat still renders the
+  softer 0.45 silk (`player.container.setAlpha(silk ? 0.45 : 1)`); the
+  roster comment now says "fully invisible" instead of "near-ghost".
+- **Deliberately unchanged:** the minimap dot (a radar read-out, not the
+  car's appearance), skid marks / dust / damage smoke (environmental cues
+  the car already left at 0.15), and every gameplay effect of the ability —
+  phasing, drift retention and cannon immunity live in the physics/server
+  layers and never touched rendering.
+
+### Verification
+
+- Two-tab check: rival on Mosey fires SILK RIDE → the host's proxy reads
+  container alpha 0 with the tag hidden; the rival's own seat renders 0.45.
+- `node --check` on both touched files; suite green at workers=4.
 
 ---
 

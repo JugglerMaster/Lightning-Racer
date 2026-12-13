@@ -38,9 +38,9 @@ const ROSTER = [
     boostRegen: 18, // faster boost recharge than the 25 s default
     // SILK RIDE (§6.6): 5 s of drift speed retention, full turn rate and
     // phasing through objects (walls stay solid); cannon still hurts but
-    // never knocks him back. To OTHER players the remote proxy fades to a
-    // near-ghost (0.15 alpha, remote.js) — his own seat keeps the softer
-    // local silk alpha
+    // never knocks him back. To OTHER players the remote proxy is fully
+    // invisible (alpha 0 + tag hidden, remote.js §25) — his own seat keeps
+    // the softer local silk alpha
     ability: { kind: 'silk', letter: 'S', cd: 8, dur: 5, name: 'SILK RIDE' },
   },
   {
@@ -416,7 +416,8 @@ function updatePlayer(scene, local, dt) {
     player.gustCloud.setVisible(false);
   }
   // SILK RIDE see-through (§6.6): Mosey's whole car — shadow and all — goes
-  // translucent for the duration of the ability
+  // translucent for the duration of the ability; his own seat keeps this
+  // softer 0.45 while other players see nothing at all (remote.js §25)
   player.container.setAlpha(silk ? 0.45 : 1);
 
   // analog axes (touch drive stick) win over binary holds when non-zero, so
