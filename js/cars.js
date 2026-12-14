@@ -646,9 +646,16 @@ function updatePlayer(scene, local, dt) {
   // everything else is phased through while rampFly > 0
   if (player.rampCd <= 0 && player.rampFly <= 0 && !player.flying && RAMPS) {
     for (const r of RAMPS) {
+      // footprint trigger (§27): the pad is a rotated strip, not a circle —
+      // project the offset onto the strip's axis (along) and across it, and
+      // compare against the half-extents plus the trigger grace
       const rdx = player.container.x - r.x;
       const rdy = player.container.y - r.y;
-      if (rdx * rdx + rdy * rdy > RAMPS_HIT_R * RAMPS_HIT_R) continue;
+      const ra = r.angle || 0;
+      const along = rdx * Math.cos(ra) + rdy * Math.sin(ra);
+      const across = -rdx * Math.sin(ra) + rdy * Math.cos(ra);
+      if (Math.abs(along) > RAMPS_HALF_L + RAMPS_TRIGGER_PAD) continue;
+      if (Math.abs(across) > RAMPS_HALF_W + RAMPS_TRIGGER_PAD) continue;
       const rampSpeed = Math.hypot(player.vx, player.vy);
       if (rampSpeed <= RAMPS_MIN_SPEED) continue;
       player.rampFly = RAMPS_FLY_DUR;

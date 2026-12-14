@@ -60,7 +60,7 @@ const doc = {
   services: {},
   graph: { nodes: [], edges: [] },
   spawns: [],
-  ramps: W.RAMPS.map((r) => ({ x: r.x, y: r.y })),
+  ramps: W.RAMPS.map((r) => ({ x: r.x, y: r.y, angle: r.angle || 0 })),
   fountain: { x: W.FOUNTAIN.x, y: W.FOUNTAIN.y, r: W.FOUNTAIN.r },
 };
 for (const key of ['top', 'bottom', 'left', 'right']) {

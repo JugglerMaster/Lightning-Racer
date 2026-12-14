@@ -156,6 +156,10 @@ reachable via the fountain plaza menu.
   your seat and AI traffic.
 - **Network particles** — brakes, crashes and damage smoke visible to all
   players (via `/ws` sync).
+- **Corner-jump ramp** — a diagonal asphalt launch pad runs SW off the right
+  straight's west edge into the sand. A grounded car over 40 px/s is launched
+  momentum-only (velocity scaled along its own heading, never re-aimed): 1.5 s
+  of flight with live steering, then a soft landing. AI traffic ignores it.
 
 ### Multiplayer
 

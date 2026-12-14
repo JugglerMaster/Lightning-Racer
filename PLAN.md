@@ -2242,6 +2242,75 @@ not the gentle sustained shove §7 shipped.
   re-arm ×3) passes end to end.
 - `node --check` + `py_compile`; suite green at workers=4.
 
+### Addendum — the stale-build handshake (the real fix for "the gust didn't throw")
+
+The §26 blow was reported "not throwing players" in live play while every
+fresh-browser probe passed: the symptom was a **stale cached tab**, not a code
+bug. `Cache-Control: no-cache` only governs the *next* page load — a tab left
+open across a redeploy keeps running its old JS forever, so a player can drive
+minutes against brand-new server code with stale client mechanics. All three
+blow paths were re-verified in a fresh browser (gk spike ~964, ~140 px slide on
+a moving victim; ~65 px/100 ms AI step, ~320 px slide on server traffic), so no
+blow fix shipped. What ships is the handshake that makes stale tabs impossible:
+
+- **`server.py`:** `BUILD_ID` — a 10-hex SHA1 over the served code (`js/*.js`,
+  `index.html`, `server.py` mtimes+sizes), computed once at startup. It is
+  stamped into the page's `<head>` as `window.DV_BUILD` (the same replace
+  trick as `DUSTVALLEY_FORCE_CANVAS`) and exposed at `GET /api/build`
+  (no-cache).
+- **`js/buildcheck.js`** (new, index page only — the editor opts out): polls
+  `/api/build` every 30 s; on drift it shows a small DOM toast and
+  `location.reload()`s after ~1.2 s. Pages served without the stamp (file://)
+  skip silently. Verified end-to-end: stamp matches, a forced drift shows the
+  toast and self-reloads onto the fresh build with a clean follow-up fetch.
+
+---
+
+## 27. Corner-jump ramp, diagonal — SW strip into the sand `[x]`
+
+User ask after §22: re-aim the pad along the corner arrow — a **diagonal**
+strip running from the right straight's west edge **down-left (SW) into the
+sand** — at the **road's own width (100 px)**, wearing the same asphalt
+texture, tread-ring spring kept. Look/hitbox only: the launch stays
+momentum-only (§20/§22) and is never re-aimed.
+
+### What changed
+
+- **Geometry:** centre `(2870, 1300)` → `(2858, 1342)`, `angle` = PI*0.75
+  (135°, screen SW). The baked strip's high (NE) end lands on the road's west
+  edge (x 2900); the worn lip at the low (SW) end curls off into the sand. The
+  footprint trigger reaches the road edge, so inside-line drivers still clip it.
+- **The ramp entity gains an `angle` field** (Float, radians): `ENT.Ramp` in
+  `js/ldtk-export.js` carries it, `js/ldtk.js` parses it, `world.js`'s RAMPS +
+  `applyCourse` thread it through, `tools/make-course-ldtk.mjs` writes it, and
+  `dust-valley.ldtk` is regenerated. Missing field = 0 (E-W), so old files
+  keep working.
+- **Hitbox: circle → rotated box.** `RAMPS_HIT_R` (a 45 px circle) is replaced
+  by a half-extent OBB — `RAMPS_HALF_L` 60 × `RAMPS_HALF_W` 50 plus a
+  `RAMPS_TRIGGER_PAD` 10 grace — in `cars.js`: the car offset is projected onto
+  the strip's axis (along) and across it and compared to the half-extents, so
+  the trigger follows the new footprint instead of a circle.
+- **Look:** `drawRampPad` is rebaked as an axis-aligned 132×112 canvas (120×100
+  pad body; 100 px across the axis = the road's width) with a slope darker
+  toward the lip. The renderer (`main.js`) applies the rotation + the
+  1/TEX_SCALE scale, so the texture stays axis-aligned and only the image
+  turns. Asphalt speckle, tread rings and the worn lip rim all kept.
+- **Editor:** the ramp marker and its selection ring tilt with `angle`; the
+  place tool writes `angle: 0`.
+
+### Verification
+
+- Parity green (the angle field is client-side only; server ramps stay
+  x/y provenance). `ramp-jump-probe` green on :8238 — it re-seeds on
+  `RAMPS[0]` and re-aims at gate A, so it adapts to the moved/rotated pad and
+  still credits the airborne crossing.
+- Screenshot confirm: a diagonal SW strip at road width in asphalt with the
+  tread rings, lip low/SW into the sand, high end on the road edge; no page
+  errors.
+- Gust + full suite unaffected (no physics-path change); the two wall-clock
+  flakes seen at workers=4 (cannon row-sync, dance sand terminal) reproduce on
+  clean main under the same box load — pre-existing, not this change.
+
 ---
 
 ## Build order

@@ -3,7 +3,7 @@
 // dedicated-server.js). Phases A-D are single-car mechanics on the host tab
 // (the rival just idles in free-play); phase E starts a live race so the
 // server's geometric gate logic can credit an AIRBORNE crossing of gate A —
-// the pad sits just north of it on the right straight.
+// the pad's diagonal strip runs SW off the road edge just north of it.
 //
 // Covers the §6.4 verification list:
 //   - launch: a grounded car rolling over the pad (speed > MIN_SPEED, inside
@@ -254,18 +254,23 @@ test('corner-jump ramp probe: launch, flight, cooldown, AI, airborne gate credit
   expect(await page.evaluate(() => window.dustValley.scene.scenes[0].locals.length)).toBe(1);
   expect(await rival.evaluate(() => window.dustValley.scene.scenes[0].locals.length)).toBe(1);
 
-  // the pad exists where the map says it does: a third of the way up the right
-  // straight, with gate A (2950,1500) 200 px south — launches fly across it
+  // the pad exists where the map says it does (§27 rework): a 100 px-wide
+  // diagonal asphalt strip (angle PI*0.75 = SW) running off the right
+  // straight's west edge into the sand, with gate A (2950,1500) just south —
+  // launches fly across it
   const course = await page.evaluate(() => ({
-    ramps: RAMPS.map((r) => ({ x: r.x, y: r.y })),
-    hitR: RAMPS_HIT_R, minSpeed: RAMPS_MIN_SPEED, flyDur: RAMPS_FLY_DUR,
+    ramps: RAMPS.map((r) => ({ x: r.x, y: r.y, angle: r.angle || 0 })),
+    halfL: RAMPS_HALF_L, halfW: RAMPS_HALF_W, triggerPad: RAMPS_TRIGGER_PAD,
+    minSpeed: RAMPS_MIN_SPEED, flyDur: RAMPS_FLY_DUR,
     cd: RAMPS_CD, kickMult: RAMPS_KICK_MULT, kickMin: RAMPS_KICK_MIN,
     gates: RACE_GATES.map((g) => ({ x: g.x, y: g.y, kind: g.kind })),
     gateLines: GATE_LINES.length,
   }));
   expect(course.ramps.length, 'one launch pad on the map').toBe(1);
-  expect(course.ramps[0]).toEqual({ x: 2870, y: 1300 });
-  expect(course.hitR).toBe(45);
+  expect(course.ramps[0]).toEqual({ x: 2858, y: 1342, angle: Math.PI * 0.75 });
+  expect(course.halfL).toBe(60);
+  expect(course.halfW, 'pad width = the road width').toBe(50);
+  expect(course.triggerPad).toBe(10);
   expect(course.minSpeed).toBe(40);
   expect(course.flyDur).toBe(1.5);
   expect(course.cd).toBe(7);

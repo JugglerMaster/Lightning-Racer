@@ -84,21 +84,26 @@ let RACE_GATES = [
   { x: 350,  y: 400, kind: 'checkpoint' },
 ];
 
-// Corner-jump ramps (§6.4): launch pads hugging the inside (west) edge of the
-// right straight, a third of the way up from the bottom-right hairpin. A
-// grounded car within RAMPS_HIT_R of a ramp centre, moving faster than
-// RAMPS_MIN_SPEED, gets launched: velocity scaled along the current heading,
-// 1.5 s of flight (momentum only — no re-aim), steering live, then a soft
-// landing. AI traffic ignores ramps. Coordinates are tunable in the map
-// editor; the pad texture is baked in js/textures.js (key 'ramp').
+// Corner-jump ramps (§6.4, diagonal rework §27): launch pads hugging the
+// inside (west) edge of the right straight. A grounded car whose centre is
+// inside a pad's rotated footprint (RAMPS_HALF_L/W plus RAMPS_TRIGGER_PAD
+// grace), moving faster than RAMPS_MIN_SPEED, gets launched: velocity scaled
+// along the current heading, 1.5 s of flight (momentum only — no re-aim),
+// steering live, then a soft landing. AI traffic ignores ramps. Coordinates
+// and the strip's angle are tunable in the map editor; the pad texture is
+// baked in js/textures.js (key 'ramp') — an axis-aligned 120x100 asphalt
+// strip the renderer rotates by `angle`.
 let RAMPS = [
-  { x: 2870, y: 1300 }, // 1/3 up the right road (hairpin ~y 1800, road top
-                        // y 350): the road-textured pad's lip sticks off the
-                        // west road edge (x 2900) into the sand; the 45 px
-                        // hitbox reaches the road edge, so inside-line
-                        // drivers clip it (centre-line cars don't)
+  // Diagonal pad: a 100 px-wide strip (the road's width) of asphalt running
+  // south-west off the right straight's west edge (x 2900) into the sand —
+  // high end at the road, lip down in the sand. angle is the strip axis in
+  // radians (PI*0.75 = SW); the footprint trigger reaches the road edge, so
+  // inside-line drivers clip it (centre-line cars don't)
+  { x: 2858, y: 1342, angle: Math.PI * 0.75 },
 ];
-const RAMPS_HIT_R = 45;   // px — trigger radius from the ramp centre
+const RAMPS_HALF_L = 60;      // px — half the pad length along its axis
+const RAMPS_HALF_W = 50;      // px — half the pad width: 100 px, the road's width
+const RAMPS_TRIGGER_PAD = 10; // px — grace around the footprint (car-size clip)
 const RAMPS_MIN_SPEED = 40; // px/s — below this the car just rolls over
 const RAMPS_FLY_DUR = 1.5; // s of flight
 const RAMPS_CD = 7;       // s per-car cooldown between launches
@@ -356,7 +361,7 @@ function applyCourse(c) {
   // file without it keeps the defaults above (an old course still boots,
   // exactly like the roadgraph layer)
   if (Array.isArray(c.ramps)) {
-    RAMPS = c.ramps.map((r) => ({ x: r.x, y: r.y }));
+    RAMPS = c.ramps.map((r) => ({ x: r.x, y: r.y, angle: r.angle || 0 }));
   }
 
   BUILDINGS = c.buildings.map((b) => {

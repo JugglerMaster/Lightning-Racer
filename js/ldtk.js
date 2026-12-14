@@ -101,14 +101,14 @@ window.DustLdk = (function () {
       const c = centre(inst);
       return { key: fieldValue(inst, 'key'), x: c.x, y: c.y, rotation: fieldValue(inst, 'rotation') || 0 };
     });
-    // corner-jump ramps: point entities, no fields. `undefined` when the
-    // layer is missing (an old file keeps world.js's built-in ramp list,
-    // exactly like the roadgraph layer); an empty layer is a map that
-    // genuinely has no ramps.
+    // corner-jump ramps: point entities with an optional `angle` field (the
+    // strip axis in radians; 0 = E-W). `undefined` when the layer is missing
+    // (an old file keeps world.js's built-in ramp list, exactly like the
+    // roadgraph layer); an empty layer is a map that genuinely has no ramps.
     const ramps = layers.ramps
       ? ents('ramps').map((inst) => {
           const c = centre(inst);
-          return { x: c.x, y: c.y };
+          return { x: c.x, y: c.y, angle: fieldValue(inst, 'angle') || 0 };
         })
       : undefined;
     const services = {};

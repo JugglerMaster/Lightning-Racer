@@ -131,45 +131,55 @@ function rrectPath(ctx, x, y, w, h, r) {
 function drawRampPad(ctx, w, h) {
   ctx.clearRect(0, 0, w, h);
   const cx = w / 2, cy = h / 2;
-  // pad footprint: an east-west strip (86 x 26), lip at the west end
-  const padL = 5, padR = 91, padT = 7, padB = 33;
-  // shadow skirt: a soft dark pool so the pad sits ON the sand
-  ctx.fillStyle = 'rgba(70, 50, 28, 0.45)';
+  // pad footprint (§27 rework): a 120x100 strip — 100 px across the axis is
+  // the road's width — baked axis-aligned (long axis = local +x); the
+  // renderer rotates it by the ramp's angle field. The lip (the worn rim
+  // that curls off the track) sits at the +x end: the low end of the slope
+  const padL = 6, padR = 126, padT = 6, padB = 106;
+  // shadow skirt: a soft dark pool so the pad sits ON the sand, offset toward
+  // screen-down once the strip is rotated SW (local +x/-y)
+  ctx.fillStyle = 'rgba(70, 50, 28, 0.4)';
   ctx.beginPath();
-  ctx.ellipse(cx + 1, cy + 2, 45, 17, 0, 0, Math.PI * 2);
+  ctx.ellipse(cx + 3, cy - 3, 60, 50, 0, 0, Math.PI * 2);
   ctx.fill();
-  // pad body: the road's weathered asphalt, grain and all
-  rrectPath(ctx, padL, padT, padR - padL, padB - padT, 8);
-  ctx.fillStyle = '#57575c';
+  // pad body: the road's weathered asphalt, sloping subtly darker toward the
+  // lip (+x) so the diagonal read lands even before the rotation
+  const slope = ctx.createLinearGradient(padL, 0, padR, 0);
+  slope.addColorStop(0, '#5e5e63');
+  slope.addColorStop(1, '#4f4f54');
+  rrectPath(ctx, padL, padT, padR - padL, padB - padT, 10);
+  ctx.fillStyle = slope;
   ctx.fill();
   // grain: the road tile's speckle passes, clipped to the pad
   ctx.save();
-  rrectPath(ctx, padL, padT, padR - padL, padB - padT, 8);
+  rrectPath(ctx, padL, padT, padR - padL, padB - padT, 10);
   ctx.clip();
-  speckles(ctx, w, h, ['#4c4c51', '#626267', '#505056', '#6a6a6f'], 46, 2);
-  speckles(ctx, w, h, ['#75757a', '#7e7e83'], 16, 1);
+  speckles(ctx, w, h, ['#4c4c51', '#626267', '#505056', '#6a6a6f'], 110, 2);
+  speckles(ctx, w, h, ['#75757a', '#7e7e83'], 36, 1);
   ctx.restore();
-  // edge light: the top rim catches it, the bottom falls away
+  // edge light: rotated SW, the local +y rim faces screen-up and catches the
+  // light; the -y rim falls away
   ctx.strokeStyle = '#6d6d72';
   ctx.lineWidth = 1.5;
   ctx.beginPath();
-  ctx.moveTo(padL + 9, padT + 1);
-  ctx.lineTo(padR - 9, padT + 1);
+  ctx.moveTo(padL + 11, padB - 1);
+  ctx.lineTo(padR - 11, padB - 1);
   ctx.stroke();
   ctx.strokeStyle = '#45454a';
+  ctx.lineWidth = 1.5;
   ctx.beginPath();
-  ctx.moveTo(padL + 9, padB - 1);
-  ctx.lineTo(padR - 9, padB - 1);
+  ctx.moveTo(padL + 11, padT + 1);
+  ctx.lineTo(padR - 11, padT + 1);
   ctx.stroke();
-  // the lip: the west end curls off the track — a worn, lighter rim reads
+  // the lip: the +x end curls off the track — a worn, lighter rim reads
   // as tarmac edge catching the light where the pad ends
   ctx.fillStyle = '#6a6a70';
-  rrectPath(ctx, padL, padT + 2, 14, padB - padT - 4, 6);
+  rrectPath(ctx, padR - 16, padT + 3, 14, padB - padT - 6, 6);
   ctx.fill();
   // tread rings: concentric wheel ruts pressed into the pad — the "spring"
-  // detail — offset down-right so the light still reads as coming from above
-  const ringX = cx + 12;
-  for (const r of [15, 10, 5.5]) {
+  // detail — offset toward the high end so the light still reads as above
+  const ringX = cx - 6;
+  for (const r of [22, 15, 8]) {
     ctx.strokeStyle = '#3f3f45';
     ctx.lineWidth = 2;
     ctx.beginPath();
@@ -810,9 +820,10 @@ function generateTextures(game) {
   drawRock(rtk, 16, 16);
   game.textures.addCanvas('rock', rock);
 
-  // corner-jump ramp (launch pad, §6.4)
-  const { canvas: ramp, ctx: rmp } = texCanvas(96, 40);
-  drawRampPad(rmp, 96, 40);
+  // corner-jump ramp (launch pad, §6.4/§27): the 120x100 asphalt strip,
+  // baked axis-aligned — the renderer rotates it by the ramp's angle field
+  const { canvas: ramp, ctx: rmp } = texCanvas(132, 112);
+  drawRampPad(rmp, 132, 112);
   game.textures.addCanvas('ramp', ramp);
 
   // parked car

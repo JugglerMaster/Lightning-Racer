@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import hmac
 import json
 import math
@@ -28,6 +29,27 @@ from pathlib import Path
 from aiohttp import WSMsgType, web
 
 BASE = Path(__file__).resolve().parent
+
+
+def _compute_build_id() -> str:
+    """Stamp for the stale-build handshake (§26 addendum): a short hash of the
+    code this server serves. A tab that opened before a redeploy keeps running
+    its old JS forever — Cache-Control: no-cache only helps the NEXT page load,
+    never an open one. The client polls /api/build and self-reloads when this
+    drifts. Content+mtime over the served code (js/, index.html, server.py):
+    catches every edit, needs no git, stable for a given checkout."""
+    h = hashlib.sha1()
+    paths = sorted((BASE / "js").glob("*.js")) + [BASE / "index.html", BASE / "server.py"]
+    for p in paths:
+        try:
+            st = p.stat()
+            h.update(f"{p.name}:{st.st_mtime_ns}:{st.st_size}\n".encode())
+        except OSError:
+            pass
+    return h.hexdigest()[:10]
+
+
+BUILD_ID = _compute_build_id()
 
 # Built-in defaults: every course overrides these from its file (geometry) or
 # its manifest entry (max players) — see the Course class below. They are the
@@ -3214,13 +3236,19 @@ async def no_cache_js(request, handler):
     response = await handler(request)
     if (request.path.startswith("/js/") or request.path.startswith("/assets/")
             or request.path in ("/", "/index.html", "/editor.html",
-                                "/webgl-test.html", "/sandbox.html")):
+                                "/webgl-test.html", "/sandbox.html")
+            or request.path == "/api/build"):
         response.headers["Cache-Control"] = "no-cache"
     return response
 
 
 async def index(request):
     html = (BASE / "index.html").read_text()
+    # stale-build handshake (§26 addendum): stamp the page with the server's
+    # build id; js/buildcheck.js polls /api/build and self-reloads on drift
+    html = html.replace(
+        "<head>",
+        f'<head>\n  <script>window.DV_BUILD = "{BUILD_ID}";</script>', 1)
     if os.environ.get("DUSTVALLEY_FORCE_CANVAS"):
         # Test-only hook (same convention as --dev): headless SwiftShader
         # makes Phaser's WebGL path ~5x slower than Canvas2D on CPU-only
@@ -3235,6 +3263,12 @@ async def index(request):
 
 async def editor_page(request):
     return web.FileResponse(BASE / "editor.html")
+
+
+async def build_info(request):
+    """The server's build id — js/buildcheck.js compares this against the
+    window.DV_BUILD stamped into the page at load (§26 addendum)."""
+    return web.json_response({"build": BUILD_ID})
 
 
 async def webgl_test(request):
@@ -3613,6 +3647,7 @@ def create_app(dev: bool = False):
     app["dev"] = dev
     app.router.add_get("/", index)
     app.router.add_get("/editor.html", editor_page)
+    app.router.add_get("/api/build", build_info)
     app.router.add_post("/api/publish", publish)
     app.router.add_get("/webgl-test.html", webgl_test)
     app.router.add_get("/sandbox.html", sandbox_page)

@@ -629,14 +629,16 @@
       ctx.stroke();
     }
 
-    // corner-jump ramps (§6.4): the in-game pad is a 96x40 road-textured
-    // strip with tread rings, but the editor marker stays compact like the
-    // other point entities (asphalt-tinted to match the pad)
+    // corner-jump ramps (§6.4, §27 rework): the in-game pad is a 120x100
+    // road-textured strip rotated by its angle field, but the editor marker
+    // stays compact like the other point entities (asphalt-tinted, tilted to
+    // match the strip's axis)
     if (state.layers.ramps) for (const r of doc.ramps) {
       const isSel = state.sel && state.sel.kind === 'ramp' && state.sel.ref === r;
+      const ra = r.angle || 0;
       ctx.fillStyle = isSel ? '#e8c34a' : '#5a5a60';
       ctx.beginPath();
-      ctx.ellipse(r.x, r.y, line(12), line(7), 0, 0, Math.PI * 2);
+      ctx.ellipse(r.x, r.y, line(12), line(7), ra, 0, Math.PI * 2);
       ctx.fill();
       ctx.strokeStyle = '#3f3f45';
       ctx.lineWidth = line(1.5);
@@ -644,7 +646,7 @@
       ctx.strokeStyle = '#74747a';
       ctx.lineWidth = line(1);
       ctx.beginPath();
-      ctx.ellipse(r.x, r.y, line(7), line(4), 0, 0, Math.PI * 2);
+      ctx.ellipse(r.x, r.y, line(7), line(4), ra, 0, Math.PI * 2);
       ctx.stroke();
     }
 
@@ -820,9 +822,9 @@
       const a = byName[r.from], b = byName[r.to];
       if (a && b) { ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke(); }
     } else if (sel.kind === 'ramp') {
-      // the mound marker is an ellipse, so the selection ring follows it
+      // the mound marker is an angled ellipse, so the selection ring follows it
       ctx.beginPath();
-      ctx.ellipse(r.x, r.y, line(13) + pad, line(11) + pad, 0, 0, Math.PI * 2);
+      ctx.ellipse(r.x, r.y, line(13) + pad, line(11) + pad, r.angle || 0, 0, Math.PI * 2);
       ctx.stroke();
     } else if (sel.kind === 'fountain' || sel.kind === 'node' || sel.kind === 'spawn' ||
                sel.kind === 'prop' || sel.kind === 'car' || sel.kind === 'gate') {
@@ -1102,9 +1104,10 @@
       doc.gates.push(g);
       setSelection({ kind: 'gate', ref: g });
     } else if (tool === 'ramp') {
-      // corner-jump launch pad (§6.4): a point entity like a gate — no
-      // rotation, the momentum launch flies along the car's own heading
-      const r = { x, y };
+      // corner-jump launch pad (§6.4): a point entity like a gate — the
+      // angle field aims the strip (look + footprint); the momentum launch
+      // still flies along the car's own heading
+      const r = { x, y, angle: 0 };
       doc.ramps.push(r);
       setSelection({ kind: 'ramp', ref: r });
     } else if (tool === 'node') {
