@@ -2504,6 +2504,9 @@ placed what-you-see-is-what-you-get like the other textured art.
   over it. Selection is a dashed rotated rect on top; the compact ellipse
   marker only shows with textures off. Palette and inspector get a
   `previewFor('ramp')` entry, so the pad previews like the other art.
+- **Superseded in part by §34:** the mouth end grew a 64 px stub throat, so
+  the texture is no longer centred on the entity — renderers anchor via
+  `RAMP_TEX` (`js/textures.js`).
 
 ### Verification
 
@@ -2609,6 +2612,49 @@ engine nor this game surfaced the state at all.
   takes. Loss → toast visible; restore → toast fades, loop keeps ticking;
   an unrestored loss → the page reloads (sessionStorage load counter) and
   the fresh document boots clean with no stale toast.
+- Full suite 89/89 at workers=4.
+
+---
+
+## 34. Ramp turnout — the pad switches off the right straight `[x]`
+
+User feedback on the §31-shipped pad (the sand-gap screenshot): with the pad
+tucked under the band the joint still read as detached — the mouth edge
+crossed the road's west edge at its midpoint, so the NW half of that edge,
+one white side line and the whole lip sat on bare sand, and the pad read as a
+slab shoved half-on. User's call: design the joint like a train track — the
+branch diverges from the main line, with the pad directly after the turn-off.
+
+### What changed
+
+- **Turnout art (`js/textures.js`):** `drawRampPad` rebaked at 196×112 — the
+  strip grew a 64 px stub throat at the mouth end (`stubL 6 → padL 70 →
+  padR 190`, still 100 px across, the road's width). The stub sits fully
+  under the band, so the branch's asphalt joins the main line with no sand
+  gap; the white edge lines and edge lights run the full length, so the
+  visible stretches emerge from under the band right at the main line's edge
+  line and diverge SW into the pad — the switch read, with the road's own
+  edge line staying continuous above them (§31's paint-wins stack). The
+  shadow skirt spans stub→lip; pad body, lip taper and tread rings unchanged.
+- **`RAMP_TEX` metrics (`js/textures.js`):** the one-sided stub breaks the
+  texture-centre symmetry — the texture is no longer centred on the ramp
+  entity. New `{ w: 196, h: 112, ax: 130, ay: 56 }`: renderers anchor the
+  image at (ax, ay) inside the texture, so the pad body — and the trigger
+  footprint it matches — stays exactly where §31 put it.
+- **Game + editor anchor (`js/main.js`, `js/editor.js`):** `setOrigin(ax/w,
+  ay/h)` and the `drawImage` offset come from `RAMP_TEX` — WYSIWYG parity
+  kept. Selection box, hit-test, trigger footprint and the entity's 32×32
+  point size in the .ldtk are all unchanged.
+- **Comments:** `js/world.js`'s RAMPS comment follows the turnout shape.
+
+### Verified
+
+- Editor WYSIWYG + in-game screenshots: the wedge asphalt joins the band's
+  west edge (x 2900) between the two branch lines, no sand tooth; the
+  branch's white lines diverge from the main line's edge line; a car sits on
+  the junction with the pad under the bands.
+- `ramp-jump-probe` green on :8238 — the stub is art only; the trigger still
+  matches the pad body, so launch, flight and cooldown are unchanged.
 - Full suite 89/89 at workers=4.
 
 ---

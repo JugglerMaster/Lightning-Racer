@@ -144,18 +144,18 @@
   // (§31): drawRampPad (js/textures.js, global via the same script tag) at
   // the game's bake size, at 2x so it stays crisp when the editor is zoomed
   // in. Cached — the pad never changes at runtime.
-  let RAMP_TEX = null;
+  let RAMP_PAD = null;
   function rampPadTexture() {
-    if (RAMP_TEX !== null) return RAMP_TEX;
-    RAMP_TEX = null;
+    if (RAMP_PAD !== null) return RAMP_PAD;
+    RAMP_PAD = null;
     if (typeof drawRampPad !== 'function') return null;
-    const w = 132, h = 112, s = 2;
+    const w = RAMP_TEX.w, h = RAMP_TEX.h, s = 2;
     const canvas = makeCanvasLocal(w * s, h * s);
     const cctx = canvas.getContext('2d');
     cctx.scale(s, s);
     drawRampPad(cctx, w, h);
-    RAMP_TEX = { canvas, w, h };
-    return RAMP_TEX;
+    RAMP_PAD = { canvas, w, h };
+    return RAMP_PAD;
   }
   function previewFor(kind, key) {
     const cacheKey = kind + ':' + key;
@@ -206,7 +206,7 @@
     } else if (kind === 'ramp') {
       // the corner-jump pad: the real baked art (js/textures.js drawRampPad),
       // same size the game bakes at
-      w = 132; h = 112;
+      w = RAMP_TEX.w; h = RAMP_TEX.h;
       const tex = rampPadTexture();
       canvas = tex ? tex.canvas : null;
       label = `ramp (${w}×${h})`;
@@ -500,7 +500,12 @@
         ctx.save();
         ctx.translate(r.x, r.y);
         ctx.rotate(r.angle || 0);
-        ctx.drawImage(pad.canvas, -pad.w / 2, -pad.h / 2, pad.w, pad.h);
+        // RAMP_TEX anchor, not the middle: the turnout stub extends one-sided
+        // toward the road, so the pad body stays under the entity (main.js
+        // anchors the same way — WYSIWYG)
+        ctx.drawImage(pad.canvas,
+          -pad.w * RAMP_TEX.ax / RAMP_TEX.w, -pad.h * RAMP_TEX.ay / RAMP_TEX.h,
+          pad.w, pad.h);
         ctx.restore();
       }
     }

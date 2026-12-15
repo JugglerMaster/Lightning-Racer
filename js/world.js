@@ -109,14 +109,16 @@ let RACE_GATES = [
 // along the current heading, 1.5 s of flight (momentum only — no re-aim),
 // steering live, then a soft landing. AI traffic ignores ramps. Coordinates
 // and the strip's angle are tunable in the map editor; the pad texture is
-// baked in js/textures.js (key 'ramp') — an axis-aligned 120x100 asphalt
-// strip the renderer rotates by `angle`.
+// baked in js/textures.js (key 'ramp') — an axis-aligned turnout strip (a
+// 64 px stub throat under the band + the 120x100 pad body) the renderer
+// rotates by `angle`.
 let RAMPS = [
-  // Diagonal pad: a 100 px-wide strip (the road's width) of asphalt running
-  // south-west off the right straight's west edge (x 2900) into the sand —
-  // high end at the road, lip down in the sand. angle is the strip axis in
-  // radians (PI*0.75 = SW); the footprint trigger reaches the road edge, so
-  // inside-line drivers clip it (centre-line cars don't)
+  // Diagonal pad: a turnout switched off the right straight's west edge
+  // (x 2900) — a 64 px stub throat tucked under the band plus a 100 px-wide
+  // strip (the road's width) running south-west into the sand, lip down.
+  // angle is the strip axis in radians (PI*0.75 = SW); the footprint trigger
+  // reaches the road edge, so inside-line drivers clip it (centre-line cars
+  // don't)
   { x: 2858, y: 1342, angle: Math.PI * 0.75 },
 ];
 const RAMPS_HALF_L = 60;      // px — half the pad length along its axis

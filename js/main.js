@@ -230,7 +230,11 @@ function buildWorld(scene) {
   // from the course file) rotates it into place. The pads are purely visual —
   // the launch itself is cars.js's trigger check.
   for (const r of RAMPS) {
-    scene.add.image(r.x, r.y, 'ramp').setDepth(-29.5).setScale(1 / TEX_SCALE)
+    // RAMP_TEX anchor, not 0.5: the turnout stub extends one-sided toward the
+    // road, so the entity sits off the texture's middle (js/textures.js)
+    scene.add.image(r.x, r.y, 'ramp')
+      .setOrigin(RAMP_TEX.ax / RAMP_TEX.w, RAMP_TEX.ay / RAMP_TEX.h)
+      .setDepth(-29.5).setScale(1 / TEX_SCALE)
       .setRotation(r.angle || 0);
   }
 
