@@ -16,8 +16,13 @@
 // tow truck (the game's own free tow) and refuels when it lands — including
 // from mid-service-errand, which the old refuel/repair exclusion used to
 // deadlock. Both modes dodge buildings, the parked row, local traffic and
-// (online) the server's player/AI proxies, and commit to a side lane to pass
-// a slower vehicle closing on in their lane. In kid mode, stuck detection
+// (online) the server's player/AI proxies, commit to a side lane to pass
+// a slower vehicle closing on in their lane, and — while a race is up —
+// dodge the checkpoint gantry posts, which funnel the car through the gate
+// opening instead of clipping them. While off the pavement (patrol mode) the
+// car aims at the nearest paved point instead of its graph node, so a cannon
+// knock or an avoidance bulge off the road ends in a quick return to asphalt
+// rather than a plough through the dirt. In kid mode, stuck detection
 // backs the car out and re-plans if it wanders off the route or pins itself
 // on the approach to a service stop — including a full back-out when it is
 // wedged in a tight spot (the garage's showroom gap: a U-turn in 100 px
@@ -64,6 +69,22 @@ function aiDist(ax, ay, bx, by) {
 // sharp turns, the driveway mouth and the stop point slow. See js/roadgraph.js.
 function aiBuildRoute(x, y, goalName) {
   return AI_GRAPH.route(x, y, goalName);
+}
+
+// Nearest paved point: the closest point on any road band (ring, driveways,
+// fountain spur) — the off-road recovery target. Aiming here while the car
+// is on sand heads for the shortest way back onto asphalt instead of plowing
+// dirt toward a graph node on the far side of the loop.
+function aiNearestRoad(x, y) {
+  let best = null;
+  let bestD = Infinity;
+  for (const b of roadBands()) {
+    const cx = Phaser.Math.Clamp(x, b.x, b.x + b.w);
+    const cy = Phaser.Math.Clamp(y, b.y, b.y + b.h);
+    const d = aiDist(x, y, cx, cy);
+    if (d < bestD) { bestD = d; best = { x: cx, y: cy }; }
+  }
+  return best;
 }
 
 function aiFreshState(local) {
@@ -137,11 +158,11 @@ function aiAvoid(scene, local, cmd, aim, aimGuard = 150) {
   // below walks it, and the lane-pass lead detection does too
   const obs = [];
 
-  const consider = (ox, oy, rad, ovx, ovy) => {
+  const consider = (ox, oy, rad, ovx, ovy, force) => {
     const ddx = ox - px, ddy = oy - py;
     const ahead = ddx * fx + ddy * fy;
     if (ahead < -rad || ahead > range) return; // behind us or out of range
-    if (aim && aiDist(ox, oy, aim.x, aim.y) < aimGuard) return; // near the target: deliberate
+    if (aim && !force && aiDist(ox, oy, aim.x, aim.y) < aimGuard) return; // near the target: deliberate
     const side = ddx * rx + ddy * ry;
     const corridor = rad + 34; // car radius 14 + margin
     if (Math.abs(side) > corridor) return; // well off to the side
@@ -194,7 +215,20 @@ function aiAvoid(scene, local, cmd, aim, aimGuard = 150) {
       obs.push({ x: ra.x, y: ra.y, r: 14, vx: 0, vy: 0, veh: true });
     }
   }
-  for (const o of obs) consider(o.x, o.y, o.r, o.vx, o.vy);
+  // Checkpoint gantry posts: solid against this car only while a race is up
+  // (the same visibility gate collideGatePosts uses in js/cars.js). One post
+  // stands at each end of a gate line, so steering away from both funnels the
+  // car through the gate opening — "inside the checkpoint" — instead of
+  // clipping a post. Corner ring nodes sit ON the gate line, well inside the
+  // aimGuard, so posts bypass the guard (force) rather than share it with the
+  // node — otherwise every corner gate would be skipped exactly when the car
+  // aims at it.
+  if (scene.gateGantry && scene.gateGantry.visible) {
+    for (const gp of GATE_POSTS) {
+      obs.push({ x: gp.x, y: gp.y, r: gp.r + 10, vx: 0, vy: 0, veh: false, noGuard: true });
+    }
+  }
+  for (const o of obs) consider(o.x, o.y, o.r, o.vx, o.vy, o.noGuard);
 
   // Lane passing: a slower vehicle in our lane that we're closing on gets a
   // committed move to the clearer side lane. The per-obstacle push alone
@@ -260,6 +294,16 @@ const DustAutopilot = {
     const stopNode = ai.mode === 'refuel' || ai.mode === 'repair'
       ? aiServiceStop(ai.mode) : null;
     const stopDist = stopNode ? aiDist(x, y, stopNode.x, stopNode.y) : 0;
+
+    // off-road recovery (patrol only): a car knocked off the loop (avoidance
+    // bulge, cannon knock, missed corner) used to keep aiming at the ring
+    // node — the straight line to a node across sand never touches the road
+    // until the car arrives, and nothing pulls it back meanwhile, so it
+    // plowed dirt. While off the pavement the patrol aims at the nearest
+    // paved point instead; the service modes keep their graph aiming because
+    // their legs deliberately cross dirt (the pump / garage driveways).
+    const retPt = ai.mode === 'patrol' && terrainAt(x, y) !== 'road'
+      ? aiNearestRoad(x, y) : null;
 
     // tight-spot crawl cap: within 150 px of the parked row (the garage's
     // showroom gap) the turning circle is the limit, not the throttle — a
@@ -425,6 +469,14 @@ const DustAutopilot = {
       case 'patrol': {
         const loop = AI_GRAPH.nodes;
         const node = loop[ai.ringIdx % loop.length];
+        if (retPt) {
+          // off-road recovery: head for the nearest asphalt; ringIdx holds
+          // until the wheels touch a band again — the node ahead is still
+          // the goal, recovery just shortens the way back to it
+          cmd = aiDrive(local, retPt.x, retPt.y,
+            aiDist(x, y, retPt.x, retPt.y), 999, tightCap);
+          break;
+        }
         const d = aiDist(x, y, node.x, node.y);
         if (d < AI_ARRIVE) {
           ai.ringIdx = (ai.ringIdx + 1) % loop.length;
@@ -507,9 +559,9 @@ const DustAutopilot = {
     // braking would fight the reverse
     if (cmd && !backing && (mobile || (stopNode && stopDist >= 60))) {
       const aim = mobile
-        ? (ai.mode === 'patrol'
+        ? (retPt || (ai.mode === 'patrol'
             ? AI_GRAPH.nodes[ai.ringIdx % AI_GRAPH.nodes.length]
-            : ai.route[ai.wp])
+            : ai.route[ai.wp]))
         : stopNode;
       const av = aiAvoid(scene, local, cmd, aim, mobile ? 150 : 70);
       if (av.push !== 0) cmd.steer = Phaser.Math.Clamp(cmd.steer + av.push, -1, 1);

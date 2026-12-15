@@ -2427,6 +2427,54 @@ placed what-you-see-is-what-you-get like the other textured art.
 
 ---
 
+## 30. AI driver — checkpoint funnel + off-road recovery `[x]`
+
+User request on the AI brains (`DustAutopilot`, kid/assist seats): a car
+avoiding a checkpoint should pass inside the gantry instead of clipping the
+posts, and a car knocked off the pavement should head back to asphalt fast
+instead of ploughing dirt.
+
+### What changed (`js/autopilot.js` only — no server change)
+
+- **Gantry-post avoidance:** `GATE_POSTS` join the `aiAvoid` obstacle scan
+  while `scene.gateGantry.visible` — the same race-phase gate the collider
+  uses (`collideGatePosts` in `js/cars.js` makes the posts solid only then).
+  Radius `gp.r + 10` and `noGuard`: the corner ring nodes sit on the gate
+  line, well inside the 150 px aimGuard, so without the bypass every corner
+  gate would be skipped exactly when the car aims at it. One post stands at
+  each end of a gate line, so steering away from both funnels the car
+  through the opening instead of clipping a post.
+- **Off-road recovery (patrol mode):** new `aiNearestRoad(x, y)` returns the
+  closest point on any `roadBands()` rect. While `terrainAt(x, y) !==
+  'road'`, patrol aims at that instead of the next ring node (the pass-lane
+  aim fallback uses it too); `ringIdx` holds until the wheels touch a band
+  again. The old node-aim sent a knocked-off car diagonally across sand
+  toward a node on the far side of the loop. Service modes keep graph
+  aiming — their legs deliberately cross dirt (pump / garage driveways).
+
+### Verification
+
+- `tests/ai-driver-probe.spec.js`, dedicated :8250 (a race needs >=2
+  players), green twice standalone:
+  - **off-road recovery:** solo tab, kid mode, car placed on sand 100 px
+    west of the left band with an eastward kick; poll until the wheels touch
+    asphalt. The corridor assertion (y holds 940..1060 until x >= 295) is
+    the discriminator — node-aiming bent the path north-east toward the TL
+    node ~700 px away instead of east at the band edge.
+  - **gantry posts:** two tabs race through the fountain menu, host seat 0
+    in kid mode. White-box pair: one `DustAutopilot.update` frame each with
+    the gantry visible vs hidden — only the post loop is gated on
+    visibility, so the steer/brake delta isolates it (steer tips away from
+    the west post, brake arms on the closing speed). Live leg: car placed
+    on the right straight north of gate G2, polled across G2's snapped line
+    — the crossing lands between the posts (`along` within the segment
+    span), the min post distance stays > 24 px (contact is ~18 px
+    centre-to-centre), no crash damage (a post hit at >=90 px/s gives
+    >= 0.045) and the far side is asphalt.
+- Full suite 86/86 at workers=4.
+
+---
+
 ## Build order
 
 1. ~~**0.1 boost**~~ — done (verified: browser probes + user driving test)
