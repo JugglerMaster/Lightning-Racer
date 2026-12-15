@@ -141,7 +141,7 @@
     return c;
   }
   // Baked ramp-pad texture for the WYSIWYG canvas and the inspector preview
-  // (§29): drawRampPad (js/textures.js, global via the same script tag) at
+  // (§31): drawRampPad (js/textures.js, global via the same script tag) at
   // the game's bake size, at 2x so it stays crisp when the editor is zoomed
   // in. Cached — the pad never changes at runtime.
   let RAMP_TEX = null;
@@ -490,7 +490,7 @@
 
     const doc = state.doc;
 
-    // corner-jump ramp pads (§29 WYSIWYG): the real baked pad texture, at
+    // corner-jump ramp pads (§31 WYSIWYG): the real baked pad texture, at
     // world size and rotated by the angle field — drawn BEFORE the band block
     // so bands and road markings paint over it, the same stack main.js uses
     // (pad under asphalt, lines win every overlap).
@@ -745,7 +745,7 @@
       ctx.stroke();
     }
 
-    // corner-jump ramps (§6.4, §27 rework, §29 WYSIWYG): with textures on the
+    // corner-jump ramps (§6.4, §27 rework, §31 WYSIWYG): with textures on the
     // pad is already drawn as its real texture under the bands (see the ramp
     // loop above draw()), so only the selection highlight rides on top here.
     // With textures off the marker stays compact like the other point

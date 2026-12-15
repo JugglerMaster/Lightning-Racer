@@ -496,6 +496,21 @@
       border-color: #f0b060;
       animation: bindsPulse 0.7s ease-in-out infinite alternate;
     }
+    .bind-keys {
+      display: flex; gap: 8px;
+    }
+    .bind-pad {
+      min-width: 76px;
+      color: #cfe8a2;
+      border-color: #4f6d37;
+    }
+    .bind-pad:hover { border-color: #a0d060; }
+    .bind-pad.listening {
+      color: #1a1410;
+      background: #a0d060;
+      border-color: #a0d060;
+      animation: bindsPulse 0.7s ease-in-out infinite alternate;
+    }
     @keyframes bindsPulse { from { opacity: 1; } to { opacity: 0.5; } }
     .handling-slider {
       flex: 1;
@@ -1063,6 +1078,7 @@
   <script src="js/trafficbrain.js"></script>
   <script src="js/keys.js"></script>
   <script src="js/touch.js"></script>
+  <script src="js/gamepad.js"></script>
   <script src="js/admin.js"></script>
   <script src="js/buildcheck.js"></script>
   <script src="js/main.js"></script>

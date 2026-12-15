@@ -1,8 +1,8 @@
-// tests/ai-driver-probe.spec.js — §30 AI driver (DustAutopilot) probe, two
+// tests/ai-driver-probe.spec.js — §32 AI driver (DustAutopilot) probe, two
 // live tabs against a dedicated server.py (see playwright.config.js /
 // tests/dedicated-server.js).
 //
-// Covers the two §30 behaviour fixes:
+// Covers the two §32 behaviour fixes:
 //   1. off-road recovery — a car knocked onto the sand aims at the NEAREST
 //      paved point instead of its next ring node, so it returns to asphalt
 //      instead of ploughing dirt. Solo tab, no race needed (patrol runs in

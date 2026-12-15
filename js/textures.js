@@ -119,12 +119,12 @@ function drawRock(ctx, w, h) {
 // pressed into the pad. Direction-agnostic by design — the momentum
 // launch flies the car along its own heading, so the pad must not point
 // anywhere (no arrow). The renderer draws it BELOW the road bands
-// (§29): the end that meets the road tucks under the asphalt and the
+// (§31): the end that meets the road tucks under the asphalt and the
 // road's paint wins every overlap.
 function drawRampPad(ctx, w, h) {
   ctx.clearRect(0, 0, w, h);
   const cx = w / 2, cy = h / 2;
-  // pad footprint (§27 rework, §29 attachment fix): a 120x100 strip — 100 px
+  // pad footprint (§27 rework, §31 attachment fix): a 120x100 strip — 100 px
   // across the axis is the road's width — baked axis-aligned (long axis =
   // local +x); the renderer rotates it by the ramp's angle field AND draws it
   // BELOW the road bands, so the end that meets the road tucks under the
@@ -169,7 +169,7 @@ function drawRampPad(ctx, w, h) {
   ctx.clip();
   speckles(ctx, w, h, ['#4c4c51', '#626267', '#505056', '#6a6a6f'], 110, 2);
   speckles(ctx, w, h, ['#75757a', '#7e7e83'], 36, 1);
-  // white edge lines (§29): the pad wears the road's own edge paint, inset
+  // white edge lines (§31): the pad wears the road's own edge paint, inset
   // like the ring's edge lines, so the launch strip reads as part of the road
   // family instead of a bare slab. They run the full length — the end that
   // meets the road is hidden under the band, the sand side shows

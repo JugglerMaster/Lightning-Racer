@@ -2387,7 +2387,97 @@ engine** so client and server can't drift.
 
 ---
 
-## 29. Ramp attachment + WYSIWYG placement `[x]`
+## 29. Gamepads — press-to-claim seats, arcade mapping, remappable `[x]`
+
+Drive with a controller. `js/gamepad.js` polls `navigator.getGamepads()` on
+rAF and feeds the **same `DustKeys` virtual path the touch overlay uses** —
+cars, HUD and net never learn the difference between keys, thumbs and a pad.
+Polling (not `gamepadconnected`) because Firefox only reports button state
+after a user gesture, and a sparse pad array needs re-reading every frame.
+
+### What changed
+
+- **Press-to-claim seats:** plugged pads wait; the first button press (or
+  stick push) claims the next free seat (P1/P2, mid-game capable — the
+  allocator respects the local seat count like the touch overlay), with a
+  toast naming the pairing. Disconnect releases only that pad's holds.
+- **Arcade defaults** (standard mapping): A accelerate, B brake/reverse,
+  left stick X steers (analog, deadzone — structural, not remappable), X
+  boost, Y ability, LB interact, RS handbrake, D-pad ←/→ binary steer
+  fallback, RB cycle car, Select mute, Start pause.
+- **Remappable** (§29 panel work): `js/keys.js` gains a per-seat pad bind
+  table (`dustValleyGamepadBinds`, `{ "0": {action: {button}} }`, one
+  button per action mirroring the keyboard `{code}` model). Every CONTROLS
+  row grows a green pad cell, plus a GAMEPAD group for the pad-only
+  one-shots (cycle/pause). Capture: click a pad cell → the poll loop takes
+  the next button press (no claim, no feed while listening); Escape cancels;
+  a conflicting bind swaps with the new button's previous action (same rule
+  as the keyboard column); RESET DEFAULTS covers the pad table. Stick axes
+  stay structural; car1-6/interactAlt start unbound but are bindable — they
+  ride the press queue, so pad-bound car buttons work with shop gating for
+  free.
+- **UI ownership:** while the marshal dock or the CONTROLS panel owns input
+  the pad holds still — and the transition into that state drops everything
+  it held, so the car stops instead of coasting out from under the panel;
+  closing re-feeds from the physical state. One-shots (mute/pause/cycle)
+  are edge-tracked through all of that, so a button held across the dock
+  never fires late. Mute calls `DustAudio.toggleMute()` directly, pause
+  calls `s.togglePause()`, cycle rides touch's `cycleTap` (new
+  `DustTouch.cycleSeat` export) for shop gating + refusal hints.
+- **Wiring:** `js/gamepad.js` after `touch.js` in index.html and
+  sandbox.html; `.bind-pad`/`.bind-keys` CSS for the panel cells. The
+  build-ID hash already covers `js/*.js`.
+
+### Verification
+
+- `tests/gamepad-probe.spec.js` (dedicated :8247, fake-pad harness via
+  `addInitScript`): press-to-claim order + independence, defaults drive
+  (A/stick/X), mute one-shot, panel transition drop + re-feed, rebind
+  through the real panel (capture, Escape cancel, swap, localStorage),
+  persistence across reload with the old button dead, disconnect release.
+- Full suite **85/85** green.
+
+---
+
+## 30. Race-start grace — the grid drives off clean `[x]`
+
+At GO the cars sit bumper-to-bumper on the grid, and the default behaviour is
+a grind: every contact layer pushes the packed cars apart, and nobody can
+move until the pile scatters. User-requested fix: for **2 s after GO** the
+cars phase through everything dynamic — same mechanism as SILK RIDE, walls
+stay solid.
+
+### What changed
+
+- **Client (`js/cars.js`, `js/main.js`):** `player.startGrace` ticks in
+  `updatePlayer` and folds into the existing `player.phase` flag
+  (`silk || ghost || flying || startGrace > 0`) — every collision early-return
+  (buildings, gate posts, fountain, parked cars, traffic, the other seat) and
+  the server-authority self-push in `collideCars` gate on `phase`, so the
+  whole dynamic world is skipped for free. `clampToWorld` is deliberately
+  *not* phase-gated: walls stay solid. `onNetGo` arms the timer per seat —
+  GO is the single entry point (offline is free-roam, tag/dance have no GO).
+- **Server (`server.py`):** `START_GRACE = 2.0` mirrors the client window;
+  `resolve_contacts` returns early for the window — no push-outs, no
+  impulses, no bump/hit relays, no tag arbitration. `go_at` is only set by a
+  race GO, so tag/dance/free roam never see the grace, and between races
+  `now - go_at` is huge so a stale value can't leak into the next one.
+- **No visuals:** the grace car looks normal (unlike silk's alpha); the GO
+  flash already covers the moment, and the behaviour is self-explanatory.
+
+### Verification
+
+- `tests/start-grace-probe.spec.js` (dedicated :8248, two tabs, real race via
+  the fountain menu): during the window — wall clamp holds, sitting inside a
+  parked car doesn't shove, sitting on the other seat doesn't separate the
+  pair (covers both the client self-push and the server skip); after the
+  window — phase clears and both overlaps resolve. Rival brake-pulsed to a
+  standstill. First run: green (15.5 s).
+- Full suite **86/86** green.
+
+---
+
+## 31. Ramp attachment + WYSIWYG placement `[x]`
 
 User feedback on §27's shipped pad: it read as a slab floating on the sand —
 its baked outline painted over the road's white edge lines where the two met,
@@ -2427,7 +2517,7 @@ placed what-you-see-is-what-you-get like the other textured art.
 
 ---
 
-## 30. AI driver — checkpoint funnel + off-road recovery `[x]`
+## 32. AI driver — checkpoint funnel + off-road recovery `[x]`
 
 User request on the AI brains (`DustAutopilot`, kid/assist seats): a car
 avoiding a checkpoint should pass inside the gantry instead of clipping the
@@ -2522,6 +2612,10 @@ instead of ploughing dirt.
     dirt cut, gate rework, ramp model + editor tool, `fly` sync bit;
     dedicated :8238 probe)
 23. ~~**21 balance pass**~~ — done (Mosey ghost silk + slow-tier speed lifts)
+24. ~~**29 gamepads**~~ — done (press-to-claim seats, arcade mapping,
+    remappable pad binds in CONTROLS; dedicated :8247 probe)
+25. ~~**30 race-start grace**~~ — done (2 s phase-through after GO, walls
+    solid, client + server mirror; dedicated :8248 probe)
 
 ## Verification checklist (per feature)
 

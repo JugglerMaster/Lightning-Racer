@@ -701,6 +701,8 @@ const DustTouch = (() => {
     enabled, refresh, clearAll, syncCycleLabel,
     isEditing: () => editing,
     layout: () => layout,
+    // gamepad.js's RB cycle path (§29): shop gating + refusal hint live here
+    cycleSeat: cycleTap,
   };
 })();
 
