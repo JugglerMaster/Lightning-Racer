@@ -782,6 +782,24 @@
     #adminToast.hidden { display: none; }
     #adminToast.fading { opacity: 0; }
 
+    /* WebGL context-loss toast (§33): a DOM element, not a Phaser object —
+       the browser compositor draws it, so it stays visible while the WebGL
+       canvas is dead and Phaser has stopped rendering */
+    #glToast {
+      position: fixed; top: 64px; left: 50%; transform: translateX(-50%);
+      z-index: 41;
+      padding: 5px 12px;
+      font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+      font-size: 9px; letter-spacing: 2px;
+      color: #f0a090;
+      background: rgba(26, 20, 16, 0.92);
+      border: 1px solid #8a4a37;
+      pointer-events: none;
+      transition: opacity 0.6s ease;
+    }
+    #glToast.hidden { display: none; }
+    #glToast.fading { opacity: 0; }
+
     /* button row shown on the pause screen */
     #pauseButtons {
       position: fixed; left: 50%; top: 72%; transform: translateX(-50%);
@@ -1022,6 +1040,10 @@
 
   <div id="adminToast" class="hidden"></div>
 
+  <!-- WebGL context-loss guard (§33 of PLAN.md): js/gl-recover.js shows this
+       DOM toast when the GPU driver hangs and the WebGL canvas freezes -->
+  <div id="glToast" class="hidden"></div>
+
   <div id="touchUI">
     <div id="tcTop" data-seat="0">
       <div class="tcRow">
@@ -1081,6 +1103,7 @@
   <script src="js/gamepad.js"></script>
   <script src="js/admin.js"></script>
   <script src="js/sandbox-boot.js"></script>
+  <script src="js/gl-recover.js"></script>
   <script src="js/main.js"></script>
 </body>
 </html>

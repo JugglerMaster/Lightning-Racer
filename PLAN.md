@@ -2565,6 +2565,54 @@ instead of ploughing dirt.
 
 ---
 
+## 33. WebGL context-loss guard — the frozen screen explains itself `[x]`
+
+User report from mediamachine (2026-12-14): frequent "desyncs" with the
+screen frozen on one repeated frame. Remote diagnosis over SSH: the box had
+just rebooted onto Ubuntu 26.04 (kernel 7.0.0, Mesa 26.2.4) and the previous
+boot's kernel log carried six i915 GPU hangs in 26 minutes, all inside
+Chromium's renderer (`GPU HANG: ecode 9:1:85dffffb, in CanvasRenderer`,
+"Resetting rcs0 for preemption time out") — a fresh distro GPU stack on a
+Skylake iGPU, not the game code. A hang kills the page's WebGL context;
+Phaser 3.90's renderer catches `webglcontextlost`, logs "WebGL Context lost.
+Renderer disabled" and stops drawing — while the game loop, audio and the
+WebSocket keep running underneath. The canvas holds the last frame forever
+("the same frame replayed"), and reloading to escape it loses the room
+position — the reported desync is a symptom, not a network bug. Neither the
+engine nor this game surfaced the state at all.
+
+### What changed
+
+- **`js/gl-recover.js` (new):** watches the game canvas for
+  `webglcontextlost` / `webglcontextrestored`. On loss it shows `#glToast`,
+  a DOM overlay styled like the admin toast — browser-composited, so it
+  survives the dead canvas (a Phaser-drawn banner could never be seen
+  here): "GRAPHICS DRIVER HUNG — RECOVERING…". Browsers normally restore
+  within seconds and Phaser rebuilds its programs; a restore that still
+  reports the context lost re-arms the countdown. If nothing arrives within
+  `GL_RECOVER_MS` (5 s, `?glRecoverMs=` override) the page shows "STILL
+  DOWN — RELOADING…" and reloads — a fresh client beats a sitting-on-a-
+  corpse screen.
+- **`index.html` + `sandbox.html` (byte-identical):** the `#glToast` element
+  + CSS (warning red, z-index 41 — above every overlay) and
+  `gl-recover.js` loaded before `main.js`.
+- **`js/main.js`:** `GlRecover.watch(window.dustValley)` right after the
+  game is constructed; a short canvas poll covers Phaser's deferred boot.
+  The editor page is pure canvas-2d — no WebGL context to lose there.
+
+### Verified
+
+- `tests/gl-recover-probe.spec.js` (dedicated :8251): the suite runs on the
+  forced-Canvas2D renderer, so the probe dispatches synthetic
+  `webglcontextlost` / `webglcontextrestored` events on the canvas — the
+  guard is pure DOM-event logic, so that is the same code path a real hang
+  takes. Loss → toast visible; restore → toast fades, loop keeps ticking;
+  an unrestored loss → the page reloads (sessionStorage load counter) and
+  the fresh document boots clean with no stale toast.
+- Full suite 89/89 at workers=4.
+
+---
+
 ## Build order
 
 1. ~~**0.1 boost**~~ — done (verified: browser probes + user driving test)

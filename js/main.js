@@ -2227,5 +2227,9 @@ async function bootGame() {
     console.warn('[hud] RacerHud font unavailable, falling back to monospace:', err);
   }
   window.dustValley = new Phaser.Game(config);
+  // WebGL context-loss guard (§33): a driver hang freezes the canvas on the
+  // last frame while the race keeps running underneath — show the DOM toast
+  // and reload if the context never comes back.
+  if (window.GlRecover) window.GlRecover.watch(window.dustValley);
 }
 bootGame();
