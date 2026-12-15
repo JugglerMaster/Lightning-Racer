@@ -15,16 +15,19 @@
 //      through the serializer without losing validity.
 //
 // Publish writes into the courses dir, so everything runs against a private
-// server instance (port 8238) with a PRIVATE courses dir (COURSES_DIR env,
-// seeded with the built-in course by server.py) — publishes can't race the
-// shared on-disk manifest other specs read, and the dir is removed afterwards.
+// server instance (port 8242, nobody else's — flight owns 8236 and ramp-jump
+// owns 8238, and startDedicatedServer REUSES an orphan on a shared port, so
+// two specs claiming one would cross-wire publishes) with a PRIVATE courses
+// dir (COURSES_DIR env, seeded with the built-in course by server.py) —
+// publishes can't race the shared on-disk manifest other specs read, and
+// the dir is removed afterwards.
 const { test, expect } = require('@playwright/test');
 const { startDedicatedServer, stopDedicatedServer } = require('./dedicated-server');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const DEDICATED_PORT = 8238;
+const DEDICATED_PORT = 8242;
 const PRIVATE_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'dv-editor-courses-'));
 const PROBE_ID = 'editor-probe-map';
 

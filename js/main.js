@@ -222,13 +222,15 @@ function buildWorld(scene) {
     scene.add.image(p.x, p.y, p.key).setDepth(2).setScale(1 / TEX_SCALE);
   }
 
-  // corner-jump ramps (§6.4, diagonal rework §27): launch pads hug the road
-  // edges like desert props — under every car and the gate gantries, above
-  // the road/sand tiles. The baked texture is an axis-aligned asphalt strip;
-  // `angle` (the strip axis from the course file) rotates it into place. The
-  // pads are purely visual — the launch itself is cars.js's trigger check
+  // corner-jump ramps (§6.4, diagonal rework §27, attachment fix §29): launch
+  // pads hug the road edges — drawn BETWEEN the sand (-30) and the road bands
+  // (-29) so the pad's end that meets the road tucks under the asphalt and the
+  // road's paint always wins the overlap (cars and gate gantries are above).
+  // The baked texture is an axis-aligned asphalt strip; `angle` (the strip axis
+  // from the course file) rotates it into place. The pads are purely visual —
+  // the launch itself is cars.js's trigger check.
   for (const r of RAMPS) {
-    scene.add.image(r.x, r.y, 'ramp').setDepth(2).setScale(1 / TEX_SCALE)
+    scene.add.image(r.x, r.y, 'ramp').setDepth(-29.5).setScale(1 / TEX_SCALE)
       .setRotation(r.angle || 0);
   }
 

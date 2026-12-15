@@ -112,30 +112,43 @@ function drawRock(ctx, w, h) {
 }
 
 // ---- corner-jump ramp (launch pad, §6.4) ----
-// A small road-textured launch pad on the inside (west) edge of the right
-// straight: an asphalt strip wearing the same weathered tarmac as the road
-// tile, its lip sticking off the track into the sand, with concentric tread
-// rings (the "spring") pressed into the pad. Direction-agnostic by design —
-// the momentum launch flies the car along its own heading, so the pad must
-// not point anywhere (no arrow). Drawn at prop depth 2, under every car.
-function rrectPath(ctx, x, y, w, h, r) {
-  ctx.beginPath();
-  ctx.moveTo(x + r, y);
-  ctx.arcTo(x + w, y, x + w, y + h, r);
-  ctx.arcTo(x + w, y + h, x, y + h, r);
-  ctx.arcTo(x, y + h, x, y, r);
-  ctx.arcTo(x, y, x + w, y, r);
-  ctx.closePath();
-}
-
+// A road-textured launch pad on the inside (west) edge of the right
+// straight: an asphalt strip wearing the same weathered tarmac as the
+// road tile, white edge lines like the ring's, its lip tapering off the
+// track into the sand, with concentric tread rings (the "spring")
+// pressed into the pad. Direction-agnostic by design — the momentum
+// launch flies the car along its own heading, so the pad must not point
+// anywhere (no arrow). The renderer draws it BELOW the road bands
+// (§29): the end that meets the road tucks under the asphalt and the
+// road's paint wins every overlap.
 function drawRampPad(ctx, w, h) {
   ctx.clearRect(0, 0, w, h);
   const cx = w / 2, cy = h / 2;
-  // pad footprint (§27 rework): a 120x100 strip — 100 px across the axis is
-  // the road's width — baked axis-aligned (long axis = local +x); the
-  // renderer rotates it by the ramp's angle field. The lip (the worn rim
-  // that curls off the track) sits at the +x end: the low end of the slope
+  // pad footprint (§27 rework, §29 attachment fix): a 120x100 strip — 100 px
+  // across the axis is the road's width — baked axis-aligned (long axis =
+  // local +x); the renderer rotates it by the ramp's angle field AND draws it
+  // BELOW the road bands, so the end that meets the road tucks under the
+  // asphalt and the road's own paint always wins the overlap. The high end
+  // (local -x) is therefore a straight full-width edge: no rounded corner
+  // poking out against the road edge, just a clean mouth the pad emerges
+  // from. The lip (the worn rim that curls off the track) sits at the +x end:
+  // the low end of the slope, tapering gradually into the sand
   const padL = 6, padR = 126, padT = 6, padB = 106;
+  // pad silhouette: square full-width high end (the road junction), the lip
+  // end tapering gradually — shoulders curve in over the last 22 px so the
+  // low end narrows to 56 px instead of ending in a full-width slab
+  const padPath = () => {
+    ctx.beginPath();
+    ctx.moveTo(padL, padT);
+    ctx.lineTo(padR - 16, padT);
+    ctx.quadraticCurveTo(padR - 6, padT + 1, padR - 3, padT + 8);
+    ctx.quadraticCurveTo(padR, padT + 14, padR, padT + 22);
+    ctx.lineTo(padR, padB - 22);
+    ctx.quadraticCurveTo(padR, padB - 14, padR - 3, padB - 8);
+    ctx.quadraticCurveTo(padR - 6, padB - 1, padR - 16, padB);
+    ctx.lineTo(padL, padB);
+    ctx.closePath();
+  };
   // shadow skirt: a soft dark pool so the pad sits ON the sand, offset toward
   // screen-down once the strip is rotated SW (local +x/-y)
   ctx.fillStyle = 'rgba(70, 50, 28, 0.4)';
@@ -147,15 +160,27 @@ function drawRampPad(ctx, w, h) {
   const slope = ctx.createLinearGradient(padL, 0, padR, 0);
   slope.addColorStop(0, '#5e5e63');
   slope.addColorStop(1, '#4f4f54');
-  rrectPath(ctx, padL, padT, padR - padL, padB - padT, 10);
+  padPath();
   ctx.fillStyle = slope;
   ctx.fill();
   // grain: the road tile's speckle passes, clipped to the pad
   ctx.save();
-  rrectPath(ctx, padL, padT, padR - padL, padB - padT, 10);
+  padPath();
   ctx.clip();
   speckles(ctx, w, h, ['#4c4c51', '#626267', '#505056', '#6a6a6f'], 110, 2);
   speckles(ctx, w, h, ['#75757a', '#7e7e83'], 36, 1);
+  // white edge lines (§29): the pad wears the road's own edge paint, inset
+  // like the ring's edge lines, so the launch strip reads as part of the road
+  // family instead of a bare slab. They run the full length — the end that
+  // meets the road is hidden under the band, the sand side shows
+  ctx.strokeStyle = '#e9e7de';
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.moveTo(padL, padT + 3.5);
+  ctx.lineTo(padR - 12, padT + 3.5);
+  ctx.moveTo(padL, padB - 3.5);
+  ctx.lineTo(padR - 12, padB - 3.5);
+  ctx.stroke();
   ctx.restore();
   // edge light: rotated SW, the local +y rim faces screen-up and catches the
   // light; the -y rim falls away
@@ -172,9 +197,16 @@ function drawRampPad(ctx, w, h) {
   ctx.lineTo(padR - 11, padT + 1);
   ctx.stroke();
   // the lip: the +x end curls off the track — a worn, lighter rim reads
-  // as tarmac edge catching the light where the pad ends
+  // as tarmac edge catching the light where the pad ends; it follows the
+  // taper so the worn edge hugs the narrowing nose instead of spanning a
+  // full-width cut
   ctx.fillStyle = '#6a6a70';
-  rrectPath(ctx, padR - 16, padT + 3, 14, padB - padT - 6, 6);
+  ctx.beginPath();
+  ctx.moveTo(padR - 15, padT + 5);
+  ctx.quadraticCurveTo(padR - 2, padT + 16, padR - 2, padT + 24);
+  ctx.lineTo(padR - 2, padB - 24);
+  ctx.quadraticCurveTo(padR - 2, padB - 16, padR - 15, padB - 5);
+  ctx.closePath();
   ctx.fill();
   // tread rings: concentric wheel ruts pressed into the pad — the "spring"
   // detail — offset toward the high end so the light still reads as above

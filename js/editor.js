@@ -140,6 +140,23 @@
     cctx.strokeRect(0.5, 0.5, w - 1, h - 1);
     return c;
   }
+  // Baked ramp-pad texture for the WYSIWYG canvas and the inspector preview
+  // (§29): drawRampPad (js/textures.js, global via the same script tag) at
+  // the game's bake size, at 2x so it stays crisp when the editor is zoomed
+  // in. Cached — the pad never changes at runtime.
+  let RAMP_TEX = null;
+  function rampPadTexture() {
+    if (RAMP_TEX !== null) return RAMP_TEX;
+    RAMP_TEX = null;
+    if (typeof drawRampPad !== 'function') return null;
+    const w = 132, h = 112, s = 2;
+    const canvas = makeCanvasLocal(w * s, h * s);
+    const cctx = canvas.getContext('2d');
+    cctx.scale(s, s);
+    drawRampPad(cctx, w, h);
+    RAMP_TEX = { canvas, w, h };
+    return RAMP_TEX;
+  }
   function previewFor(kind, key) {
     const cacheKey = kind + ':' + key;
     if (PREVIEW_CACHE.has(cacheKey)) return PREVIEW_CACHE.get(cacheKey);
@@ -186,6 +203,13 @@
         const cctx = canvas.getContext('2d'); cctx.fillStyle = '#c08040'; cctx.fillRect(0,0,w,h);
       }
       label = `${key} (${w}×${h})`;
+    } else if (kind === 'ramp') {
+      // the corner-jump pad: the real baked art (js/textures.js drawRampPad),
+      // same size the game bakes at
+      w = 132; h = 112;
+      const tex = rampPadTexture();
+      canvas = tex ? tex.canvas : null;
+      label = `ramp (${w}×${h})`;
     }
     const out = { canvas, w, h, label };
     PREVIEW_CACHE.set(cacheKey, out);
@@ -466,6 +490,21 @@
 
     const doc = state.doc;
 
+    // corner-jump ramp pads (§29 WYSIWYG): the real baked pad texture, at
+    // world size and rotated by the angle field — drawn BEFORE the band block
+    // so bands and road markings paint over it, the same stack main.js uses
+    // (pad under asphalt, lines win every overlap).
+    if (state.layers.ramps && state.showTextures) {
+      const pad = rampPadTexture();
+      if (pad) for (const r of doc.ramps) {
+        ctx.save();
+        ctx.translate(r.x, r.y);
+        ctx.rotate(r.angle || 0);
+        ctx.drawImage(pad.canvas, -pad.w / 2, -pad.h / 2, pad.w, pad.h);
+        ctx.restore();
+      }
+    }
+
     // road bands
     if (state.layers.bands) {
       // fills: committed bands, plus the band-tool preview rect when a drag
@@ -706,13 +745,27 @@
       ctx.stroke();
     }
 
-    // corner-jump ramps (§6.4, §27 rework): the in-game pad is a 120x100
-    // road-textured strip rotated by its angle field, but the editor marker
-    // stays compact like the other point entities (asphalt-tinted, tilted to
-    // match the strip's axis)
+    // corner-jump ramps (§6.4, §27 rework, §29 WYSIWYG): with textures on the
+    // pad is already drawn as its real texture under the bands (see the ramp
+    // loop above draw()), so only the selection highlight rides on top here.
+    // With textures off the marker stays compact like the other point
+    // entities (asphalt-tinted, tilted to match the strip's axis).
     if (state.layers.ramps) for (const r of doc.ramps) {
       const isSel = state.sel && state.sel.kind === 'ramp' && state.sel.ref === r;
       const ra = r.angle || 0;
+      if (state.showTextures) {
+        if (!isSel) continue;
+        ctx.save();
+        ctx.translate(r.x, r.y);
+        ctx.rotate(ra);
+        ctx.strokeStyle = '#e8c34a';
+        ctx.lineWidth = line(2);
+        ctx.setLineDash([line(6), line(4)]);
+        ctx.strokeRect(-60, -50, 120, 100);
+        ctx.setLineDash([]);
+        ctx.restore();
+        continue;
+      }
       ctx.fillStyle = isSel ? '#e8c34a' : '#5a5a60';
       ctx.beginPath();
       ctx.ellipse(r.x, r.y, line(12), line(7), ra, 0, Math.PI * 2);
@@ -2196,8 +2249,10 @@
     head.textContent = headText;
     box.append(head);
     // preview for texture-bearing entities
-    const previewKind = (sel.kind === 'building' || sel.kind === 'prop' || sel.kind === 'car' || sel.kind === 'spawn') ? sel.kind : null;
-    const previewKey = previewKind ? sel.ref.key : null;
+    // preview for texture-bearing entities (ramps carry no key field — the
+    // 'pad' label just names the shared art)
+    const previewKind = (sel.kind === 'building' || sel.kind === 'prop' || sel.kind === 'car' || sel.kind === 'spawn' || sel.kind === 'ramp') ? sel.kind : null;
+    const previewKey = sel.kind === 'ramp' ? 'pad' : (previewKind ? sel.ref.key : null);
     if (previewKind && previewKey) {
       const pv = document.createElement('div');
       pv.className = 'assetPreview';

@@ -2387,6 +2387,46 @@ engine** so client and server can't drift.
 
 ---
 
+## 29. Ramp attachment + WYSIWYG placement `[x]`
+
+User feedback on §27's shipped pad: it read as a slab floating on the sand —
+its baked outline painted over the road's white edge lines where the two met,
+and the editor only offered a compact dot marker, so the pad could not be
+placed what-you-see-is-what-you-get like the other textured art.
+
+### What changed
+
+- **Depth stack (`js/main.js`):** the ramp image moves from depth 2 (above
+  cars, gantries and every marking) to **-29.5** — between the sand (-30)
+  and the road bands (-29), under the markings (-28.9), the plaza (-28.5)
+  and the walls (-28). The pad's high end tucks under the asphalt and the
+  road's paint wins every overlap; cars and the gantry stay above it.
+- **Pad art (`js/textures.js`):** `rrectPath` is gone; the silhouette
+  (`padPath`) is now a square full-width high end — a clean mouth the pad
+  emerges from, no rounded corner poking out against the road edge — with
+  shoulder curves tapering the lip end over the last 22 px to a 56 px nose;
+  the worn lip rim follows the taper instead of spanning a full-width cut.
+  White edge lines (`#e9e7de`, 2.5 px, inset 3.5 px, clipped to the pad) run
+  the full length like the ring's, so the strip reads as road family.
+- **Editor WYSIWYG (`js/editor.js`):** with textures on, the real baked pad
+  (`drawRampPad` at bake size, 2x cached) draws rotated by `angle` before
+  the band block — the same stack the game uses, so bands and markings paint
+  over it. Selection is a dashed rotated rect on top; the compact ellipse
+  marker only shows with textures off. Palette and inspector get a
+  `previewFor('ramp')` entry, so the pad previews like the other art.
+
+### Verification
+
+- Screenshots: pad under the bands with the white edge lines winning the
+  overlap, dashed selection highlight, compact marker with textures off.
+- `editor.spec` green on its own :8242 — it moves off 8238 because
+  `startDedicatedServer` reuses a healthy orphan on a shared port and
+  ramp-jump owns 8238, so parallel workers cross-wired publishes.
+  `editor-edit.spec` and `ramp-jump-probe` untouched and green (look-only
+  change; the trigger is unchanged). Full suite 86/86 at workers=4.
+
+---
+
 ## Build order
 
 1. ~~**0.1 boost**~~ — done (verified: browser probes + user driving test)
