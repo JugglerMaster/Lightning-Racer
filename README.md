@@ -120,6 +120,29 @@ Touch layout (per-pointerId multi-touch, buttons and analog stick):
 One phone = one seat (Seat 0). Force the overlay on any device with
 `?touch=1`. In a portrait viewport the game area is letterboxed with the touch overlay laid out below it.
 
+### Gamepad
+
+Plug in a controller (Firefox-first; standard mapping) and press any button
+to claim the next free seat — pads seat themselves mid-game, and a toast
+names the pairing. Default arcade layout:
+
+| Action | Button |
+| --- | --- |
+| Accelerate / brake-reverse | A / B |
+| Steer | left stick X (D-pad ←/→ as binary fallback) |
+| Boost / car ability | X / Y |
+| Interact / handbrake | LB / RS click |
+| Cycle car | RB |
+| Mute / pause | Select / Start |
+
+Every button is remappable: the CONTROLS panel grows a green pad cell on
+each row (plus a GAMEPAD group for cycle/pause) — click a cell, press the
+pad button you want, and a conflicting bind swaps with it. The left stick's
+steering axis is structural (not remappable); car-select 1–6 and the alt
+interact start unbound but can be bound like anything else. While the
+CONTROLS panel or marshal dock is open the pad holds still, and it drops
+whatever it was holding the moment one of them takes over.
+
 ### Cars & abilities
 
 The roster is six cars (`js/cars.js`, `ROSTER`) — every car is drivable by a
@@ -248,8 +271,9 @@ already-running instance when one is up, unless CI) and kills it afterwards.
 │   ├── handling.js       # steering/feel tuning (slider)
 │   ├── autopilot.js      # per-seat AI driver (kid/assist/manual)
 │   ├── trafficbrain.js   # AI traffic errand brain
-│   ├── keys.js           # input polling + bindings rebind UI
+│   ├── keys.js           # input polling + bindings rebind UI (kbd + pad)
 │   ├── touch.js          # touch overlay + layout system
+│   ├── gamepad.js        # gamepad poll loop + press-to-claim seats
 │   ├── audio.js          # synthesized engine + boost voice
 │   ├── ldtk.js           # LDtk file parser (assets/courses/*.ldtk)
 │   ├── ldtk-export.js    # course document -> .ldtk project serializer

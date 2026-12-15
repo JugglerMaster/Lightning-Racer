@@ -84,6 +84,70 @@ function saveBinds(binds) {
   } catch (e) { /* private mode etc. — bindings just won't persist */ }
 }
 
+// ---- gamepad bindings (§29) ----
+// Per-seat pad button map: same model as the keyboard table (per-seat storage,
+// swap-on-conflict assignment, rebindable from the CONTROLS panel). A pad
+// feeds the same DustKeys virtual path the touch overlay uses, so a bound car
+// button (car1-6 / interactAlt) rides the press queue and works with the shop
+// gating for free. Defaults are the arcade layout; the left stick's steering
+// axis is structural — gamepad.js reads axes[0] directly and it is deliberately
+// not in this table (left/right below are the D-pad buttons beside it).
+const PAD_STORAGE_KEY = 'dustValleyGamepadBinds';
+
+// Pad-only one-shots with no keyboard twin — gamepad.js calls the scene /
+// audio directly, edge-tracked like the keyboard's edge actions. Remappable.
+const PAD_ONLY = [
+  { action: 'cycle', label: 'Cycle Car', button: 5 },
+  { action: 'pause', label: 'Pause', button: 9 },
+];
+
+// action -> default button index (-1 = unbound). Every keyboard action is
+// pad-bindable; D-pad up/down start unbound but can be bound to anything.
+const PAD_DEFAULT_BUTTONS = {
+  up: 0, down: 1, left: 14, right: 15,
+  boost: 2, ability: 3, interact: 4, handbrake: 11, mute: 8,
+  interactAlt: -1,
+  car1: -1, car2: -1, car3: -1, car4: -1, car5: -1, car6: -1,
+};
+
+function defaultPadBinds() {
+  const out = {};
+  for (const def of KEYBOARD_ACTIONS) {
+    const b = PAD_DEFAULT_BUTTONS[def.action];
+    out[def.action] = { button: b !== undefined ? b : -1 };
+  }
+  for (const def of PAD_ONLY) out[def.action] = { button: def.button };
+  return out;
+}
+
+// storage format: { "0": {action: {button}}, "1": {...} }
+function loadPadBinds(seat) {
+  try {
+    const raw = localStorage.getItem(PAD_STORAGE_KEY);
+    if (!raw) return defaultPadBinds();
+    const parsed = JSON.parse(raw);
+    let table = null;
+    if (parsed && typeof parsed === 'object' && parsed[seat] && typeof parsed[seat] === 'object') {
+      table = parsed[seat];
+    }
+    const base = defaultPadBinds();
+    if (!table) return base;
+    for (const action of Object.keys(base)) {
+      const v = table[action];
+      if (v && Number.isFinite(v.button)) base[action].button = v.button;
+    }
+    return base;
+  } catch (e) {
+    return defaultPadBinds();
+  }
+}
+
+function savePadBinds(binds) {
+  try {
+    localStorage.setItem(PAD_STORAGE_KEY, JSON.stringify(binds));
+  } catch (e) { /* private mode etc. — bindings just won't persist */ }
+}
+
 class KeybindManager {
   constructor() {
     this.playerBinds = [loadBinds(0), loadBinds(1)];
@@ -96,7 +160,9 @@ class KeybindManager {
     // virtual holds take precedence-free fallback when an axis is centered.
     this.axes = [Object.create(null), Object.create(null)];
     this.pressQueues = [new Set(), new Set()]; // actions pressed since last consume, per seat
-    this.listening = null;               // {action, seat} awaiting a rebind
+    this.listening = null;               // {action, seat} awaiting a keyboard rebind
+    this.padBinds = [loadPadBinds(0), loadPadBinds(1)];
+    this.padListening = null;            // {action, seat} awaiting a pad-button rebind
     this.panelOpen = false;
     this.uiCaptures = new Set();         // UI surfaces that own the keyboard
     this.activeSeat = 0;                 // which seat the rebind panel shows
@@ -119,6 +185,11 @@ class KeybindManager {
   bindsFor(playerIdx) {
     while (this.playerBinds.length <= playerIdx) this.playerBinds.push(defaultBinds(playerIdx));
     return this.playerBinds[playerIdx];
+  }
+
+  padBindsFor(playerIdx) {
+    while (this.padBinds.length <= playerIdx) this.padBinds.push(defaultPadBinds());
+    return this.padBinds[playerIdx];
   }
 
   makeInput(playerIdx) {
@@ -210,6 +281,7 @@ class KeybindManager {
   // ---- rebinding API ----
 
   startListen(action, seat) {
+    this.padListening = null; // one capture at a time
     this.listening = { action, seat: seat === undefined ? this.activeSeat : seat };
     renderBindsPanel();
   }
@@ -220,12 +292,32 @@ class KeybindManager {
     renderBindsPanel();
   }
 
+  // Pad rebind capture: gamepad.js's poll loop reports the next button press
+  // through assignGamepadButton. While a capture is pending the pad neither
+  // claims a seat nor feeds the car, so the press can't do either mid-rebind.
+  startGamepadListen(action, seat) {
+    this.listening = null;
+    this.padListening = { action, seat: seat === undefined ? this.activeSeat : seat };
+    renderBindsPanel();
+  }
+
+  cancelGamepadListen() {
+    if (!this.padListening) return;
+    this.padListening = null;
+    renderBindsPanel();
+  }
+
   resetDefaults() {
     const seat = this.activeSeat;
     this.playerBinds[seat] = defaultBinds(seat);
     const out = {};
     for (let s = 0; s < this.playerBinds.length; s++) out[s] = this.playerBinds[s];
     saveBinds(out);
+    // the pad column is part of "defaults" too
+    this.padBinds[seat] = defaultPadBinds();
+    const padOut = {};
+    for (let s = 0; s < this.padBinds.length; s++) padOut[s] = this.padBinds[s];
+    savePadBinds(padOut);
     // the panel's HANDLING group is part of "defaults" too — without this an
     // AI driver mode (assist / kid) or a tweaked steering sensitivity would
     // survive the reset and keep driving the seat after "RESET DEFAULTS"
@@ -252,6 +344,21 @@ class KeybindManager {
     this.keyState = Object.create(null); // held keys may now mean something else
   }
 
+  // Assign a pad button to an action; same swap-on-conflict behaviour, across
+  // the whole pad table (keyboard twins and the pad-only one-shots alike).
+  assignGamepadButton(action, button, seat) {
+    const binds = this.padBinds[seat] || (this.padBinds[seat] = defaultPadBinds());
+    const prev = binds[action] ? binds[action].button : -1;
+    for (const key of Object.keys(binds)) {
+      if (key === action) continue;
+      if (binds[key].button === button) binds[key].button = prev;
+    }
+    binds[action] = { button };
+    const out = {};
+    for (let s = 0; s < this.padBinds.length; s++) out[s] = this.padBinds[s];
+    savePadBinds(out);
+  }
+
   _isTyping() {
     const active = document.activeElement;
     if (!active || active === document.body) return false;
@@ -262,6 +369,17 @@ class KeybindManager {
 
   _handleKeyDown(event) {
     const code = event.code;
+
+    // capturing a pad rebind: Esc cancels; the pad press itself arrives via
+    // gamepad.js's poll loop (assignGamepadButton), other keys do nothing
+    if (this.padListening) {
+      if (code === 'Escape') {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        this.cancelGamepadListen();
+      }
+      return;
+    }
 
     // capturing a rebind: swallow everything
     if (this.listening) {
@@ -340,6 +458,7 @@ window.DustKeys = DustKeys;
 function openBindsPanel() {
   DustKeys.panelOpen = true;
   DustKeys.cancelListen();
+  DustKeys.cancelGamepadListen();
   DustKeys.clearPresses();
   // a held arrow before opening the panel would otherwise keep the car
   // accelerating underneath it (keydown is ignored while the panel is up)
@@ -352,6 +471,7 @@ function openBindsPanel() {
 function closeBindsPanel() {
   DustKeys.panelOpen = false;
   DustKeys.cancelListen();
+  DustKeys.cancelGamepadListen();
   const el = document.getElementById('binds');
   if (el) el.classList.add('hidden');
 }
@@ -375,6 +495,52 @@ function prettyKeyName(code) {
     return 'NUM ' + (sym[code.slice(6)] || code.slice(6));
   }
   return code;
+}
+
+// standard-mapping button names (the same layout Firefox reports for
+// Xbox/PS/Switch pads); -1 renders as unbound
+const PAD_BUTTON_NAMES = {
+  0: 'A', 1: 'B', 2: 'X', 3: 'Y',
+  4: 'LB', 5: 'RB', 6: 'LT', 7: 'RT',
+  8: 'SELECT', 9: 'START', 10: 'L3', 11: 'R3',
+  12: '↑', 13: '↓', 14: '←', 15: '→',
+};
+
+function prettyPadKeyName(button) {
+  if (!Number.isFinite(button) || button < 0) return '—';
+  return PAD_BUTTON_NAMES[button] || ('B' + button);
+}
+
+// one CONTROLS row: label on the left, capture buttons in a right-aligned
+// cluster (keyboard cell, pad cell, or both)
+function bindRow(labelText, cells) {
+  const row = document.createElement('div');
+  row.className = 'bind-row';
+  const label = document.createElement('span');
+  label.className = 'bind-label';
+  label.textContent = labelText;
+  const keys = document.createElement('span');
+  keys.className = 'bind-keys';
+  for (const c of cells) keys.appendChild(c);
+  row.appendChild(label);
+  row.appendChild(keys);
+  return row;
+}
+
+// the green pad cell: click to capture the next pad button press
+function padBindCell(action, seat, padBinds) {
+  const padBtn = document.createElement('button');
+  padBtn.type = 'button';
+  padBtn.className = 'bind-key bind-pad';
+  if (DustKeys.padListening && DustKeys.padListening.action === action && DustKeys.padListening.seat === seat) {
+    padBtn.classList.add('listening');
+    padBtn.textContent = 'PRESS PAD…';
+  } else {
+    const pb = padBinds[action];
+    padBtn.textContent = prettyPadKeyName(pb ? pb.button : -1);
+  }
+  padBtn.addEventListener('click', () => DustKeys.startGamepadListen(action, seat));
+  return padBtn;
 }
 
 function renderBindsPanel() {
@@ -403,6 +569,8 @@ function renderBindsPanel() {
     rowsEl.appendChild(tabs);
   }
 
+  const padBinds = DustKeys.padBindsFor(seat);
+
   let lastGroup = null;
   for (const def of KEYBOARD_ACTIONS) {
     if (def.group !== lastGroup) {
@@ -412,13 +580,6 @@ function renderBindsPanel() {
       h.textContent = def.group.toUpperCase();
       rowsEl.appendChild(h);
     }
-    const row = document.createElement('div');
-    row.className = 'bind-row';
-
-    const label = document.createElement('span');
-    label.className = 'bind-label';
-    label.textContent = def.label;
-
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'bind-key';
@@ -431,9 +592,16 @@ function renderBindsPanel() {
     }
     btn.addEventListener('click', () => DustKeys.startListen(def.action, seat));
 
-    row.appendChild(label);
-    row.appendChild(btn);
-    rowsEl.appendChild(row);
+    rowsEl.appendChild(bindRow(def.label, [btn, padBindCell(def.action, seat, padBinds)]));
+  }
+
+  // ---- gamepad: the pad-only one-shots (no keyboard twin) ----
+  const gpHead = document.createElement('div');
+  gpHead.className = 'binds-group';
+  gpHead.textContent = 'GAMEPAD';
+  rowsEl.appendChild(gpHead);
+  for (const def of PAD_ONLY) {
+    rowsEl.appendChild(bindRow(def.label, [padBindCell(def.action, seat, padBinds)]));
   }
 
   // ---- handling: steering sensitivity + AI driver mode (per seat) ----
@@ -496,7 +664,9 @@ function renderBindsPanel() {
     const who = two ? ' — PLAYER ' + (seat + 1) : '';
     hint.textContent = DustKeys.listening
       ? 'PRESS A KEY — ESC CANCELS' + who
-      : 'CLICK A KEY TO REBIND · A KEY ALREADY BOUND TO ANOTHER ACTION SWAPS WITH IT';
+      : DustKeys.padListening
+        ? 'PRESS A PAD BUTTON — ESC CANCELS' + who
+        : 'CLICK A KEY OR PAD BUTTON TO REBIND · A BIND ANOTHER ACTION HOLDS SWAPS WITH IT';
   }
 }
 

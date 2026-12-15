@@ -2387,6 +2387,58 @@ engine** so client and server can't drift.
 
 ---
 
+## 29. Gamepads — press-to-claim seats, arcade mapping, remappable `[x]`
+
+Drive with a controller. `js/gamepad.js` polls `navigator.getGamepads()` on
+rAF and feeds the **same `DustKeys` virtual path the touch overlay uses** —
+cars, HUD and net never learn the difference between keys, thumbs and a pad.
+Polling (not `gamepadconnected`) because Firefox only reports button state
+after a user gesture, and a sparse pad array needs re-reading every frame.
+
+### What changed
+
+- **Press-to-claim seats:** plugged pads wait; the first button press (or
+  stick push) claims the next free seat (P1/P2, mid-game capable — the
+  allocator respects the local seat count like the touch overlay), with a
+  toast naming the pairing. Disconnect releases only that pad's holds.
+- **Arcade defaults** (standard mapping): A accelerate, B brake/reverse,
+  left stick X steers (analog, deadzone — structural, not remappable), X
+  boost, Y ability, LB interact, RS handbrake, D-pad ←/→ binary steer
+  fallback, RB cycle car, Select mute, Start pause.
+- **Remappable** (§29 panel work): `js/keys.js` gains a per-seat pad bind
+  table (`dustValleyGamepadBinds`, `{ "0": {action: {button}} }`, one
+  button per action mirroring the keyboard `{code}` model). Every CONTROLS
+  row grows a green pad cell, plus a GAMEPAD group for the pad-only
+  one-shots (cycle/pause). Capture: click a pad cell → the poll loop takes
+  the next button press (no claim, no feed while listening); Escape cancels;
+  a conflicting bind swaps with the new button's previous action (same rule
+  as the keyboard column); RESET DEFAULTS covers the pad table. Stick axes
+  stay structural; car1-6/interactAlt start unbound but are bindable — they
+  ride the press queue, so pad-bound car buttons work with shop gating for
+  free.
+- **UI ownership:** while the marshal dock or the CONTROLS panel owns input
+  the pad holds still — and the transition into that state drops everything
+  it held, so the car stops instead of coasting out from under the panel;
+  closing re-feeds from the physical state. One-shots (mute/pause/cycle)
+  are edge-tracked through all of that, so a button held across the dock
+  never fires late. Mute calls `DustAudio.toggleMute()` directly, pause
+  calls `s.togglePause()`, cycle rides touch's `cycleTap` (new
+  `DustTouch.cycleSeat` export) for shop gating + refusal hints.
+- **Wiring:** `js/gamepad.js` after `touch.js` in index.html and
+  sandbox.html; `.bind-pad`/`.bind-keys` CSS for the panel cells. The
+  build-ID hash already covers `js/*.js`.
+
+### Verification
+
+- `tests/gamepad-probe.spec.js` (dedicated :8247, fake-pad harness via
+  `addInitScript`): press-to-claim order + independence, defaults drive
+  (A/stick/X), mute one-shot, panel transition drop + re-feed, rebind
+  through the real panel (capture, Escape cancel, swap, localStorage),
+  persistence across reload with the old button dead, disconnect release.
+- Full suite **85/85** green.
+
+---
+
 ## Build order
 
 1. ~~**0.1 boost**~~ — done (verified: browser probes + user driving test)
@@ -2434,6 +2486,8 @@ engine** so client and server can't drift.
     dirt cut, gate rework, ramp model + editor tool, `fly` sync bit;
     dedicated :8238 probe)
 23. ~~**21 balance pass**~~ — done (Mosey ghost silk + slow-tier speed lifts)
+24. ~~**29 gamepads**~~ — done (press-to-claim seats, arcade mapping,
+    remappable pad binds in CONTROLS; dedicated :8247 probe)
 
 ## Verification checklist (per feature)
 
