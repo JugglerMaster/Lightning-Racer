@@ -76,10 +76,14 @@ function loadClient(json) {
   // must not leak into the fallback measurement.
   const worldSrc = read('js/world.js');
   const roadSrc = read('js/roadgraph.js');
+  const linesSrc = read('js/roadlines.js');
   const gateSrc = read('js/gate-snap.js');
   const runWorld = (tail) => {
     const ctx = vm.createContext({ console, Math, __course: parsed });
     vm.runInNewContext(roadSrc, ctx, { filename: 'js/roadgraph.js' });
+    // roadlines.js before gate-snap.js: the snap derives its guide paths
+    // from RoadLines.compute (top-level const, shared across scripts)
+    vm.runInNewContext(linesSrc, ctx, { filename: 'js/roadlines.js' });
     vm.runInNewContext(gateSrc, ctx, { filename: 'js/gate-snap.js' });
     return vm.runInNewContext(
       `${worldSrc}\n${tail}`,
@@ -254,20 +258,29 @@ function compare({ parsed, geometry, applied, error }, server) {
   add('graph', graphProblems,
     `source ${cSource}, loop ${cg.nodes.length}, services ${cServices.length}, exits ${Object.keys(server.exits || {}).length}, merges ${sMerges.length}, sharp ${sSharp.filter(Boolean).length}`);
 
-  // ---- road bands: multiset of (x, y, w, h) rects (the server drops the
-  // band names). The client also requires the four ring bands — applyCourse
-  // enforces it, assert the parse carries them. ----
+  // ---- road bands: multiset of (x, y, w, h, size, dir) rows — the server
+  // drops the band names, but size/dir (road-paving plan §4) must agree:
+  // the client derives them in toBand() (explicit file value else the
+  // geometry preset / 'auto'), the server in _course_ldtk the same way, so
+  // a mismatch means the two parsers read the fields differently. The
+  // client also requires the four ring bands — applyCourse enforces it,
+  // assert the parse carries them. ----
   const bandProblems = [];
   const missing = ['top', 'bottom', 'left', 'right'].filter((n) => !parsed.bands.some((b) => b.band === n));
   if (missing.length) bandProblems.push(`client parse missing ring band(s) ${missing.join(', ')} — applyCourse would refuse the course`);
-  const cb = byRect(geometry.roadBands().map((b) => [b.x, b.y, b.w, b.h]));
-  const sb = byRect(server.bands);
+  const fmtBand = (r) => `${fmtRect(r)} ${r[4]}/${r[5]}`;
+  const cb = byRect(geometry.roadBands().map((b) => [b.x, b.y, b.w, b.h, b.size, b.dir]));
+  const sb = byRect((server.bands || []).map((r, i) => {
+    const meta = (server.band_meta || [])[i] || [];
+    return [...r, meta[0], meta[1]];
+  }));
   if (cb.length !== sb.length) bandProblems.push(`count: client ${cb.length} vs server ${sb.length}`);
   for (let i = 0; i < Math.max(cb.length, sb.length); i++) {
     const c = cb[i];
     const s = sb[i];
-    if (!c || !s) bandProblems.push(`${i + 1}. rect: ${c ? `client-only ${fmtRect(c)}` : `server-only ${fmtRect(s)}`}`);
-    else if (!c.every((v, k) => close(v, s[k]))) bandProblems.push(`${i + 1}. rect: client ${fmtRect(c)} vs server ${fmtRect(s)}`);
+    if (!c || !s) bandProblems.push(`${i + 1}. rect: ${c ? `client-only ${fmtBand(c)}` : `server-only ${fmtBand(s)}`}`);
+    else if (!c.slice(0, 4).every((v, k) => close(v, s[k]))) bandProblems.push(`${i + 1}. rect: client ${fmtRect(c)} vs server ${fmtRect(s)}`);
+    else if (c[4] !== s[4] || c[5] !== s[5]) bandProblems.push(`${i + 1}. size/dir: client ${fmtBand(c)} vs server ${fmtBand(s)}`);
   }
   add('bands', bandProblems,
     `${cb.length} rects, ring bands ${missing.length ? `MISSING ${missing.join('/')}` : 'present'}`);

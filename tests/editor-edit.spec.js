@@ -12,7 +12,10 @@
 //   7. unknown-texture-key validation warnings,
 //   8. the localStorage draft: autosaved on edit, restored after a reload,
 //      never overriding an explicit ?course= load, cleared by import,
-//   9. .ldtk import through the file picker.
+//   9. .ldtk import through the file picker,
+//  10. band-tool painting and the road-size model: size-locked drags,
+//      click tiles, dir-driven resize locks, and size/dir surviving
+//      save -> export -> re-import with defaults omitted.
 //
 // Runs against a private server instance (port 8239) with a private courses
 // dir, same isolation story as editor.spec.js.
@@ -165,7 +168,7 @@ test('copy/paste lands gates at the cursor and keeps node names unique', async (
   expect(nodePaste.edges).toBe(4); // the clone has no edges of its own
 });
 
-test('the SE handle resizes a band from its anchored corner; undo reverts', async ({ page }) => {
+test('the SE handle stretches a sized band\'s length axis; the locked cross axis holds; undo reverts', async ({ page }) => {
   const { w2p, st } = await openEditor(page);
   const inside = await w2p(1600, 295); // top band, clear of gate 0 and the n1->n2 edge
   await page.mouse.click(inside.x, inside.y);
@@ -180,11 +183,13 @@ test('the SE handle resizes a band from its anchored corner; undo reverts', asyn
     const b = window.__editor.state.doc.bands.find((x) => x.band === 'top');
     return { x: b.x, y: b.y, w: b.w, h: b.h };
   });
-  // bands are top-left anchored: the corner moves, the origin does not
+  // bands are top-left anchored: the corner moves, the origin does not.
+  // the band is sized (h = 100 = main width): only the length axis stretches,
+  // the cross axis stays locked at its standard width
   expect(resized.x).toBe(200);
   expect(resized.y).toBe(200);
   expect(resized.w).toBeGreaterThan(2000);
-  expect(resized.h).toBeGreaterThan(100);
+  expect(resized.h).toBe(100);
 
   await page.keyboard.press('Control+z');
   const reverted = await st(() => {
@@ -192,6 +197,137 @@ test('the SE handle resizes a band from its anchored corner; undo reverts', asyn
     return { w: b.w, h: b.h };
   });
   expect(reverted).toEqual({ w: 2000, h: 100 });
+});
+
+test('a custom-width band resizes freely on both axes', async ({ page }) => {
+  const { w2p, st } = await openEditor(page);
+  await st(() => {
+    window.__editor.state.doc.bands.push(
+      { band: 'driveway', surface: 'asphalt', x: 600, y: 600, w: 130, h: 170 });
+  });
+  const inside = await w2p(665, 685); // the custom band's middle
+  await page.mouse.click(inside.x, inside.y);
+  expect(await st(() => window.__editor.state.sel.kind)).toBe('band');
+
+  const se = await w2p(730, 770); // its south-east corner
+  await page.mouse.move(se.x, se.y);
+  await page.mouse.down();
+  await page.mouse.move(se.x + 50, se.y + 50, { steps: 6 });
+  await page.mouse.up();
+  const resized = await st(() => {
+    const b = window.__editor.state.doc.bands.find((x) => x.x === 600 && x.y === 600);
+    return { x: b.x, y: b.y, w: b.w, h: b.h };
+  });
+  // no standard width in sight: nothing is locked, the corner stretches both
+  expect(resized.x).toBe(600);
+  expect(resized.y).toBe(600);
+  expect(resized.w).toBeGreaterThan(130);
+  expect(resized.h).toBeGreaterThan(170);
+});
+
+test('a dir-marked band locks its cross axis even when geometry disagrees', async ({ page }) => {
+  const { w2p, st } = await openEditor(page);
+  await st(() => {
+    window.__editor.state.doc.bands.push(
+      { band: 'driveway', surface: 'asphalt', size: 'service', dir: 'v',
+        x: 900, y: 600, w: 70, h: 300 });
+  });
+  const inside = await w2p(935, 750);
+  await page.mouse.click(inside.x, inside.y);
+  expect(await st(() => window.__editor.state.sel.kind)).toBe('band');
+
+  // dir='v' marks a vertical road: the 70 px width is the locked cross axis
+  // even though the band is taller than wide, so only the n/s (length)
+  // handles exist — dragging the south edge stretches h, w never moves
+  const s = await w2p(935, 900); // bottom-centre handle
+  const target = await w2p(935, 1000);
+  await page.mouse.move(s.x, s.y);
+  await page.mouse.down();
+  await page.mouse.move(target.x, target.y, { steps: 6 });
+  await page.mouse.up();
+  const resized = await st(() => {
+    const b = window.__editor.state.doc.bands.find((x) => x.x === 900 && x.y === 600);
+    return { x: b.x, y: b.y, w: b.w, h: b.h };
+  });
+  expect(resized).toEqual({ x: 900, y: 600, w: 70, h: 400 });
+});
+
+test('the band tool drags with the cross axis locked to the palette size, centred on the cursor line', async ({ page }) => {
+  const { w2p, st } = await openEditor(page);
+  await page.click('#palette .tool[data-tool="band"]');
+  await page.selectOption('#bandSize', 'service');
+
+  // horizontal drag with a 50 px downward drift: the width stays locked at
+  // 70 and the band centres on the END cursor line (y 650 -> 615..685), not
+  // the start line and not the dragged height
+  const a = await w2p(600, 600);
+  const b = await w2p(1000, 650);
+  await page.mouse.move(a.x, a.y);
+  await page.mouse.down();
+  await page.mouse.move(b.x, b.y, { steps: 5 });
+  await page.mouse.up();
+  const first = await st(() => {
+    const ed = window.__editor;
+    const bands = ed.state.doc.bands;
+    return { band: bands[bands.length - 1], sel: ed.state.sel.kind };
+  });
+  expect(first.sel).toBe('band');
+  expect(first.band).toMatchObject({
+    band: 'driveway', surface: 'pavement', pad: false,
+    size: 'service', dir: 'auto',
+    x: 600, y: 615, w: 400, h: 70,
+  });
+
+  // a 15 px drag below one size long still commits a full size x size
+  const c = await w2p(1700, 900);
+  const d = await w2p(1700, 915);
+  await page.mouse.move(c.x, c.y);
+  await page.mouse.down();
+  await page.mouse.move(d.x, d.y, { steps: 3 });
+  await page.mouse.up();
+  const second = await st(() => {
+    const bands = window.__editor.state.doc.bands;
+    return bands[bands.length - 1];
+  });
+  expect(second).toMatchObject({ x: 1665, y: 900, w: 70, h: 70, size: 'service' });
+});
+
+test('a bare click with the band tool places one size x size tile, grid-snapped', async ({ page }) => {
+  const { w2p, st } = await openEditor(page);
+  await page.click('#palette .tool[data-tool="band"]');
+  // the palette size defaults to main (100 px)
+
+  const p1 = await w2p(800, 600);
+  await page.mouse.click(p1.x, p1.y);
+  const tile1 = await st(() => {
+    const ed = window.__editor;
+    const bands = ed.state.doc.bands;
+    return { band: bands[bands.length - 1], sel: ed.state.sel.kind };
+  });
+  expect(tile1.sel).toBe('band');
+  expect(tile1.band).toMatchObject({
+    band: 'driveway', size: 'main', dir: 'auto',
+    x: 750, y: 550, w: 100, h: 100,
+  });
+
+  // the click point snaps to the 10 px grid before centring: (803,607) -> (800,610)
+  const p2 = await w2p(803, 607);
+  await page.mouse.click(p2.x, p2.y);
+  const tile2 = await st(() => {
+    const bands = window.__editor.state.doc.bands;
+    return bands[bands.length - 1];
+  });
+  expect(tile2).toMatchObject({ x: 750, y: 560, w: 100, h: 100 });
+
+  // service size places the smaller 70 x 70 tile
+  await page.selectOption('#bandSize', 'service');
+  const p3 = await w2p(500, 1100);
+  await page.mouse.click(p3.x, p3.y);
+  const tile3 = await st(() => {
+    const bands = window.__editor.state.doc.bands;
+    return bands[bands.length - 1];
+  });
+  expect(tile3).toMatchObject({ x: 465, y: 1065, w: 70, h: 70, size: 'service' });
 });
 
 test('dragging an edge endpoint handle onto a node re-routes the edge', async ({ page }) => {
@@ -395,6 +531,82 @@ test('importing a .ldtk file loads it, clears the draft, and New resets', async 
     name: window.__editor.state.meta.name,
   }));
   expect(fresh).toEqual({ gates: 2, name: 'New Map' });
+});
+
+test('size and dir survive save -> export -> re-import, defaults stay omitted', async ({ page }) => {
+  page.on('dialog', (d) => d.accept()); // unsaved work confirms before import
+  const { w2p, st } = await openEditor(page);
+  await page.click('#palette .tool[data-tool="band"]');
+  await page.selectOption('#bandSize', 'service');
+  await page.selectOption('#bandDir', 'v');
+
+  // paint a vertical service driveway: (765,900) 70x300, size/dir explicit
+  const a = await w2p(800, 900);
+  const b = await w2p(800, 1200);
+  await page.mouse.move(a.x, a.y);
+  await page.mouse.down();
+  await page.mouse.move(b.x, b.y, { steps: 5 });
+  await page.mouse.up();
+
+  // flip its dir through the properties panel (the setter the exporter sees)
+  await page.click('#palette .tool[data-tool="select"]');
+  const mid = await w2p(800, 1050);
+  await page.mouse.click(mid.x, mid.y);
+  expect(await st(() => window.__editor.state.sel.kind)).toBe('band');
+  const dirRow = page.locator('#props .row')
+    .filter({ has: page.locator('label', { hasText: /^dir$/ }) });
+  await dirRow.locator('select').selectOption('h');
+  expect(await st(() => window.__editor.state.doc.bands.find((x) => x.x === 765).dir)).toBe('h');
+
+  // resize the ring top band to service through the panel too: h 100 -> 70
+  // (1700,295 is on the band, clear of the n1->n2 edge, Rex and gate 0)
+  const topPt = await w2p(1700, 295);
+  await page.mouse.click(topPt.x, topPt.y);
+  expect(await st(() => window.__editor.state.sel.kind)).toBe('band');
+  const sizeRow = page.locator('#props .row')
+    .filter({ has: page.locator('label', { hasText: /^size$/ }) });
+  await sizeRow.locator('select').selectOption('service');
+  expect(await st(() => {
+    const t = window.__editor.state.doc.bands.find((x) => x.band === 'top');
+    return { h: t.h, size: t.size };
+  })).toEqual({ h: 70, size: 'service' });
+
+  // export -> import round trip
+  const projectJson = await st(() => JSON.stringify(window.__editor.buildProjectJson()));
+  const importPath = path.join(IMPORT_DIR, 'roundtrip-course.ldtk');
+  fs.writeFileSync(importPath, projectJson, 'utf-8');
+  await page.setInputFiles('#importFile', importPath);
+  await page.waitForFunction(() => /imported/.test(document.getElementById('msg').textContent));
+
+  const after = await st(() => {
+    const doc = window.__editor.state.doc;
+    const painted = doc.bands.find((x) => x.x === 765 && x.y === 900);
+    const top = doc.bands.find((x) => x.band === 'top');
+    return {
+      painted: painted && { x: painted.x, y: painted.y, w: painted.w, h: painted.h, size: painted.size, dir: painted.dir },
+      top: top && { h: top.h, size: top.size },
+    };
+  });
+  expect(after.painted).toMatchObject({
+    x: 765, y: 900, w: 70, h: 300, size: 'service', dir: 'h',
+  });
+  expect(after.top).toEqual({ h: 70, size: 'service' });
+
+  // the exported file carries the non-default fields and omits the defaults:
+  // the painted band has size+dir, the resized top band has size but no dir
+  // ('auto' is the default), the untouched left band has neither
+  const project = JSON.parse(fs.readFileSync(importPath, 'utf-8'));
+  const roads = project.levels[0].layerInstances
+    .find((l) => l.__identifier === 'roads').entityInstances;
+  const fieldsOf = (inst) => inst.fieldInstances.map((f) => f.__identifier);
+  const paintedInst = roads.find((r) => r.px[0] === 765 && r.px[1] === 900);
+  const topInst = roads.find((r) => r.px[0] === 200 && r.px[1] === 200 && r.width === 2000);
+  const leftInst = roads.find((r) => r.px[0] === 200 && r.px[1] === 200 && r.width === 100);
+  expect(fieldsOf(paintedInst)).toEqual(expect.arrayContaining(['size', 'dir']));
+  expect(fieldsOf(topInst)).toContain('size');
+  expect(fieldsOf(topInst)).not.toContain('dir');
+  expect(fieldsOf(leftInst)).not.toContain('size');
+  expect(fieldsOf(leftInst)).not.toContain('dir');
 });
 
 test('test drive stores a local sandbox draft and opens sandbox without touching server course', async ({ page }) => {

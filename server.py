@@ -661,11 +661,19 @@ def _course_ldtk(path):
                     # RoadBand rects pivot at (0, 0), so px is the top-left
                     # corner: the band is (px, width, height), not centred.
                     # pad marks an apron/pad a car parks on — the gate snap
-                    # keeps pads out of the rim-mouth filter.
-                    bands.append((inst["px"][0], inst["px"][1],
-                                  inst["width"], inst["height"],
+                    # keeps pads out of the rim-mouth filter. size/dir are
+                    # the road-paving plan's optional fields: size names the
+                    # width preset (missing = derived from the geometry by
+                    # _road_size_of, mirroring js/world.js roadSizeOf), dir
+                    # the marking axis (missing = 'auto', the longer
+                    # dimension). Both mirror js/ldtk.js parse() so the two
+                    # parsers agree field by field.
+                    bw, bh = inst["width"], inst["height"]
+                    bands.append((inst["px"][0], inst["px"][1], bw, bh,
                                   vals.get("band") or "driveway",
-                                  bool(vals.get("pad"))))
+                                  bool(vals.get("pad")),
+                                  vals.get("size") or _road_size_of(bw, bh),
+                                  vals.get("dir") or "auto"))
                 elif name == "services":
                     # The fountain plaza gate: this kind='fountain'
                     # InteractPoint is what js/ldtk.js exposes as
@@ -780,20 +788,38 @@ def _queue_standoff(course, mouth):
             mouth["y"] - qdy / qlen * 130.0)
 
 # Lane-indexed following (Phase A of the AI-brain work): cars hold a lateral
-# lane inside the 100 px ring band instead of stacking on the centerline.
-# Lanes sit at +/- AI_LANE_OFF px from the band centerline — car half-width
-# ~11 px leaves a 13 px margin to the edge, and the 52 px lane-to-lane gap
-# clears the oriented-box footprints of two near-parallel cars, so
-# adjacent-lane cars never shove each other. The preferred lane is the RIGHT
-# of the traffic direction (the ring runs clockwise, so right = ring-inside);
-# a faster car stuck behind a slower one in the same lane steps to the other
-# lane to pass, and only returns once both lanes ahead are clear. Mirrored by
-# updateTraffic (js/cars.js).
-AI_LANE_OFF = 26.0        # lateral lane offset from the band centerline
+# lane inside the ring band instead of stacking on the centerline. Lanes sit
+# at +/- the band's lane offset px from the band centerline — on the 100 px
+# main roads that is AI_LANE_OFF (car half-width ~11 px leaves a 13 px margin
+# to the edge, and the 52 px lane-to-lane gap clears the oriented-box
+# footprints of two near-parallel cars, so adjacent-lane cars never shove
+# each other). Narrow bands get a proportionate lane: _lane_off() pulls the
+# offset in so the car's own half-width plus AI_LANE_MARGIN still fits inside
+# the band (a 70 px service road -> 20 px lanes, 40 px apart — still past
+# AI_LANE_DIFF, so the two lanes stay distinct). The preferred lane is the
+# RIGHT of the traffic direction (the ring runs clockwise, so right =
+# ring-inside); a faster car stuck behind a slower one in the same lane
+# steps to the other lane to pass, and only returns once both lanes ahead
+# are clear. The client (js/cars.js updateTraffic) keeps the fixed main-road
+# constants — lanes are server-authoritative and the server relays car state.
+AI_LANE_OFF = 26.0        # lateral lane offset on a main (100 px) band
 AI_LANE_COMMIT = 2.5      # s a lane change is committed before reconsidering
-AI_LANE_RANGE = 60.0      # |lat| within which lane logic applies (band half 50)
+AI_LANE_MARGIN = 4.0      # px kept between a lane-keeper car's edge and the band edge
+AI_LANE_RANGE_PAD = 10.0  # px past the band half-width where lane logic still applies
 AI_LANE_DIFF = 34.0       # lateral gap that counts as "same lane"
 AI_LANE_SLOW = 0.85       # leader slower than this share of my cruise = blocker
+
+
+def _lane_off(half_width):
+    """Lateral lane offset for a band of the given half-width: the standard
+    AI_LANE_OFF lane, pulled in on narrow bands so car + margin fit inside."""
+    return min(AI_LANE_OFF, max(0.0, half_width - CAR_HW_DEFAULT - AI_LANE_MARGIN))
+
+
+def _lane_range(half_width):
+    """|lat| within which lane logic applies: the band's half-width plus a
+    margin, so a car that drifted past the edge is still steered home."""
+    return half_width + AI_LANE_RANGE_PAD
 
 # Phase C no-pass windows: near a merge point (a spur road meets the loop —
 # exiting service cars join traffic here) or a sharp corner, lane changes are
@@ -850,13 +876,29 @@ def _ldtk_ai_defs(spawns):
     return [{"id": f"a{i}", **s} for i, s in enumerate(spawns)]
 
 
+ROAD_SIZES = {"main": 100, "service": 70}  # mirrors js/world.js ROAD_SIZES
+
+
+def _road_size_of(w, h):
+    """Band width preset: 'service' (70) | 'main' (100) | 'custom' — mirrors
+    js/world.js roadSizeOf(): either dimension matching a preset wins
+    (a 70x430 driveway is 'service'), dict order gives 'main' precedence."""
+    for name, size in ROAD_SIZES.items():
+        if w == size or h == size:
+            return name
+    return "custom"
+
+
 # Dirt road bands, mirroring js/world.js roadBands() (ring + driveways +
 # fountain spurs). Used by the road-adhesion term in update_ai and by
 # _snap_gate_lines to derive the gate lines. Built-in fallback; the .ldtk
 # roads layer overrides it when it parses (see _course_ldtk). The first four
 # entries MUST be the ring bands: update_ai reads the course's first four
 # bands for adhesion and lane logic. Tuples are (px, py, w, h, name, pad) —
-# the name/pad tail feeds the rim-mouth filter of the gate snap.
+# the name/pad tail feeds the rim-mouth filter of the gate snap; the
+# normalization below appends the size/dir tail the file parser produces
+# (size derived from the geometry, dir 'auto') so Course.band_full has one
+# shape on both paths.
 _ROAD_BANDS_DEFAULT = [
     (300, 350, 2700, 100, "top", False),       # top ring road
     (300, 1750, 2700, 100, "bottom", False),   # bottom ring road
@@ -870,12 +912,15 @@ _ROAD_BANDS_DEFAULT = [
     (1550, 1310, 100, 440, "fountain", False), # fountain spur (bottom)
     (1490, 1090, 220, 220, "fountain", False), # plaza band around the fountain
 ]
+_ROAD_BANDS_DEFAULT = [
+    tuple(b) + (_road_size_of(b[2], b[3]), "auto") for b in _ROAD_BANDS_DEFAULT
+]
 
 
 def _ldtk_road_bands(parsed):
     """Put the four ring bands (top, bottom, left, right) first, then every
-    other band in file order, keeping the full (px, py, w, h, name, pad)
-    tuples: Course splits them into course.bands (the 4-tuple rects every
+    other band in file order, keeping the full (px, py, w, h, name, pad, size,
+    dir) tuples: Course splits them into course.bands (the 4-tuple rects every
     consumer unpacks) and the name/pad tail _snap_gate_lines needs."""
     rings = ("top", "bottom", "left", "right")
     ring = [b for n in rings for b in parsed if b[4] == n]
@@ -885,13 +930,14 @@ def _ldtk_road_bands(parsed):
 
 # ---- gate snap (mirror of js/gate-snap.js) ----
 # Gate-line geometry derives from the gate point alone: the endpoints snap to
-# the two white guide paths main.js paints — the outer edge line (the rounded
-# rect inset half a line width inside the road rim, corner radius 90) and the
-# inner rim (50 px corner fillets, broken at the driveway / fountain-spur
-# mouths by the same filters). The forward normal comes from the chord rule:
-# the perpendicular pointing towards the next gate. _tick_race credits a car
-# only when its relayed position crosses a line from behind to front WITHIN
-# the line's span — the gate interior, not a radius around the point.
+# the two white guide paths the road-line engine (js/roadlines.js) paints —
+# the outer edge line (the rounded rect inset half a line width inside the
+# road rim, corner radius 90) and the inner rim (50 px corner fillets, broken
+# wherever a non-pad appendage covers a side with positive-length overlap —
+# the mouths). The forward normal comes from the chord rule: the perpendicular
+# pointing towards the next gate. _tick_race credits a car only when its
+# relayed position crosses a line from behind to front WITHIN the line's span
+# — the gate interior, not a radius around the point.
 _SNAP_INSET = 1.5
 _SNAP_OUTER_R = 90.0
 _SNAP_FIL = 50.0
@@ -946,6 +992,15 @@ def _snap_outer_elements(bands):
 
 
 def _snap_rim_elements(bands):
+    """The inner rim, mirroring js/roadlines.js exactly: four filleted sides,
+    each broken wherever a non-pad appendage (bands[4:]) covers the side line
+    with positive-length overlap (a MOUTH — the openings the white lines must
+    not cross). The old code only broke the top/bottom rims and filtered the
+    mouth sources by name (driveway / fountain); the engine — and therefore
+    this mirror — treats every non-pad appendage as a potential mouth, on all
+    four sides. Element order matches the engine's (top segs, right segs,
+    bottom segs, left segs, then the TR/BR/BL/TL arcs): _snap_closest's
+    tie-breaks depend on scan order."""
     tx, ty, tw, th = bands[0][:4]   # top
     lx, ly, lw, lh = bands[2][:4]   # left
     rx = bands[3][0]                # right
@@ -953,18 +1008,24 @@ def _snap_rim_elements(bands):
     ix0, iy0, ix1, iy1 = lx + lw, ty + th, rx, by
     fil = _SNAP_FIL
 
-    def mouths(top_only):
-        """Rim-mouth spans [(x0, x1), ...]: non-pad driveways and fountain
-        bands opening onto the top rim (y === iy0) or reaching the bottom rim
-        (y < iy1 and y + h >= iy1) — the filters main.js paints the breaks
-        with. Left/right rims get no breaks, the plaza band is not a mouth."""
+    def mouths(horiz, coord, lo, hi):
+        """Portions of the side line {coord, lo..hi} covered by the CLOSED
+        rect of a non-pad appendage, as [(a, b), ...] sorted by start."""
         out = []
         for b in bands[4:]:
-            bx, byy, bw, bh2, name, pad = b
-            if pad or name not in ("driveway", "fountain"):
+            bx, byy, bw, bh2, _name, pad = b[:6]
+            if pad:
                 continue
-            if (byy == iy0) if top_only else (byy < iy1 and byy + bh2 >= iy1):
-                out.append((bx, bx + bw))
+            if horiz:
+                if not (byy <= coord <= byy + bh2):
+                    continue
+                a, c = max(lo, bx), min(hi, bx + bw)
+            else:
+                if not (bx <= coord <= bx + bw):
+                    continue
+                a, c = max(lo, byy), min(hi, byy + bh2)
+            if c - a > 1e-9:
+                out.append((a, c))
         out.sort()
         return out
 
@@ -982,12 +1043,14 @@ def _snap_rim_elements(bands):
         return out
 
     elems = []
-    for lo, hi in subtract(ix0 + fil, ix1 - fil, mouths(True)):
+    for lo, hi in subtract(ix0 + fil, ix1 - fil, mouths(True, iy0, ix0, ix1)):
         elems.append(("seg", (lo, iy0), (hi, iy0)))
-    elems.append(("seg", (ix1, iy0 + fil), (ix1, iy1 - fil)))
-    for lo, hi in subtract(ix0 + fil, ix1 - fil, mouths(False)):
+    for lo, hi in subtract(iy0 + fil, iy1 - fil, mouths(False, ix1, iy0, iy1)):
+        elems.append(("seg", (ix1, lo), (ix1, hi)))
+    for lo, hi in subtract(ix0 + fil, ix1 - fil, mouths(True, iy1, ix0, ix1)):
         elems.append(("seg", (lo, iy1), (hi, iy1)))
-    elems.append(("seg", (ix0, iy1 - fil), (ix0, iy0 + fil)))
+    for lo, hi in subtract(iy0 + fil, iy1 - fil, mouths(False, ix0, iy0, iy1)):
+        elems.append(("seg", (ix0, lo), (ix0, hi)))
     elems.append(("arc", (ix1 - fil, iy0 + fil), fil, -math.pi / 2, 0.0))
     elems.append(("arc", (ix1 - fil, iy1 - fil), fil, 0.0, math.pi / 2))
     elems.append(("arc", (ix0 + fil, iy1 - fil), fil, math.pi / 2, math.pi))
@@ -1161,9 +1224,10 @@ class Course:
         # otherwise (source flags say which side won, for the parity dump)
         self.gates = _RACE_GATES_DEFAULT
         self.w, self.h, self.wall = WORLD_W, WORLD_H, WALL
-        # band_full keeps the (px, py, w, h, name, pad) tail the gate snap's
-        # rim-mouth filter needs; bands is the (px, py, w, h) rect view every
-        # other consumer (road_at, _ring_frame, update_ai) unpacks
+        # band_full keeps the (px, py, w, h, name, pad, size, dir) tail the
+        # gate snap's rim-mouth filter and the parity dump need; bands is the
+        # (px, py, w, h) rect view every other consumer (road_at, _ring_frame,
+        # update_ai) unpacks
         self.band_full = list(_ROAD_BANDS_DEFAULT)
         self.bands = [b[:4] for b in self.band_full]
         self.ai_defs = _AI_DEFS_DEFAULT
@@ -1541,6 +1605,16 @@ class Game:
         self.dev = False
         for definition in course.ai_defs:
             ai = dict(definition)
+            # Lane-indexed following (Phase A): the spawn's lane width follows
+            # the ring band it sits on — a service-road spawn gets the
+            # proportionate lane, not the main-road 26 px (update_ai keeps it
+            # per-band while driving; this only picks the starting lane).
+            spawn_fr = _ring_frame(self.course, float(ai["x"]), float(ai["y"]))
+            if spawn_fr is None:
+                spawn_lane_off = AI_LANE_OFF
+            else:
+                _sbw, _sbh = spawn_fr[0][2], spawn_fr[0][3]
+                spawn_lane_off = _lane_off((_sbh if _sbw >= _sbh else _sbw) / 2)
             ai.update({
                 "x": float(ai["x"]),
                 "y": float(ai["y"]),
@@ -1574,7 +1648,8 @@ class Game:
                 # signed in the ring band's traffic frame (+ = right of
                 # travel = ring-inside). Cars start spread across the two
                 # lanes; the pass logic in update_ai moves them as needed.
-                "laneTarget": AI_LANE_OFF if len(self.ai) % 2 == 0 else -AI_LANE_OFF,
+                "laneTarget": (spawn_lane_off if len(self.ai) % 2 == 0
+                               else -spawn_lane_off),
                 "laneTimer": 0.0,
             })
             self.ai.append(ai)
@@ -2750,16 +2825,24 @@ class Game:
             # None while on a service errand, mid-adhesion merge, or off the
             # ring band, where lanes do not apply and the old centerline
             # rules govern. lat is the car's signed offset from the band
-            # centerline in the traffic frame (+ = right of travel).
+            # centerline in the traffic frame (+ = right of travel). The lane
+            # offset and range are per-band: narrow bands (service roads) get
+            # proportionate lanes (_lane_off/_lane_range) instead of the
+            # main-road 26 px lanes that would ride their edges.
             frame = None
             lat = 0.0
+            lane_off = AI_LANE_OFF
             if svc is None and not adhering:
                 fr = _ring_frame(self.course, ai["x"], ai["y"])
-                if fr is not None and fr[5] <= AI_LANE_RANGE:
-                    frame = fr
-                    _, fcx, fcy, fdir_x, fdir_y, _ = fr
-                    lat = ((ai["x"] - fcx) * -fdir_y
-                           + (ai["y"] - fcy) * fdir_x)
+                if fr is not None:
+                    _bx, _by, bw, bh = fr[0]
+                    half = (bh if bw >= bh else bw) / 2  # lateral half-width
+                    lane_off = _lane_off(half)
+                    if fr[5] <= _lane_range(half):
+                        frame = fr
+                        _, fcx, fcy, fdir_x, fdir_y, _ = fr
+                        lat = ((ai["x"] - fcx) * -fdir_y
+                               + (ai["y"] - fcy) * fdir_x)
 
             blocked_home = False   # slower car in the +lane (ring-inside)
             blocked_away = False   # slower car in the -lane (ring-outside)
@@ -2799,9 +2882,9 @@ class Game:
                 # in the lane I am converging on still blocks it (the old
                 # position-gated check let merge-ins clip exactly that tail).
                 if speed < ai["cruise"] * AI_LANE_SLOW:
-                    if abs(lat_o - AI_LANE_OFF) < AI_LANE_DIFF:
+                    if abs(lat_o - lane_off) < AI_LANE_DIFF:
                         blocked_home = True
-                    if abs(lat_o + AI_LANE_OFF) < AI_LANE_DIFF:
+                    if abs(lat_o + lane_off) < AI_LANE_DIFF:
                         blocked_away = True
                 # Following drag is position-centric: only a leader physically
                 # in my lane drags my speed. An adjacent-lane car I am passing
@@ -2866,14 +2949,14 @@ class Game:
                     here = blocked_home if ai["laneTarget"] > 0 else blocked_away
                     there = blocked_away if ai["laneTarget"] > 0 else blocked_home
                     if here and not there:
-                        ai["laneTarget"] = (-AI_LANE_OFF if ai["laneTarget"] > 0
-                                            else AI_LANE_OFF)
+                        ai["laneTarget"] = (-lane_off if ai["laneTarget"] > 0
+                                            else lane_off)
                         ai["laneTimer"] = AI_LANE_COMMIT
                     elif not here and not blocked_home and ai["laneTimer"] <= 0.0:
-                        ai["laneTarget"] = AI_LANE_OFF
+                        ai["laneTarget"] = lane_off
                 # Proportional lane-keeper: steer toward laneTarget in the
                 # band's right frame. It self-nulls as the car converges
-                # (first-order, no overshoot), and |lat| <= AI_LANE_OFF keeps
+                # (first-order, no overshoot), and |lat| <= lane_off keeps
                 # the swing inside the band — so unlike the obstacle bulge
                 # above it is never dropped by the room<34 check: that check
                 # kills the swerve, the lane term is how the car actually

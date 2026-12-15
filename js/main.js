@@ -59,50 +59,44 @@ function buildWorld(scene) {
     }
   }
 
-  // paint lines along the sides of the roads, with rounded loop corners: the
-  // outer line curves inside the road rim, the inner line follows the rim
-  // with filleted corners, and the rim breaks at the driveway mouths so
-  // nothing crosses a driveway. Spandrels fill the inner fillets and sand
-  // patches cut back the outer corners so the lines always sit on the
-  // road/sand boundary. Colours come from ROAD_SURFACES, so a course file
+  // Paint every road marking from the generic edge-detection engine
+  // (js/roadlines.js): the outer edge line, the mouth-broken inner rim, the
+  // corner spandrels and sand cuts, the appendage side lines and the centre
+  // dashes — the one geometry the gate snap (js/gate-snap.js) and the server
+  // mirror agree on. Colours come from ROAD_SURFACES, so a course file
   // repaints the lines together with its bands.
   const eg = scene.add.graphics().setDepth(-28.9);
-  const ix0 = ROAD.left.x + ROAD.left.w;   // inner rim left   (400)
-  const iy0 = ROAD.top.y + ROAD.top.h;     // inner rim top    (450)
-  const ix1 = ROAD.right.x;                // inner rim right  (2900)
-  const iy1 = ROAD.bottom.y;               // inner rim bottom (1750)
-  const FIL = 50;                          // corner fillet radius
-  const HALF = Math.PI / 2;
+  const FIL = RoadLines.INNER_R;                 // corner fillet radius
+  const R = RoadLines.OUTER_R + RoadLines.INSET; // corner-cut radius (91.5)
 
   // the loop's surface decides the spandrel fill, the paint lines and the
   // centre dashes (ROAD_SURFACES in js/world.js)
   const loopSurf = ROAD_SURFACES[ROAD.top.surface] || ROAD_SURFACES.asphalt;
+  const plazaR = 150;
+  const bands = roadBands();
+  const lines = RoadLines.compute(bands, {
+    plaza: plazaBand ? { x: FOUNTAIN.x, y: FOUNTAIN.y, r: plazaR } : null,
+    dash: !!loopSurf.dash,
+  });
 
   // Spandrels at the four inner corners: fill between the sharp hole
-  // corner and the guide-line arc (same arc call as the line below) so the
-  // line sits exactly on the road/sand boundary and no road bulges into it.
-  const spandrels = [
-    // corner, tangent point, fillet centre, arc angles
-    [ix0, iy0, ix0, iy0 + FIL, ix0 + FIL, iy0 + FIL, Math.PI, Math.PI * 1.5],
-    [ix1, iy0, ix1 - FIL, iy0, ix1 - FIL, iy0 + FIL, -Math.PI / 2, 0],
-    [ix1, iy1, ix1, iy1 - FIL, ix1 - FIL, iy1 - FIL, 0, HALF],
-    [ix0, iy1, ix0 + FIL, iy1, ix0 + FIL, iy1 - FIL, HALF, Math.PI],
-  ];
-  for (const [cx, cy, ax, ay, fx, fy, a0, a1] of spandrels) {
+  // corner and the guide-line arc so the line sits exactly on the
+  // road/sand boundary and no road bulges into it.
+  for (const s of lines.spandrels) {
     eg.fillStyle(loopSurf.base, 1);
     eg.beginPath();
-    eg.moveTo(cx, cy);
-    eg.lineTo(ax, ay);
-    eg.arc(fx, fy, FIL, a0, a1, false);
+    eg.moveTo(s.cx, s.cy);
+    eg.lineTo(s.ax, s.ay);
+    eg.arc(s.fx, s.fy, FIL, s.a0, s.a1, false);
     eg.closePath();
     eg.fillPath();
     // speckles to blend with the road tile
     eg.fillStyle(loopSurf.grain, 1);
-    const sx = Math.sign(fx - cx), sy = Math.sign(fy - cy);
+    const sx = Math.sign(s.fx - s.cx), sy = Math.sign(s.fy - s.cy);
     for (let i = 0; i < 10; i++) {
-      const px = cx + sx * FIL * (((i * 37) % 17) / 17);
-      const py = cy + sy * FIL * (((i * 53) % 13) / 13);
-      const dx = px - fx, dy = py - fy;
+      const px = s.cx + sx * FIL * (((i * 37) % 17) / 17);
+      const py = s.cy + sy * FIL * (((i * 53) % 13) / 13);
+      const dx = px - s.fx, dy = py - s.fy;
       if (dx * dx + dy * dy >= (FIL + 2) * (FIL + 2)) {
         eg.fillRect(px - 1, py - 1, 2, 2);
       }
@@ -111,30 +105,22 @@ function buildWorld(scene) {
 
   // Outer corners: the road bands make a sharp 90° corner that pokes out
   // past the rounded guide line — cut it back with sand so the road surface
-  // follows the curve (arc = line path radius 90 + half line width 1.5).
-  const R = 91.5;
-  const cuts = [
-    // corner, lineTo offset, centre offset, arc angles, anticlockwise
-    [ROAD.top.x, ROAD.top.y, R, 0, R, R, Math.PI * 1.5, Math.PI, true],
-    [ROAD.top.x + ROAD.top.w, ROAD.top.y, -R, 0, -R, R, -Math.PI / 2, 0, false],
-    [ROAD.top.x + ROAD.top.w, ROAD.bottom.y + ROAD.bottom.h, 0, -R, -R, -R, 0, HALF, false],
-    [ROAD.left.x, ROAD.bottom.y + ROAD.bottom.h, R, 0, R, -R, HALF, Math.PI, false],
-  ];
+  // follows the curve (arc = line path radius + half line width).
   const sandSpeck = [0xc99a5e, 0xe0bd86, 0xc98f58, 0xb88a4a];
-  for (const [cx, cy, dx, dy, ox, oy, a0, a1, ccw] of cuts) {
+  for (const c of lines.cuts) {
     eg.fillStyle(0xd4a56a, 1);
     eg.beginPath();
-    eg.moveTo(cx, cy);
-    eg.lineTo(cx + dx, cy + dy);
-    eg.arc(cx + ox, cy + oy, R, a0, a1, ccw);
+    eg.moveTo(c.cx, c.cy);
+    eg.lineTo(c.cx + c.dx, c.cy + c.dy);
+    eg.arc(c.cx + c.ox, c.cy + c.oy, R, c.a0, c.a1, c.ccw);
     eg.closePath();
     eg.fillPath();
     // sand speckles (only where the patch reaches, i.e. outside the arc)
-    const sx = Math.sign(ox), sy = Math.sign(oy);
+    const sx = Math.sign(c.ox), sy = Math.sign(c.oy);
     for (let i = 0; i < 16; i++) {
       const u = ((i * 41) % 17) / 17, v = ((i * 67) % 13) / 13;
-      const px = cx + sx * R * u, py = cy + sy * R * v;
-      const ex = px - (cx + ox), ey = py - (cy + oy);
+      const px = c.cx + sx * R * u, py = c.cy + sy * R * v;
+      const ex = px - (c.cx + c.ox), ey = py - (c.cy + c.oy);
       if (ex * ex + ey * ey >= R * R) {
         eg.fillStyle(sandSpeck[i % 4], 1);
         eg.fillRect(px - 1, py - 1, 2, 2);
@@ -142,125 +128,53 @@ function buildWorld(scene) {
     }
   }
 
+  // Edge lines: the outer rounded rect and the filleted, mouth-broken inner
+  // rim, straight off the engine's element lists — the same lists gate-snap
+  // scans when it snaps gate lines. Each element is drawn as its own
+  // sub-path; every junction is tangent (a segment meets a fillet where
+  // they touch), so the strokes join seamlessly, and the rim's mouths are
+  // simply the gaps between the engine's spans — nothing crosses a driveway
+  // or spur mouth.
+  const strokeElements = (elems) => {
+    for (const e of elems) {
+      if (e.kind === 'seg') {
+        eg.moveTo(e.a[0], e.a[1]);
+        eg.lineTo(e.b[0], e.b[1]);
+      } else {
+        // step to the arc's start point so the sub-path stays continuous
+        eg.moveTo(e.cx + Math.cos(e.a0) * e.r, e.cy + Math.sin(e.a0) * e.r);
+        eg.arc(e.cx, e.cy, e.r, e.a0, e.a1, false);
+      }
+    }
+  };
   eg.lineStyle(3, loopSurf.line, 1);
-  // outer edge: rounded rectangle just inside the road rim
-  eg.strokeRoundedRect(ROAD.top.x + 1.5, ROAD.top.y + 1.5, ROAD.top.w - 3,
-    ROAD.bottom.y + ROAD.bottom.h - ROAD.top.y - 3, 90);
-  // inner edge: rim of the loop hole, corners filleted. The rim is broken
-  // where the driveways open onto the road, so no line crosses a driveway
-  // mouth (path ends back at its start point, so no closePath is needed).
-  // Fountain bands break a rim the way driveways do: whichever ones touch
-  // the top/bottom inner rim get a mouth in the guide line (dust-valley's
-  // top + bottom spur). A course without fountain bands — the editor
-  // template has none — draws no spur breaks at all.
-  const spurs = FOUNTAIN_ROAD.filter((f) =>
-    !f.pad && (f.y === iy0 || (f.y < iy1 && f.y + f.h >= iy1)));
-  const topDrives = DRIVEWAYS
-    .filter((d) => !d.pad && d.y === iy0)
-    .concat(spurs.filter((f) => f.y === iy0))
-    .sort((a, b) => a.x - b.x);
-  // everything that opens onto the bottom rim (mechanic bay + fountain spur)
-  const bottomDrives = DRIVEWAYS
-    .filter((d) => !d.pad && d.y < iy1 && d.y + d.h >= iy1)
-    .concat(spurs.filter((f) => f.y < iy1 && f.y + f.h >= iy1))
-    .sort((a, b) => a.x - b.x);
   eg.beginPath();
-  eg.moveTo(ix0 + FIL, iy0);
-  for (const d of topDrives) {
-    eg.lineTo(d.x, iy0);
-    eg.moveTo(d.x + d.w, iy0);
-  }
-  eg.lineTo(ix1 - FIL, iy0);
-  eg.arc(ix1 - FIL, iy0 + FIL, FIL, -Math.PI / 2, 0, false);
-  eg.lineTo(ix1, iy1 - FIL);
-  eg.arc(ix1 - FIL, iy1 - FIL, FIL, 0, HALF, false);
-  // bottom rim, drawn right-to-left with a break at each driveway mouth
-  for (let i = bottomDrives.length - 1; i >= 0; i--) {
-    const d = bottomDrives[i];
-    eg.lineTo(d.x + d.w, iy1);
-    eg.moveTo(d.x, iy1);
-  }
-  eg.lineTo(ix0 + FIL, iy1);
-  eg.arc(ix0 + FIL, iy1 - FIL, FIL, HALF, Math.PI, false);
-  eg.lineTo(ix0, iy0 + FIL);
-  eg.arc(ix0 + FIL, iy0 + FIL, FIL, Math.PI, Math.PI * 1.5, false);
+  strokeElements(lines.outer);
+  eg.strokePath();
+  eg.beginPath();
+  strokeElements(lines.rim);
   eg.strokePath();
 
   // Centre dashes along the race loop, only for surfaces that call for them
-  // (asphalt does; pavement doesn't). The dash path is the loop centreline:
-  // a rounded rect inset half a band width from the outer rim, corner arcs
-  // concentric with the outer edge line's (radius R - inset).
+  // (asphalt does; pavement doesn't). The engine walks the loop centreline
+  // and hands back the individual dash runs.
   if (loopSurf.dash) {
-    const inset = ROAD.left.w / 2;
-    const cr = R - inset;
-    const rx0 = ROAD.top.x + inset, ry0 = ROAD.top.y + inset;
-    const rx1 = ROAD.top.x + ROAD.top.w - inset, ry1 = ROAD.bottom.y + ROAD.bottom.h - inset;
-    const segs = [];
-    const addLine = (ax, ay, bx, by) =>
-      segs.push({ kind: 'l', ax, ay, bx, by, len: Math.hypot(bx - ax, by - ay) });
-    const addArc = (cx, cy, a0, a1) =>
-      segs.push({ kind: 'a', cx, cy, a0, a1, len: Math.abs(a1 - a0) * cr });
-    addLine(rx0 + cr, ry0, rx1 - cr, ry0);
-    addArc(rx1 - cr, ry0 + cr, -HALF, 0);
-    addLine(rx1, ry0 + cr, rx1, ry1 - cr);
-    addArc(rx1 - cr, ry1 - cr, 0, HALF);
-    addLine(rx1 - cr, ry1, rx0 + cr, ry1);
-    addArc(rx0 + cr, ry1 - cr, HALF, Math.PI);
-    addLine(rx0, ry1 - cr, rx0, ry0 + cr);
-    addArc(rx0 + cr, ry0 + cr, Math.PI, Math.PI * 1.5);
-    const at = (t) => {
-      for (const s of segs) {
-        if (t > s.len) { t -= s.len; continue; }
-        if (s.kind === 'l') {
-          const u = s.len ? t / s.len : 0;
-          return { x: s.ax + (s.bx - s.ax) * u, y: s.ay + (s.by - s.ay) * u };
-        }
-        const a = s.a0 + (s.a1 - s.a0) * (t / s.len);
-        return { x: s.cx + Math.cos(a) * cr, y: s.cy + Math.sin(a) * cr };
-      }
-      return null;
-    };
-    const total = segs.reduce((a, s) => a + s.len, 0);
-    const DASH_LEN = 26, DASH_GAP = 26;
     eg.lineStyle(3, loopSurf.dash, 0.9);
-    for (let t = 0; t + DASH_LEN <= total; t += DASH_LEN + DASH_GAP) {
-      const p = at(t), q = at(t + DASH_LEN);
-      eg.lineBetween(p.x, p.y, q.x, q.y);
+    for (const d of lines.dashes) {
+      eg.lineBetween(d.ax, d.ay, d.bx, d.by);
     }
   }
 
-  // driveway sides (the pump apron pad gets none). Ends are clamped to the
-  // road rim and to any pad the drive runs into, so lines never overshoot.
-  for (const d of DRIVEWAYS) {
-    if (d.pad) continue;
-    let y0 = d.y, y1 = d.y + d.h;
-    if (d.y < iy0 && d.y + d.h > iy0) y0 = iy0;
-    if (d.y < iy1 && d.y + d.h > iy1) y1 = iy1;
-    for (const p of DRIVEWAYS) {
-      if (p.pad && p.x < d.x + d.w && p.x + p.w > d.x &&
-          p.y < y1 && p.y + p.h > d.y) {
-        y1 = Math.min(y1, p.y);
-      }
-    }
-    eg.lineStyle(3, (ROAD_SURFACES[d.surface] || ROAD_SURFACES.pavement).line, 1);
-    eg.lineBetween(d.x + 1.5, y0, d.x + 1.5, y1);
-    eg.lineBetween(d.x + d.w - 1.5, y0, d.x + d.w - 1.5, y1);
-  }
-
-  // Fountain spur side lines: from the road rim to the circular plaza edge,
-  // one pair per fountain band that opens onto a rim
-  const plazaR = 150;
-  for (const spur of spurs) {
-    eg.lineStyle(3, (ROAD_SURFACES[spur.surface] || ROAD_SURFACES.pavement).line, 1);
-    for (const lx of [spur.x + 1.5, spur.x + spur.w - 1.5]) {
-      const dx = lx - FOUNTAIN.x;
-      const dy = Math.sqrt(Math.max(0, plazaR * plazaR - dx * dx));
-      if (spur.y < FOUNTAIN.y) {
-        eg.lineBetween(lx, iy0, lx, FOUNTAIN.y - dy);
-      } else {
-        eg.lineBetween(lx, iy1, lx, FOUNTAIN.y + dy);
-      }
-    }
+  // Appendage side lines (driveways, fountain spurs, any other painted band
+  // with a marking axis): the engine insets them on the two sides
+  // perpendicular to the band's axis, breaks them where other bands cover
+  // them and clamps their ends at the plaza circle (pads and the plaza band
+  // itself get none). bandIndex points back at the band, whose surface picks
+  // the line colour.
+  for (const s of lines.sides) {
+    const surf = ROAD_SURFACES[bands[s.bandIndex].surface] || ROAD_SURFACES.pavement;
+    eg.lineStyle(3, surf.line, 1);
+    eg.lineBetween(s.ax, s.ay, s.bx, s.by);
   }
 
   // fountain plaza (§6.1): circular plaza painted with the plaza band's
@@ -389,6 +303,7 @@ function buildWorld(scene) {
 
   // painted arrow on the bottom road pointing into the garage driveway
   if (mech) {
+    const iy1 = ROAD.bottom.y;   // inner rim bottom
     const arrow = scene.add.graphics().setDepth(-28.5);
     arrow.fillStyle(0xd8b84a, 0.6);
     arrow.fillTriangle(mech.x, iy1 + 32, mech.x - 11, iy1 + 48, mech.x + 11, iy1 + 48);

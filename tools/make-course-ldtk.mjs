@@ -33,8 +33,11 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const ctx = vm.createContext({ console, Math });
 vm.runInNewContext(readFileSync(path.join(ROOT, 'js', 'roadgraph.js'), 'utf8'), ctx,
   { filename: 'js/roadgraph.js' });
-// gate-snap.js loads before world.js (classic-script order): world.js derives
-// its default GATE_LINES from GateSnap at load
+// roadlines.js + gate-snap.js load before world.js (classic-script order):
+// world.js derives its default GATE_LINES from GateSnap at load, and the snap
+// derives its guide paths from RoadLines.compute
+vm.runInNewContext(readFileSync(path.join(ROOT, 'js', 'roadlines.js'), 'utf8'), ctx,
+  { filename: 'js/roadlines.js' });
 vm.runInNewContext(readFileSync(path.join(ROOT, 'js', 'gate-snap.js'), 'utf8'), ctx,
   { filename: 'js/gate-snap.js' });
 const src = readFileSync(path.join(ROOT, 'js', 'world.js'), 'utf8');

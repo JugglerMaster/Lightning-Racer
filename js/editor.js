@@ -339,10 +339,10 @@
     const doc = {
       world: { width: W, height: H, wall },
       bands: [
-        { band: 'left',   surface: 'asphalt', pad: false, x: 200,  y: 200,  w: 100, h: 1200 },
-        { band: 'right',  surface: 'asphalt', pad: false, x: 2100, y: 200,  w: 100, h: 1200 },
-        { band: 'top',    surface: 'asphalt', pad: false, x: 200,  y: 200,  w: 2000, h: 100 },
-        { band: 'bottom', surface: 'asphalt', pad: false, x: 200,  y: 1300, w: 2000, h: 100 },
+        { band: 'left',   surface: 'asphalt', pad: false, size: 'main', x: 200,  y: 200,  w: 100, h: 1200 },
+        { band: 'right',  surface: 'asphalt', pad: false, size: 'main', x: 2100, y: 200,  w: 100, h: 1200 },
+        { band: 'top',    surface: 'asphalt', pad: false, size: 'main', x: 200,  y: 200,  w: 2000, h: 100 },
+        { band: 'bottom', surface: 'asphalt', pad: false, size: 'main', x: 200,  y: 1300, w: 2000, h: 100 },
       ],
       gates: [
         { index: 0, kind: 'finish', x: 1200, y: 250 },
@@ -410,6 +410,25 @@
     return s ? hex(s.minimap) : hex(ROAD_SURFACES.pavement.minimap);
   }
 
+  // Engine options for the editor's marking render: the loop surface's dash
+  // flag (the surface of the first 'top' band, as main.js reads ROAD.top) and
+  // the plaza circle — the game's plazaR around the fountain point, only when
+  // a fountain band holds it (main.js's plazaBand). `extra` folds in the
+  // band-tool preview band so the options match the bands being computed.
+  function editorEngineOpts(extra) {
+    const bands = extra ? state.doc.bands.concat(extra) : state.doc.bands;
+    const top = bands.find((b) => b.band === 'top');
+    const loopSurf = ROAD_SURFACES[top && top.surface] || ROAD_SURFACES.asphalt;
+    let plaza = null;
+    const f = state.doc.fountain;
+    if (f) {
+      const holds = bands.some((b) => b.band === 'fountain' &&
+        f.x >= b.x && f.x <= b.x + b.w && f.y >= b.y && f.y <= b.y + b.h);
+      if (holds) plaza = { x: f.x, y: f.y, r: 150 };
+    }
+    return { dash: !!loopSurf.dash, plaza };
+  }
+
   // ----------------------------------------------------------------- draw
   function draw() {
     const dpr = window.devicePixelRatio || 1;
@@ -448,26 +467,84 @@
     const doc = state.doc;
 
     // road bands
-    if (state.layers.bands) for (const b of doc.bands) {
-      ctx.fillStyle = surfaceColor(b.surface);
-      ctx.fillRect(b.x, b.y, b.w, b.h);
-      ctx.strokeStyle = 'rgba(0,0,0,0.25)';
-      ctx.lineWidth = line(1);
-      ctx.strokeRect(b.x, b.y, b.w, b.h);
-      // centre-line dashes on the ring bands (matches the in-game look)
-      if (['top', 'bottom', 'left', 'right'].includes(b.band)) {
-        ctx.strokeStyle = 'rgba(233,231,222,0.55)';
-        ctx.lineWidth = line(2);
-        ctx.setLineDash([line(18), line(14)]);
+    if (state.layers.bands) {
+      // fills: committed bands, plus the band-tool preview rect when a drag
+      // is live (the palette's surface, dimmed so the sand shows through)
+      for (const b of doc.bands) {
+        ctx.fillStyle = surfaceColor(b.surface);
+        ctx.fillRect(b.x, b.y, b.w, b.h);
+        ctx.strokeStyle = 'rgba(0,0,0,0.25)';
+        ctx.lineWidth = line(1);
+        ctx.strokeRect(b.x, b.y, b.w, b.h);
+      }
+      let prev = null;
+      if (state.bandDrag) {
+        const g = bandDragRect(state.bandDrag);
+        prev = {
+          band: $('bandName').value,
+          surface: $('bandSurface').value,
+          pad: $('bandPad').checked,
+          dir: $('bandDir').value,
+          x: g.x, y: g.y, w: g.w, h: g.h,
+        };
+        ctx.globalAlpha = 0.8;
+        ctx.fillStyle = surfaceColor(prev.surface);
+        ctx.fillRect(g.x, g.y, g.w, g.h);
+        ctx.globalAlpha = 1;
+      }
+
+      // Markings straight off the generic engine (js/roadlines.js) — the same
+      // geometry main.js paints and gate-snap reads — so the editor shows
+      // exactly what the committed map will look like, the preview band
+      // included. Spandrel/cut corner fills and the plaza circle are renderer
+      // dressing and stay out of the editor.
+      const engBands = prev ? doc.bands.concat(prev) : doc.bands;
+      const eng = RoadLines.compute(engBands, editorEngineOpts(prev));
+      const topBand = engBands.find((b) => b.band === 'top');
+      const loopSurf = ROAD_SURFACES[topBand && topBand.surface] || ROAD_SURFACES.asphalt;
+      const strokeElems = (elems) => {
         ctx.beginPath();
-        if (b.w >= b.h) {
-          const cy = b.y + b.h / 2;
-          ctx.moveTo(b.x + 6, cy); ctx.lineTo(b.x + b.w - 6, cy);
-        } else {
-          const cx = b.x + b.w / 2;
-          ctx.moveTo(cx, b.y + 6); ctx.lineTo(cx, b.y + b.h - 6);
+        for (const e of elems) {
+          if (e.kind === 'seg') {
+            ctx.moveTo(e.a[0], e.a[1]);
+            ctx.lineTo(e.b[0], e.b[1]);
+          } else {
+            // step to the arc's start point so the sub-path stays continuous
+            ctx.moveTo(e.cx + Math.cos(e.a0) * e.r, e.cy + Math.sin(e.a0) * e.r);
+            ctx.arc(e.cx, e.cy, e.r, e.a0, e.a1, false);
+          }
         }
         ctx.stroke();
+      };
+      ctx.strokeStyle = hex(loopSurf.line);
+      ctx.lineWidth = line(2);
+      strokeElems(eng.outer);
+      strokeElems(eng.rim);
+      if (loopSurf.dash && eng.dashes.length) {
+        ctx.strokeStyle = hex(loopSurf.dash);
+        ctx.globalAlpha = 0.9;
+        ctx.beginPath();
+        for (const d of eng.dashes) { ctx.moveTo(d.ax, d.ay); ctx.lineTo(d.bx, d.by); }
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+      }
+      for (const s of eng.sides) {
+        const surf = ROAD_SURFACES[engBands[s.bandIndex].surface] || ROAD_SURFACES.pavement;
+        ctx.strokeStyle = hex(surf.line);
+        ctx.lineWidth = line(2);
+        ctx.beginPath();
+        ctx.moveTo(s.ax, s.ay);
+        ctx.lineTo(s.bx, s.by);
+        ctx.stroke();
+      }
+
+      // the live drag's outline on top: the snapped rect the commit produces
+      if (state.bandDrag) {
+        const g = bandDragRect(state.bandDrag);
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = line(2);
+        ctx.setLineDash([line(8), line(6)]);
+        ctx.strokeRect(g.x, g.y, g.w, g.h);
         ctx.setLineDash([]);
       }
     }
@@ -751,14 +828,6 @@
         ctx.setLineDash([]);
       }
     }
-    if (state.bandDrag) {
-      const b = normRect(state.bandDrag);
-      ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = line(2);
-      ctx.setLineDash([line(8), line(6)]);
-      ctx.strokeRect(b.x, b.y, b.w, b.h);
-      ctx.setLineDash([]);
-    }
     if (state.marquee) {
       const m = state.marquee;
       const x = Math.min(m.x0,m.x1), y = Math.min(m.y0,m.y1), w = Math.abs(m.x1-m.x0), h = Math.abs(m.y1-m.y0);
@@ -917,6 +986,59 @@
     };
   }
 
+  // Cross-axis lock for a sized band: { axis, size } when one of the band's
+  // dimensions is a standard road width — the axis holding it is the width
+  // (locked while resizing), the other is the length (free). dir picks the
+  // axis when set; a square band with no dir has no width, so it resizes
+  // freely (and lands back on a standard width as soon as one dimension
+  // stretches). null for custom widths — those resize freely, as before.
+  function sizeLockFor(r) {
+    const wStd = r.w === ROAD_SIZES.main || r.w === ROAD_SIZES.service;
+    const hStd = r.h === ROAD_SIZES.main || r.h === ROAD_SIZES.service;
+    if (r.dir === 'h') return hStd ? { axis: 'h', size: r.h } : null;
+    if (r.dir === 'v') return wStd ? { axis: 'w', size: r.w } : null;
+    if (wStd && !hStd) return { axis: 'w', size: r.w };
+    if (hStd && !wStd) return { axis: 'h', size: r.h };
+    return null;
+  }
+
+  // The band the band tool's live drag would commit: the cross axis is locked
+  // to the palette's road size and centred on the cursor's line (cursor =
+  // centreline), the length follows the drag and is at least one size long;
+  // a bare click — no grid cell crossed — places one size×size tile centred
+  // on the snapped click point.
+  function bandDragRect(d) {
+    const size = ROAD_SIZES[$('bandSize').value] || ROAD_SIZES.main;
+    const dx = d.x1 - d.x0, dy = d.y1 - d.y0;
+    if (Math.abs(dx) < SNAP && Math.abs(dy) < SNAP) {
+      const cx = snap(d.x0), cy = snap(d.y0);
+      return { x: cx - size / 2, y: cy - size / 2, w: size, h: size };
+    }
+    if (Math.abs(dx) >= Math.abs(dy)) {
+      const x = Math.min(d.x0, d.x1);
+      const w = Math.max(Math.abs(dx), size);
+      const cy = snap(d.y1);
+      return { x, y: cy - size / 2, w, h: size };
+    }
+    const y = Math.min(d.y0, d.y1);
+    const h = Math.max(Math.abs(dy), size);
+    const cx = snap(d.x1);
+    return { x: cx - size / 2, y, w: size, h };
+  }
+
+  // Setting a band's size re-sizes it to that standard width: a square band
+  // stays square (both dimensions), a road segment's cross axis changes
+  // around the top-left anchor (the band convention), the axis picked by dir,
+  // else by geometry. 'custom' only relabels — the w/h inputs stay the truth.
+  function setBandSize(r, v) {
+    r.size = v;
+    const s = ROAD_SIZES[v];
+    if (!s) return;
+    if (r.w === r.h) { r.w = s; r.h = s; return; }
+    const horiz = r.dir === 'h' || (r.dir !== 'v' && r.w > r.h);
+    if (horiz) r.h = s; else r.w = s;
+  }
+
   // ------------------------------------------- selection handles (resize, reroute)
   // Bands are top-left anchored, buildings centre anchored; both resize from
   // eight on-screen handles. A selected edge gets endpoint handles instead —
@@ -937,13 +1059,24 @@
     return { left: r.x, top: r.y, right: r.x + r.w, bottom: r.y + r.h };
   }
 
-  function handlePositions(b) {
+  function handlePositions(sel) {
+    const b = boundsOf(sel);
     const mx = (b.left + b.right) / 2, my = (b.top + b.bottom) / 2;
-    return [
+    const all = [
       ['nw', b.left, b.top], ['n', mx, b.top], ['ne', b.right, b.top],
       ['w', b.left, my], ['e', b.right, my],
       ['sw', b.left, b.bottom], ['s', mx, b.bottom], ['se', b.right, b.bottom],
     ];
+    // a sized band locks its cross axis: only the length-axis handles are
+    // offered, so a handle that would drag nothing never appears
+    if (sel.kind === 'band') {
+      const lock = sizeLockFor(sel.ref);
+      if (lock) {
+        const len = lock.axis === 'h' ? ['w', 'e'] : ['n', 's'];
+        return all.filter(([name]) => len.some((L) => name.includes(L)));
+      }
+    }
+    return all;
   }
 
   // what a Select-tool click on a handle would start; handles sit on top of
@@ -954,8 +1087,7 @@
     if (!sel || state.tool !== 'select') return null;
     const tol = 8 / state.view.scale + 2;
     if (sel.kind === 'band' || sel.kind === 'building') {
-      const b = boundsOf(sel);
-      for (const [name, hx, hy] of handlePositions(b)) {
+      for (const [name, hx, hy] of handlePositions(sel)) {
         if (Math.hypot(wx - hx, wy - hy) <= tol) return { type: 'resize', handle: name };
       }
       return null;
@@ -987,6 +1119,15 @@
     }
     const r = rs.sel.ref;
     if (rs.sel.kind === 'band') {
+      const lock = sizeLockFor(r);
+      if (lock) {
+        // sized band: only the length axis changes — restore the cross span
+        // to its original (standard-width) position. The handles offered for
+        // a locked band only drag the length axis; this also strips the cross
+        // component a corner handle would otherwise leak in.
+        if (lock.axis === 'h') { top = o.top; bottom = o.bottom; }
+        else { left = o.left; right = o.right; }
+      }
       r.x = left; r.y = top; r.w = right - left; r.h = bottom - top;
     } else {
       r.w = right - left;
@@ -1028,8 +1169,7 @@
     const hs = 5.5; // half-size, screen px
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     if (sel.kind === 'band' || sel.kind === 'building') {
-      const b = boundsOf(sel);
-      for (const [, hx, hy] of handlePositions(b)) {
+      for (const [, hx, hy] of handlePositions(sel)) {
         const p = toScreen(hx, hy);
         ctx.fillStyle = '#1a1410';
         ctx.fillRect(p.x - hs, p.y - hs, hs * 2, hs * 2);
@@ -1083,6 +1223,8 @@
       btn.classList.toggle('active', btn.dataset.tool === tool);
     }
     $('bandOpts').style.display = tool === 'band' ? 'flex' : 'none';
+    $('bandSizeOpts').style.display = tool === 'band' ? 'flex' : 'none';
+    $('bandDirOpts').style.display = tool === 'band' ? 'flex' : 'none';
     $('surfaceOpts').style.display = tool === 'band' ? 'flex' : 'none';
     $('padOpt').style.display = tool === 'band' ? 'flex' : 'none';
     $('serviceOpts').style.display = tool === 'service' ? 'flex' : 'none';
@@ -1647,22 +1789,22 @@
       return;
     }
     if (state.bandDrag) {
-      const b = normRect(state.bandDrag);
+      const g = bandDragRect(state.bandDrag);
       state.bandDrag = null;
-      if (b.w >= SNAP && b.h >= SNAP) {
-        snapshot('draw band');
-        const band = {
-          band: $('bandName').value,
-          surface: $('bandSurface').value,
-          pad: $('bandPad').checked,
-          x: b.x, y: b.y, w: b.w, h: b.h,
-        };
-        state.doc.bands.push(band);
-        setSelection({ kind: 'band', ref: band });
-        markDirty();
-        renderProps();
-        validate();
-      }
+      snapshot('draw band');
+      const band = {
+        band: $('bandName').value,
+        surface: $('bandSurface').value,
+        pad: $('bandPad').checked,
+        size: $('bandSize').value,
+        dir: $('bandDir').value,
+        x: g.x, y: g.y, w: g.w, h: g.h,
+      };
+      state.doc.bands.push(band);
+      setSelection({ kind: 'band', ref: band });
+      markDirty();
+      renderProps();
+      validate();
       draw();
     }
   });
@@ -1763,6 +1905,8 @@
       case 'band': return [
         { key: 'band', label: 'band', type: 'select', options: ['top', 'bottom', 'left', 'right', 'driveway', 'fountain'], get: () => r.band, set: (v) => { r.band = v; } },
         { key: 'surface', label: 'surface', type: 'select', options: Object.keys(ROAD_SURFACES), get: () => r.surface, set: (v) => { r.surface = v; } },
+        { key: 'size', label: 'size', type: 'select', options: withCurrent(Object.keys(ROAD_SIZES).concat('custom'), r.size || roadSizeOf(r.w, r.h)), get: () => r.size || roadSizeOf(r.w, r.h), set: (v) => { setBandSize(r, v); } },
+        { key: 'dir', label: 'dir', type: 'select', options: ['auto', 'h', 'v'], get: () => r.dir || 'auto', set: (v) => { r.dir = v; } },
         { key: 'pad', label: 'pad', type: 'check', get: () => !!r.pad, set: (v) => { r.pad = v; } },
         { key: 'x', label: 'x', type: 'num', get: () => r.x, set: (v) => { r.x = v; } },
         { key: 'y', label: 'y', type: 'num', get: () => r.y, set: (v) => { r.y = v; } },
@@ -2140,6 +2284,12 @@
 
     for (const name of ['top', 'bottom', 'left', 'right']) {
       if (!doc.bands.some((b) => b.band === name)) err(`missing ring band '${name}' — the game requires all four`);
+    }
+    for (const b of doc.bands) {
+      if (b.pad) continue;
+      if (roadSizeOf(b.w, b.h) === 'custom') {
+        warn(`band at (${b.x}, ${b.y}) is ${b.w}×${b.h} px — not a standard road width (main ${ROAD_SIZES.main} / service ${ROAD_SIZES.service})`, { kind: 'band', ref: b });
+      }
     }
     if (doc.gates.length < 2) {
       err('a race course needs at least two gates — gate 0 is the start/finish line, plus at least one checkpoint');
@@ -2661,6 +2811,17 @@
     surfaceSel.append(opt);
   }
   surfaceSel.value = 'pavement';
+
+  // road-size options from the ROAD_SIZES registry — the same presets the
+  // property panel offers, so painting and editing agree on widths
+  const sizeSel = $('bandSize');
+  for (const [name, px] of Object.entries(ROAD_SIZES)) {
+    const opt = document.createElement('option');
+    opt.value = name;
+    opt.textContent = `${name} (${px})`;
+    sizeSel.append(opt);
+  }
+  sizeSel.value = 'main';
 
   // palette dropdowns come from the same registries the property panel uses,
   // so a key offered here is always a key the game renders

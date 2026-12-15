@@ -2,19 +2,20 @@
 // Gate-line snapping (§6.4 rework): the geometry of every race gate line is
 // DERIVED from the gate's point location alone, so the editor only places a
 // point and the line lands exactly where it must. The two endpoints are the
-// closest points on the two white guide paths main.js paints (depth -28.9):
+// closest points on the two white guide paths the road-line engine
+// (js/roadlines.js) paints:
 //
 //   - the OUTER edge line: the rounded rect just inside the road rim
-//     (ROAD.top + 1.5 inset, corner radius 90 — half the 3 px line width),
-//   - the INNER rim: the loop hole's rim (left.x + left.w, top.y + top.h,
-//     right.x, bottom.y) with 50 px corner fillets, broken at the driveway /
-//     fountain-spur mouths exactly like the painted rim (same filters, same
-//     pad exclusion, top/bottom rims only).
+//     (INSET inside the rim, corner radius OUTER_R),
+//   - the INNER rim: the loop hole's rim, filleted (INNER_R) and broken at
+//     the mouths — the appendage bands that open onto it.
 //
-// A gate line therefore touches the white lines on both sides of the road at
-// every gate — straight legs get a perpendicular chord, corner gates a
-// diagonal that ends ON the curved lines instead of off in the sand — and the
-// gantry posts (js/main.js) / colliders (js/cars.js) sit on those endpoints.
+// The guide paths come from RoadLines.compute — the same engine call the
+// renderer (js/main.js) makes — so a gate line touches exactly the white
+// lines that are on screen: straight legs get a perpendicular chord, corner
+// gates a diagonal that ends ON the curved lines instead of off in the sand —
+// and the gantry posts (js/main.js) / colliders (js/cars.js) sit on those
+// endpoints.
 //
 // Each line also carries a unit FORWARD NORMAL (nx, ny): the perpendicular
 // pointing along the race direction. It is chosen by the chord rule — the
@@ -22,17 +23,13 @@
 // server's crossing test credits a car only when it crosses the gate interior
 // in the right direction (prev relayed position behind, current on or ahead).
 //
-// Load order: before js/world.js (classic script; the top-level const is
-// shared across scripts in the page, like js/roadgraph.js). server.py mirrors
-// the derivation exactly (_snap_gate_lines) and tools/check-parity.mjs diffs
-// the result on both sides — any divergence means the two sides disagree
-// about which cars get credit.
+// Load order: js/roadlines.js before this file (the top-level const is the
+// shared global, exactly like js/roadgraph.js), this file before js/world.js.
+// server.py mirrors the derivation exactly (_snap_gate_lines) and
+// tools/check-parity.mjs diffs the result on both sides — any divergence
+// means the two sides disagree about which cars get credit.
 
 const GateSnap = (() => {
-  const INSET = 1.5;     // guide lines sit half a line width inside the rim
-  const OUTER_R = 90;    // outer edge line corner radius (main.js)
-  const FIL = 50;        // inner rim corner fillet radius (main.js)
-  const HALF = Math.PI / 2;
   const EPS = 1e-9;
 
   // ---- closest point on a straight segment ----
@@ -63,86 +60,6 @@ const GateSnap = (() => {
     return d0 <= d1 ? e0 : e1;
   }
 
-  // Elements of the outer edge line: four straight edges + four corner arcs,
-  // the same rounded rect main.js strokes (strokeRoundedRect).
-  function outerElements(road) {
-    const x0 = road.top.x + INSET;
-    const y0 = road.top.y + INSET;
-    const w = road.top.w - 2 * INSET;
-    const h = road.bottom.y + road.bottom.h - road.top.y - 2 * INSET;
-    const r = OUTER_R;
-    return [
-      { kind: 'seg', a: [x0 + r, y0], b: [x0 + w - r, y0] },
-      { kind: 'arc', cx: x0 + w - r, cy: y0 + r, r, a0: -HALF, a1: 0 },
-      { kind: 'seg', a: [x0 + w, y0 + r], b: [x0 + w, y0 + h - r] },
-      { kind: 'arc', cx: x0 + w - r, cy: y0 + h - r, r, a0: 0, a1: HALF },
-      { kind: 'seg', a: [x0 + w - r, y0 + h], b: [x0 + r, y0 + h] },
-      { kind: 'arc', cx: x0 + r, cy: y0 + h - r, r, a0: HALF, a1: Math.PI },
-      { kind: 'seg', a: [x0, y0 + h - r], b: [x0, y0 + r] },
-      { kind: 'arc', cx: x0 + r, cy: y0 + r, r, a0: Math.PI, a1: Math.PI * 1.5 },
-    ];
-  }
-
-  // Mouths that break the inner rim, mirroring main.js exactly: non-pad
-  // driveways and fountain spurs that open onto the top rim (y === iy0) or
-  // reach the bottom rim (y < iy1 && y + h >= iy1). Left/right rims get no
-  // breaks (main.js has none), and the plaza band itself is not a mouth.
-  function mouthSpans(road, driveways, fountainRoad) {
-    const iy0 = road.top.y + road.top.h;
-    const iy1 = road.bottom.y;
-    const spurs = fountainRoad.filter((f) =>
-      !f.pad && (f.y === iy0 || (f.y < iy1 && f.y + f.h >= iy1)));
-    const top = driveways
-      .filter((d) => !d.pad && d.y === iy0)
-      .concat(spurs.filter((f) => f.y === iy0))
-      .sort((a, b) => a.x - b.x);
-    const bottom = driveways
-      .filter((d) => !d.pad && d.y < iy1 && d.y + d.h >= iy1)
-      .concat(spurs.filter((f) => f.y < iy1 && f.y + f.h >= iy1))
-      .sort((a, b) => a.x - b.x);
-    return { top, bottom };
-  }
-
-  // Cut [lo, hi] by the cut intervals (sorted, may overlap / stick out).
-  function subtractSpans(lo, hi, cuts) {
-    const out = [];
-    let cur = lo;
-    for (const c of cuts) {
-      if (c[1] <= lo || c[0] >= hi) continue;
-      const a = Math.max(c[0], lo), b = Math.min(c[1], hi);
-      if (a > cur) out.push([cur, a]);
-      cur = Math.max(cur, b);
-    }
-    if (cur < hi) out.push([cur, hi]);
-    return out;
-  }
-
-  // Elements of the inner rim: the four filleted corner arcs plus the four
-  // straight edges, the top/bottom ones split into sub-segments by the
-  // driveway / spur mouths (the painted rim is broken there).
-  function rimElements(road, driveways, fountainRoad) {
-    const ix0 = road.left.x + road.left.w;
-    const iy0 = road.top.y + road.top.h;
-    const ix1 = road.right.x;
-    const iy1 = road.bottom.y;
-    const { top, bottom } = mouthSpans(road, driveways, fountainRoad);
-    const span = (list) => list.map((d) => [d.x, d.x + d.w]);
-    const elems = [];
-    for (const [lo, hi] of subtractSpans(ix0 + FIL, ix1 - FIL, span(top))) {
-      elems.push({ kind: 'seg', a: [lo, iy0], b: [hi, iy0] });
-    }
-    elems.push({ kind: 'seg', a: [ix1, iy0 + FIL], b: [ix1, iy1 - FIL] });
-    for (const [lo, hi] of subtractSpans(ix0 + FIL, ix1 - FIL, span(bottom))) {
-      elems.push({ kind: 'seg', a: [lo, iy1], b: [hi, iy1] });
-    }
-    elems.push({ kind: 'seg', a: [ix0, iy1 - FIL], b: [ix0, iy0 + FIL] });
-    elems.push({ kind: 'arc', cx: ix1 - FIL, cy: iy0 + FIL, r: FIL, a0: -HALF, a1: 0 });
-    elems.push({ kind: 'arc', cx: ix1 - FIL, cy: iy1 - FIL, r: FIL, a0: 0, a1: HALF });
-    elems.push({ kind: 'arc', cx: ix0 + FIL, cy: iy1 - FIL, r: FIL, a0: HALF, a1: Math.PI });
-    elems.push({ kind: 'arc', cx: ix0 + FIL, cy: iy0 + FIL, r: FIL, a0: Math.PI, a1: Math.PI * 1.5 });
-    return elems;
-  }
-
   function closestOnElements(elems, px, py) {
     let best = null, bestD = Infinity;
     for (const e of elems) {
@@ -155,12 +72,25 @@ const GateSnap = (() => {
     return best;
   }
 
-  // ---- the snap itself ----
+  // ---- the guide paths ----
+  // The ring bands (road.top/bottom/left/right — the engine finds them by
+  // name; world.js's constants, the LDtk parse and the editor's raw bands all
+  // carry it) first, then every driveway / fountain spur as an appendage.
+  // Plaza clamping and centre dashes are renderer concerns: the snap only
+  // reads outer + rim, so opts stay empty.
+  function guideLines(road, driveways, fountainRoad) {
+    return RoadLines.compute(
+      [road.top, road.bottom, road.left, road.right]
+        .concat(driveways, fountainRoad),
+      {},
+    );
+  }
+
   // Endpoint 1 is the closest point on the outer edge line, endpoint 2 the
   // closest on the (mouth-broken) inner rim — outer to inner at every gate.
-  function lineFor(gate, road, driveways, fountainRoad) {
-    const outer = closestOnElements(outerElements(road), gate.x, gate.y);
-    const rim = closestOnElements(rimElements(road, driveways, fountainRoad), gate.x, gate.y);
+  function lineFor(gate, lines) {
+    const outer = closestOnElements(lines.outer, gate.x, gate.y);
+    const rim = closestOnElements(lines.rim, gate.x, gate.y);
     return { x1: outer[0], y1: outer[1], x2: rim[0], y2: rim[1] };
   }
 
@@ -178,11 +108,12 @@ const GateSnap = (() => {
     return [1, 0];
   }
 
-  // All gate lines with forward normals: lineFor per gate, then the chord
-  // rule picks the perpendicular pointing along the race direction.
+  // All gate lines with forward normals: the guide lines are computed ONCE
+  // for the whole course, then closest-point + chord rule per gate.
   function all(gates, road, driveways, fountainRoad) {
+    const lines = guideLines(road, driveways, fountainRoad);
     return gates.map((g, i) => {
-      const ln = lineFor(g, road, driveways, fountainRoad);
+      const ln = lineFor(g, lines);
       const [tx, ty] = travelDir(gates, i);
       const lx = ln.x2 - ln.x1, ly = ln.y2 - ln.y1;
       let nx = -ly, ny = lx;

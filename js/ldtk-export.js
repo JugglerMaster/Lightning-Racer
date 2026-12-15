@@ -15,7 +15,7 @@
 //
 // Document shape (== DustLdk.parse output):
 //   { world: {width, height, wall},
-//     bands: [{band, surface, pad, x, y, w, h}],
+//     bands: [{band, surface, pad, size?, dir?, x, y, w, h}],
 //     gates: [{index, kind, x, y}],
 //     buildings: [{key, x, y, w, h, label, refuel?, repair?, food?}],
 //     props: [{key, x, y}],
@@ -106,6 +106,14 @@ const LdtkExport = (() => {
     ENT.Fountain = entityDef('Fountain', { pivot: [0.5, 0.5], color: '#60a0c0', fields: [
       field('radius', 'Int', 'fountain circle radius in px'),
     ] });
+    // size/dir (road-paving plan): appended at the END of RoadBand's field
+    // list AFTER every legacy field uid has been consumed, so the existing
+    // uids (1001+) stay untouched. Parsers read fields by identifier, so
+    // old files keep working and new ones carry the extra defs.
+    ENT.RoadBand.fieldDefs.push(
+      field('size', 'String', "road width preset: main (100) | service (70) | custom; missing = derived from w/h"),
+      field('dir', 'String', "marking axis: auto | h | v; missing = auto (the longer dimension)"),
+    );
     return ENT;
   }
 
@@ -156,8 +164,14 @@ const LdtkExport = (() => {
 
     for (const b of doc.bands || []) {
       const surface = b.surface || (RING_BANDS.has(b.band) ? 'asphalt' : 'pavement');
-      layerEntities.roads.push(rect(ENT.RoadBand, b.x, b.y, b.w, b.h,
-        [[ 'band', b.band ], ['surface', surface], ['pad', !!b.pad]]));
+      const values = [['band', b.band], ['surface', surface], ['pad', !!b.pad]];
+      // size/dir ride along only when they differ from the defaults the two
+      // parsers derive themselves (size from w/h via roadSizeOf, dir 'auto')
+      // — a file without the fields round-trips without them (road-paving
+      // plan §4: dust-valley's regeneration stays byte-identical)
+      if (b.size && b.size !== 'main') values.push(['size', b.size]);
+      if (b.dir && b.dir !== 'auto') values.push(['dir', b.dir]);
+      layerEntities.roads.push(rect(ENT.RoadBand, b.x, b.y, b.w, b.h, values));
     }
     const gates = [...(doc.gates || [])].sort((a, b) => (a.index || 0) - (b.index || 0));
     for (const g of gates) {

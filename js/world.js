@@ -13,12 +13,14 @@ const WORLD = {
 // corners overlap and the loop is continuous to drive and to render.
 // Every band carries a `surface` name — what it is painted as; the renderer
 // and the minimap look it up in ROAD_SURFACES, so a course file can paint
-// any band any surface without touching code.
+// any band any surface without touching code. Ring bands also carry their
+// course `name` (top/bottom/left/right), which the road-line engine uses to
+// find the ring.
 const ROAD = {
-  top:    { x: 300, y: 350,  w: 2700, h: 100, surface: 'asphalt' },
-  bottom: { x: 300, y: 1750, w: 2700, h: 100, surface: 'asphalt' },
-  left:   { x: 300, y: 350,  w: 100,  h: 1400, surface: 'asphalt' },
-  right:  { x: 2900, y: 350, w: 100,  h: 1400, surface: 'asphalt' },
+  top:    { x: 300, y: 350,  w: 2700, h: 100, surface: 'asphalt', name: 'top' },
+  bottom: { x: 300, y: 1750, w: 2700, h: 100, surface: 'asphalt', name: 'bottom' },
+  left:   { x: 300, y: 350,  w: 100,  h: 1400, surface: 'asphalt', name: 'left' },
+  right:  { x: 2900, y: 350, w: 100,  h: 1400, surface: 'asphalt', name: 'right' },
 };
 
 // Surface registry: what each road-surface name renders as — texture key,
@@ -35,25 +37,41 @@ const ROAD_SURFACES = {
               line: 0xdcd9cf },
 };
 
+// Standard road widths (road-paving plan): the editor's band tool paints at
+// one of these widths and stamps the name onto the band; toBand() derives
+// `size` from w/h for course files that predate the field. A width matching
+// neither standard is 'custom' — legal (legacy maps, junction tiles), but
+// the editor warns about it rather than refusing it.
+const ROAD_SIZES = { main: 100, service: 70 };
+
+// The size name a (w, h) band carries: the first standard width matching
+// either dimension wins (main before service), else 'custom'.
+function roadSizeOf(w, h) {
+  for (const k of Object.keys(ROAD_SIZES)) {
+    if (w === ROAD_SIZES[k] || h === ROAD_SIZES[k]) return k;
+  }
+  return 'custom';
+}
+
 // Light-pavement drives that link the loop to the gas pump, mechanic bay and
 // Burger Dog
 let DRIVEWAYS = [
-  { x: 1250, y: 450,  w: 100, h: 350, surface: 'pavement' }, // top road -> gas pump (100 wide,
+  { x: 1250, y: 450,  w: 100, h: 350, surface: 'pavement', name: 'driveway' }, // top road -> gas pump (100 wide,
                                         // matching the apron below — a narrow
                                         // driveway left a sand notch at its
                                         // east edge that U-turning cars caught)
-  { x: 1250, y: 780,  w: 100, h: 90, pad: true, surface: 'pavement' }, // gas pump apron
-  { x: 1250, y: 1560, w: 100, h: 200, surface: 'pavement' }, // mechanic bay -> bottom road
-  { x: 2165, y: 450,  w: 70,  h: 430, surface: 'pavement' }, // top road -> Burger Dog counter
+  { x: 1250, y: 780,  w: 100, h: 90, pad: true, surface: 'pavement', name: 'driveway' }, // gas pump apron
+  { x: 1250, y: 1560, w: 100, h: 200, surface: 'pavement', name: 'driveway' }, // mechanic bay -> bottom road
+  { x: 2165, y: 450,  w: 70,  h: 430, surface: 'pavement', name: 'driveway' }, // top road -> Burger Dog counter
 ];
 
 // Fountain plaza (§6.1): spurs from the top and bottom roads plus a square
 // band around the fountain. Joined into roadBands() so terrain, minimap and
 // pathing pick them up for free. main.js draws the plaza band as a circle.
 let FOUNTAIN_ROAD = [
-  { x: 1550, y: 450,  w: 100, h: 640, surface: 'pavement' }, // top road -> plaza
-  { x: 1550, y: 1310, w: 100, h: 440, surface: 'pavement' }, // bottom road -> plaza
-  { x: 1490, y: 1090, w: 220, h: 220, surface: 'pavement' }, // plaza band around the fountain
+  { x: 1550, y: 450,  w: 100, h: 640, surface: 'pavement', name: 'fountain' }, // top road -> plaza
+  { x: 1550, y: 1310, w: 100, h: 440, surface: 'pavement', name: 'fountain' }, // bottom road -> plaza
+  { x: 1490, y: 1090, w: 220, h: 220, surface: 'pavement', name: 'fountain' }, // plaza band around the fountain
 ];
 
 const FOUNTAIN = { x: 1600, y: 1200, r: 45 };
@@ -306,6 +324,15 @@ function toBand(b) {
   if (b.pad) out.pad = true;
   // unknown surface names fall back to pavement rather than an invisible road
   out.surface = ROAD_SURFACES[b.surface] ? b.surface : 'pavement';
+  // the band's course name rides along: the road-line engine (js/roadlines.js)
+  // identifies the ring — top/bottom/left/right — by name
+  if (b.band) out.name = b.band;
+  // size + dir: the standard-width name and the marking axis. Course files
+  // that predate the fields derive them here, so every consumer sees the
+  // same shape (the ldtk exporter omits default-valued fields, keeping
+  // dust-valley's regeneration byte-identical).
+  out.size = b.size || roadSizeOf(b.w, b.h);
+  out.dir = b.dir || 'auto';
   return out;
 }
 

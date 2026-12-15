@@ -2313,6 +2313,80 @@ momentum-only (§20/§22) and is never re-aimed.
 
 ---
 
+## 28. Road paving — sizes, direction, one line engine `[x]`
+
+Map-editor upgrade (plan: `road-paving.md`): pavement goes down as standard
+**band sizes** instead of free-width drag painting, each band carries a static
+**`dir`** marking axis, and every white/yellow line — ring corners, gate
+snapping, the server mirror — is rebuilt on **one generic edge-detection
+engine** so client and server can't drift.
+
+### What changed
+
+- **Standard sizes:** `ROAD_SIZES` in `js/world.js` — **main 100 px /
+  service 70 px** (the existing data, no migration). `roadSizeOf`/`toBand`
+  derive widths; bands keep their rect view, sizes are metadata.
+- **`dir` attribute (`auto`/`h`/`v`):** the road axis for markings — dash
+  axis and end-vs-side classification. Explicit `dir` wins over the longer
+  dimension; a square `auto` band has no axis and gets no centre dashes.
+  Edge lines stay geometry-driven, never `dir`-driven.
+- **`js/roadlines.js` (new):** `RoadLines.compute(bands, {dash, plaza})`
+  runs edge detection over all bands and returns `{outer, rim, mouths,
+  spandrels, cuts, sides, dashes}`; exports `INSET` 1.5, `OUTER_R` 90,
+  `INNER_R` 50, `DASH_LEN`/`DASH_GAP` 26. Ring corners are clamped fillets
+  from the same geometry; gate snapping and the server.py mirror consume the
+  same output. `tools/roadlines-golden.mjs` diffs the engine against
+  captured pre-upgrade output segment-for-segment.
+- **Rendering:** `js/main.js` swapped onto the engine — dust-valley line
+  output is pixel-identical (proven, not eyeballed).
+- **Gate snapping:** keeps the closest-point-on-guide-lines algorithm with
+  engine-sourced geometry (the plan's perpendicular-chord sketch would stand
+  corner-gate posts on the road and shift straight legs off the white lines);
+  the parity gate stays green either way.
+- **Editor:** palette gains `size` + `dir` dropdowns (shown only for the
+  band tool); the band tool **drags with the cross axis locked to the chosen
+  size**, centred on the cursor line, and a **bare click places one
+  size×size tile** grid-snapped (10 px); resize handles offer only the
+  length axis of a sized band (`sizeLockFor`, dir-driven); live engine-line
+  preview while painting.
+- **Persistence:** `size` + `dir` fieldDefs **appended at the end** of
+  `RoadBand` (uids 1030/1031, existing uids untouched); the exporter
+  **omits default-valued fields** (`size` main/missing, `dir` auto) and the
+  parsers read them optionally — old files keep working. Regenerating
+  dust-valley changes `defs.entities` only; all 92 instance rows are
+  byte-identical and regen is idempotent.
+- **AI lanes (server-only):** the flat `AI_LANE_RANGE=60` becomes per-band —
+  `_lane_off(half) = min(26, half − 11 − 4)` and `_lane_range(half) =
+  half + 10` (`AI_LANE_MARGIN` 4 / `AI_LANE_RANGE_PAD` 10). Main road keeps
+  26/60, service gets 20/45, and a tight half=12 band collapses lanes to the
+  centre instead of driving off the pavement. `js/cars.js` untouched —
+  lanes are server-authoritative.
+- **Ring names stay required** (`top/bottom/left/right`): AI steering and
+  the gate-0 anchor depend on them; generic bands are additive.
+- **Parity tooling:** `tools/check-parity.mjs` loads `roadlines.js` into the
+  client VM (gate-snap now derives its guides from it) and its band check
+  compares the 8-tuple `(x, y, w, h, size, dir)` between client and server,
+  so the two parsers can't drift on the new fields. A mixed-size parity
+  fixture must carry every layer (`spawns`/`services`/`ramps`) or it trips
+  the `sources` fallback check — fixture noise, not a product issue.
+
+### Verification
+
+- `tools/roadlines-golden.mjs` green (engine == captured output, segment
+  for segment).
+- `tools/check-parity.mjs` 9/9 green on dust-valley **and** on a temp
+  mixed-size course (services + ramps + spawns layers; gate lines derived
+  from service-width bands).
+- `tools/sim-ai.py` patrol/damaged/convoy all exit 0 after the lane change.
+- `tests/editor-edit.spec.js` 27/27 (size-locked drag commit, click tiles,
+  dir-driven resize lock, size/dir round-trip through export → re-import
+  with defaults omitted); full suite **119/119**.
+- dust-valley `.ldtk` regen: defs-only diff, instance data byte-identical,
+  regen idempotent; full save → export → import round-trip probe green on
+  both client and server sides.
+
+---
+
 ## Build order
 
 1. ~~**0.1 boost**~~ — done (verified: browser probes + user driving test)

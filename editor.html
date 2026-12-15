@@ -175,6 +175,16 @@
           <option value="right">ring right</option>
         </select>
       </div>
+      <div class="opt" id="bandSizeOpts" style="display:none;">
+        <select id="bandSize" title="road width — locked while painting"></select>
+      </div>
+      <div class="opt" id="bandDirOpts" style="display:none;">
+        <select id="bandDir" title="marking axis — centre dashes and which sides get side lines">
+          <option value="auto">auto</option>
+          <option value="h">horizontal</option>
+          <option value="v">vertical</option>
+        </select>
+      </div>
       <div class="opt" id="surfaceOpts" style="display:none;">
         <select id="bandSurface"></select>
       </div>
@@ -306,6 +316,7 @@
 
   <script src="js/ldtk.js"></script>
   <script src="js/roadgraph.js"></script>
+  <script src="js/roadlines.js"></script>
   <script src="js/gate-snap.js"></script>
   <script src="js/world.js"></script>
   <script src="js/car-sprites.js"></script>

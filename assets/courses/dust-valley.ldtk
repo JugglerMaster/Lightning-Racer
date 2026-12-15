@@ -117,6 +117,22 @@
 						"doc": "true for aprons/pads that cars park on",
 						"isArray": false,
 						"canBeNull": false
+					},
+					{
+						"identifier": "size",
+						"uid": "1030",
+						"__type": "String",
+						"doc": "road width preset: main (100) | service (70) | custom; missing = derived from w/h",
+						"isArray": false,
+						"canBeNull": false
+					},
+					{
+						"identifier": "dir",
+						"uid": "1031",
+						"__type": "String",
+						"doc": "marking axis: auto | h | v; missing = auto (the longer dimension)",
+						"isArray": false,
+						"canBeNull": false
 					}
 				],
 				"resizableX": true,

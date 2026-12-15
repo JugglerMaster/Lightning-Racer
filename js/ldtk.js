@@ -64,12 +64,20 @@ window.DustLdk = (function () {
     for (const inst of ents('roads')) {
       const c = centre(inst);
       const name = fieldValue(inst, 'band') || 'driveway';
-      bands.push({
+      const band = {
         band: name,
         surface: fieldValue(inst, 'surface') || (RING_BANDS.has(name) ? 'asphalt' : 'pavement'),
         pad: boolField(inst, 'pad'),
         x: c.x, y: c.y, w: c.w, h: c.h,
-      });
+      };
+      // size/dir (road-paving plan): optional course fields — undefined when
+      // the file predates them, and world.js toBand()/roadSizeOf() derive
+      // them from the geometry; the editor shows and re-saves them as-is
+      const size = fieldValue(inst, 'size');
+      if (size !== undefined) band.size = size;
+      const dir = fieldValue(inst, 'dir');
+      if (dir !== undefined) band.dir = dir;
+      bands.push(band);
     }
 
     // ---- race gates (gates layer, ordered by index field) ----

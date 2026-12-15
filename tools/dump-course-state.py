@@ -81,6 +81,10 @@ print(json.dumps({
     "world_h": course.h,
     "wall": course.wall,
     "bands": course.bands,
+    # size/dir tail of each band in bands order (road-paving plan §4): the
+    # file's explicit value or the derived preset, mirroring js/world.js
+    # toBand() — check-parity diffs them against the client's band objects
+    "band_meta": [[b[6], b[7]] for b in course.band_full],
     "ai_defs": course.ai_defs,
     "ramps": course.ramps,
     "fountain": list(course.fountain),
