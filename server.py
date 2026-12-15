@@ -152,11 +152,16 @@ CRASH_RADIUS = 650
 # ---- fountain plaza modes (§6 of PLAN.md) ----
 # Fallback plaza gate; a course file's services layer overrides it when present.
 FOUNTAIN_X, FOUNTAIN_Y, FOUNTAIN_R = 1600, 1200, 130
-# the dirt loop, clockwise — gate 0 is the finish / start line. G4 sits at
-# (1400, 1800) on the unbroken bottom rim between the mechanic driveway mouth
-# (1250..1350) and the fountain spur mouth (1550..1650), so its gantry posts
-# never block either mouth. Mirrors js/world.js RACE_GATES.
-_RACE_GATES_DEFAULT = [(1400, 400), (2950, 400), (2950, 1500), (2600, 1800), (1400, 1800), (350, 1800), (350, 400)]
+# the dirt loop, clockwise — gate 0 is the finish / start line. G2 sits at
+# (2950, 1100), the road-graph node MR on the right straight, well NORTH of
+# the launch pad (2858, 1342): the racing line earns it on the ground before
+# the pad is ever reached, and a launch flies on to G3 (2600, 1800), the
+# checkpoint past the landing zone — no backtracking through the pad to
+# re-earn a checkpoint that's already cleared. G4 sits at (1400, 1800) on the unbroken
+# bottom rim between the mechanic driveway mouth (1250..1350) and the
+# fountain spur mouth (1550..1650), so its gantry posts never block either
+# mouth. Mirrors js/world.js RACE_GATES.
+_RACE_GATES_DEFAULT = [(1400, 400), (2950, 400), (2950, 1100), (2600, 1800), (1400, 1800), (350, 1800), (350, 400)]
 LAPS = 3
 GATE_MIN_GAP = 1.2      # seconds — anti-teleport sanity between gate passes
 STAGE_TIMEOUT = 20.0    # seconds to fill the grid before the countdown runs
@@ -184,6 +189,17 @@ RACE_RESULT_HOLD = 6.0  # seconds the results stay up before free roam
 # a race GO, so tag / dance / free roam never see the grace. Static world
 # contact (walls, buildings, the fountain) is client-side and unaffected.
 START_GRACE = 2.0
+# Traffic pace knob (§35): ai_speed_pct is a percentage of the FASTEST player
+# car's top speed (AI_SPEED_REF — the Comet at 350 px/s), NOT of each AI's own
+# cruise. Every AI car shares one scale factor, so their spread (Boulder slow,
+# Comet quick) survives while the whole room rides together: at the default
+# 80% the fastest traffic car matches 80% of player pace — close enough that
+# users can genuinely race it. 0 parks the traffic, 200 turns it into a
+# rocket. Tuned live from the marshal dock (admin cmd ai_speed, room-wide).
+AI_SPEED_REF = 350.0
+AI_SPEED_DEFAULT = 80.0
+AI_SPEED_MIN = 0.0
+AI_SPEED_MAX = 200.0
 # Cars whose active ability phases them through traffic (§6.6 Mosey SILK
 # RIDE, §9 Blaze FLIGHT): the server skips all player <-> AI and player <->
 # player contact for them, mirroring the client's collideCars early-return on
@@ -1611,6 +1627,16 @@ class Game:
         # copied from DEV_MODE by get_room when the room is built: enables
         # the {t:'aidev'} probe hook (see handle_aidev)
         self.dev = False
+        # Traffic pace knob (§35): % of the fastest player car's top speed the
+        # AI traffic rides at — see _ai_cruise / AI_SPEED_REF. Room-wide, live
+        # adjustable via the marshal dock (admin cmd ai_speed).
+        self.ai_speed_pct = AI_SPEED_DEFAULT
+        # the fastest base cruise across this room's AiSpawns (an .ldtk can
+        # override the built-in 115..175 spread): the reference the pct is
+        # scaled against, so the FASTEST traffic car hits exactly
+        # pct% * AI_SPEED_REF px/s at any setting.
+        self._ai_max_base = max((float(d["cruise"]) for d in course.ai_defs),
+                                default=0.0)
         for definition in course.ai_defs:
             ai = dict(definition)
             # Lane-indexed following (Phase A): the spawn's lane width follows
@@ -1627,7 +1653,7 @@ class Game:
                 "x": float(ai["x"]),
                 "y": float(ai["y"]),
                 "heading": float(ai["heading"]),
-                "speed": float(ai["cruise"]) * 0.8,
+                "speed": float(ai["cruise"]) * 0.8 * self._ai_speed_scale(),
                 "vx": 0.0,
                 "vy": 0.0,
                 # cannon knock impulse (handle_blast adds to it, update_ai
@@ -1684,6 +1710,30 @@ class Game:
         # cooldown that stops a sustained contact from flip-flopping the role
         self.tag_hit: str | None = None
         self.tag_pair_cd: dict[str, float] = {}  # "a|b" -> swap cooldown expiry
+
+    # ------------------------------------------------------ traffic pace (§35)
+
+    def _ai_speed_scale(self) -> float:
+        """The shared scale that maps every AI base cruise onto the room's
+        ai_speed_pct pace. 100% would put the fastest traffic car at exactly
+        the fastest player car's top speed; the default 80% leaves users a
+        reachable lead to defend."""
+        if self._ai_max_base <= 0.0:
+            return 1.0
+        return (self.ai_speed_pct / 100.0) * AI_SPEED_REF / self._ai_max_base
+
+    def _ai_cruise(self, ai: dict) -> float:
+        """One AI car's current cruise ceiling: its own base cruise scaled by
+        the room pace (§35), then the damage penalty (35% at full damage)
+        with a 45 px/s floor that scales with the room too. All four
+        damage-recompute sites + the spawn speed go through this, so the
+        marshal dock's ai_speed knob is live-adjustable mid-game — update_ai
+        eases ai['speed'] toward it at dt*2.5, which is the natural ramp."""
+        scale = self._ai_speed_scale()
+        if scale <= 0.0:
+            return 0.0
+        return max(45.0 * scale,
+                   ai["baseCruise"] * scale * (1.0 - ai["damage"] * 0.35))
 
     # ------------------------------------------------------------- roster
 
@@ -2077,6 +2127,7 @@ class Game:
                   f"marshal dock", flush=True)
             await self.send(player.ws, {
                 "t": "admin_ack", "action": "login", "course": self.course.id,
+                "ai_speed": self.ai_speed_pct,
             })
             return
         player.admin_strikes += 1
@@ -2127,9 +2178,28 @@ class Game:
             return
         cmd = data.get("cmd")
         if cmd not in ("set", "teleport", "repair", "refuel", "autopilot",
-                       "kick"):
+                       "kick", "ai_speed"):
             await self.send(player.ws, {
                 "t": "admin_error", "message": f"admin: unknown cmd {cmd!r}",
+            })
+            return
+        # room-wide settings need no target — handled before the lookup below
+        if cmd == "ai_speed":
+            pct = data.get("pct")
+            if not isinstance(pct, (int, float)) or isinstance(pct, bool) \
+                    or not (AI_SPEED_MIN <= pct <= AI_SPEED_MAX):
+                await self.send(player.ws, {
+                    "t": "admin_error",
+                    "message": f"admin: pct must be "
+                               f"{AI_SPEED_MIN:.0f}..{AI_SPEED_MAX:.0f}",
+                })
+                return
+            self.ai_speed_pct = float(pct)
+            print(f"[admin] AI_SPEED {player.name}: "
+                  f"{self.ai_speed_pct:.0f}% of player pace", flush=True)
+            await self.send(player.ws, {
+                "t": "admin_ack", "action": "ai_speed",
+                "pct": self.ai_speed_pct,
             })
             return
         target_id = data.get("target")
@@ -2312,7 +2382,7 @@ class Game:
             if d > CANNON_BLAST_R:
                 continue
             ai["damage"] = min(1, ai["damage"] + 0.22)
-            ai["cruise"] = max(45, ai["baseCruise"] * (1 - ai["damage"] * 0.35))
+            ai["cruise"] = self._ai_cruise(ai)
             if d > 1:
                 ai["kx"] = ai["kx"] + adx / d * 120
                 ai["ky"] = ai["ky"] + ady / d * 120
@@ -2683,7 +2753,7 @@ class Game:
                             done = ai["fuel"] >= 0.999
                         else:
                             ai["damage"] = max(0.0, ai["damage"] - AI_SERVICE_RATE * dt)
-                            ai["cruise"] = max(45, ai["baseCruise"] * (1 - ai["damage"] * 0.35))
+                            ai["cruise"] = self._ai_cruise(ai)
                             done = ai["damage"] <= 0.004
                         if done:
                             # Serviced. The stop is a dead end and the car
@@ -3054,7 +3124,7 @@ class Game:
                 for hit in (first, second):
                     hit["hit_ready"] = now + 0.8
                     hit["damage"] = min(1, hit["damage"] + min(0.2, relative / 2600))
-                    hit["cruise"] = max(45, hit["baseCruise"] * (1 - hit["damage"] * 0.35))
+                    hit["cruise"] = self._ai_cruise(hit)
 
     # ------------------------------------------------------------- contacts
 
@@ -3276,7 +3346,7 @@ class Game:
                         "x": round(cx, 1), "y": round(cy, 1),
                     })
                     ai["damage"] = min(1, ai["damage"] + min(0.25, impact_speed / 2500))
-                    ai["cruise"] = max(45, ai["baseCruise"] * (1 - ai["damage"] * 0.35))
+                    ai["cruise"] = self._ai_cruise(ai)
                     await self.broadcast_crash(
                         cx, cy, impact_speed, player.car, exclude={player.id}
                     )

@@ -244,13 +244,13 @@ test('checkpoint pointer: arrow tracks the next gate, hides near it, returns aft
   expect(st.gate).toBe(2);
   expect(st.visible, 'arrow returns after passing').toBe(true);
   expect(st.textVisible).toBe(true);
-  // gate 2 is the pre-ramp checkpoint on the right road (2950, 1500): the car
-  // sits ~850 px above it, so the bearing is ~south. The target is the gate
+  // gate 2 is the node-MR checkpoint on the right road (2950, 1100): the car
+  // sits ~450 px above it, so the bearing is ~south. The target is the gate
   // POINT, not the snapped line's midpoint — main.js updateRaceFx aims at
   // RACE_GATES[gi], which the +-3 px window pins
   const wantAng3 = Math.atan2(st.gateY - st.carY, st.gateX - st.carX);
   expect(angleDiff(st.rotation, wantAng3), 'rotation tracks gate 2').toBeLessThan(0.05);
-  expect(Math.abs(st.gateY - st.carY - 850), 'gate 2 is ~850 px below').toBeLessThan(3);
+  expect(Math.abs(st.gateY - st.carY - 450), 'gate 2 is ~450 px below').toBeLessThan(3);
   const wantDist3 = Math.hypot(st.gateX - st.carX, st.gateY - st.carY);
   expect(Math.abs(Number(st.text) - Math.round(wantDist3)), 'distance readout matches').toBeLessThanOrEqual(2);
 

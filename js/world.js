@@ -82,16 +82,19 @@ function roadBands() {
 }
 
 // Race course gates (§6.4): the existing dirt loop, clockwise, 7 gates.
-// G2 (2950, 1500) sits 200 px south of the corner-jump ramp (js/cars.js
-// RAMPS, a third of the way up the right road): a car launched off the pad
-// flies south across G2's line while still airborne. Airborne gate crossings
-// count — the server's gate logic is geometric — so no launch skips the
-// count. G3 (2600, 1800) guards the bottom road after the hairpin.
+// G2 (2950, 1100) sits on the road-graph node MR, ~240 px NORTH of the
+// corner-jump ramp (js/cars.js RAMPS): the racing line earns it on the
+// ground before the pad is ever reached. A launch flies on to G3 (2600,
+// 1800) — the "after the landing" checkpoint: a full-speed pad launch lands
+// ~(2860, 1854-1940) at the BR corner, and G3 sits 260 px west along the
+// bottom road (aimed at, its line crossed airborne mid-flight) — forward
+// progress, no backtrack through the pad for a checkpoint already cleared.
 let RACE_GATES = [
   { x: 1400, y: 400, kind: 'finish' },  // G0 finish / start
   { x: 2950, y: 400, kind: 'checkpoint' },
-  // 200 px south of the ramp: pad launches fly across this line airborne
-  { x: 2950, y: 1500, kind: 'checkpoint' },
+  // node MR on the right straight — north of the pad, earned on the ground
+  // before it is reached (see the comment above)
+  { x: 2950, y: 1100, kind: 'checkpoint' },
   // the bottom road past the hairpin
   { x: 2600, y: 1800, kind: 'checkpoint' },
   // clear of the fountain spur mouth (1550..1650) and the mechanic driveway
@@ -109,9 +112,9 @@ let RACE_GATES = [
 // along the current heading, 1.5 s of flight (momentum only — no re-aim),
 // steering live, then a soft landing. AI traffic ignores ramps. Coordinates
 // and the strip's angle are tunable in the map editor; the pad texture is
-// baked in js/textures.js (key 'ramp') — an axis-aligned turnout strip (a
-// 64 px stub throat under the band + the 120x100 pad body) the renderer
-// rotates by `angle`.
+// baked in js/textures.js (key 'ramp') — a one-sided turnout strip (the stub
+// throat tucked under the band + the 100 px-wide pad body) the renderer
+// rotates by `angle` and anchors through RAMP_TEX.
 let RAMPS = [
   // Diagonal pad: a turnout switched off the right straight's west edge
   // (x 2900) — a 64 px stub throat tucked under the band plus a 100 px-wide

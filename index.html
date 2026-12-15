@@ -757,6 +757,11 @@
       border-bottom-color: #8a3a2a;
       color: #fff;
     }
+    .ad-hint {
+      font-size: 7px; letter-spacing: 1px; line-height: 1.5;
+      color: #8a7a62;
+      margin-top: 4px;
+    }
     .ad-log {
       font-size: 7px; letter-spacing: 1px; line-height: 1.7;
       color: #8a7a62;
@@ -1033,6 +1038,17 @@
           <button id="adAutopilot" type="button">SET</button>
           <button id="adTeleportMe" type="button">TP&rarr;ME</button>
         </div>
+      </div>
+      <div class="ad-target">
+        <div class="ad-target-head">ROOM — AI TRAFFIC PACE</div>
+        <div class="ad-trow">
+          <label for="adAiSpeed">SPEED</label>
+          <input id="adAiSpeed" type="number" min="0" max="200" step="5" value="80">
+          <label>%</label>
+          <button id="adAiSpeedSet" type="button">SET</button>
+        </div>
+        <div class="ad-hint">of the fastest car's top speed — every AI car
+        scales together, 0 parks them</div>
       </div>
       <div id="adLog" class="ad-log"></div>
     </div>

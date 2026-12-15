@@ -24,8 +24,10 @@
 //
 // Geometry: gates live on the ring road (js/world.js); cars are teleported,
 // never driven, so nothing interferes beyond a few px of shove. Server AI
-// traffic on the right straight (boulder) starts 700 px BEHIND the host and
-// is outrun; the rival is parked on the bottom road, far from the leg.
+// traffic on the right straight (boulder) starts ~280 px BEHIND the host's
+// setup; the leg crosses G2 in well under a second at 150 px/s, so it never
+// catches up during the sample window. The rival is parked on the bottom
+// road, far from the leg.
 const { test, expect } = require('@playwright/test');
 const { startDedicatedServer, stopDedicatedServer } = require('./dedicated-server');
 
@@ -198,22 +200,26 @@ test('gantry posts: the AI steers around them and passes inside the gate', async
   // Two synthetic seats at the same spot, one frame each: gantry visible vs
   // hidden. Only the post loop is gated on visibility, so the steer/throttle
   // delta isolates it. The car sits on the right straight (x 2900..3000) 120
-  // px north of gate G2 (2950, 1500) at 250 px/s with the west post (~2907,
-  // 1502) just off its heading. Facing south, west is the car's RIGHT: the
+  // px north of gate G2 (2950, 1100) at 220 px/s with the west post (~2907,
+  // 1102) just off its heading. Facing south, west is the car's RIGHT: the
   // post sits at side > 0, so the avoidance pushes the steer negative (left,
-  // east — away from the post) and arms the brake (closing speed 250 puts the
-  // post inside the 40 + v*0.45 stop distance). The base node-aim (BR,
-  // south-south-east) already leans slightly left; the post push must deepen
-  // it by a clear margin.
+  // east — away from the post) and arms the brake. The 220 px/s is deliberate:
+  // the base node-aim (MR, south-south-east, 17.6° off axis) corners the target
+  // down to ~194 px/s, and at 250 px/s that base brake would already pin the
+  // throttle at -0.5 — the post brake floor (-0.3) could not deepen it. At 220
+  // the base throttle is 0 (220 <= 194 * 1.25), so the post brake is a clean
+  // delta: closing 220 puts the post inside the 40 + v*0.45 = 139 px stop
+  // distance, ~120 px ahead. The base aim already leans slightly left; the
+  // post push must deepen it by a clear margin.
   const wb = await page.evaluate(() => {
     const s = window.dustValley.scene.scenes[0];
     const mk = () => ({
       seat: 0, current: 0, ai: null, aiCmd: null,
       roster: [{ key: 'car_comet', maxSpeed: 300, damage: 0, fuel: 1 }],
       player: {
-        container: { x: 2912, y: 1380 },
+        container: { x: 2912, y: 980 },
         heading: Math.PI, // south, down the right straight
-        vx: 0, vy: 250, speed: 250,
+        vx: 0, vy: 220, speed: 220,
       },
     });
     const a = mk();
@@ -235,9 +241,9 @@ test('gantry posts: the AI steers around them and passes inside the gate', async
   // ---- live leg: funnel around the posts, cross G2 inside the opening ----
   const st0 = await carState(page);
   expect(st0.kid).toBe(true);
-  expect(await page.evaluate(() => terrainAt(2912, 1380)), 'setup: on the road')
+  expect(await page.evaluate(() => terrainAt(2912, 980)), 'setup: on the road')
     .toBe('road');
-  await placeCar(page, 2912, 1380, Math.PI, 150);
+  await placeCar(page, 2912, 980, Math.PI, 150);
 
   // Sample until the car crosses G2's snapped line (forward normal side > 2)
   // or 15 s; record the closest approach to any post along the way.
@@ -249,7 +255,7 @@ test('gantry posts: the AI steers around them and passes inside the gate', async
       const sc = window.dustValley.scene.scenes[0];
       const l = sc.locals[0];
       const c = l.player.container;
-      const ln = GATE_LINES[2]; // G2 (2950, 1500): the right straight
+      const ln = GATE_LINES[2]; // G2 (2950, 1100): the right straight
       const side = (c.x - ln.x1) * ln.nx + (c.y - ln.y1) * ln.ny;
       const ex = ln.x2 - ln.x1, ey = ln.y2 - ln.y1;
       const len = Math.hypot(ex, ey);

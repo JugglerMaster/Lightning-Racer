@@ -14,7 +14,9 @@
 //                the local roster for the admin's own row) with per-player
 //                refuel / repair / kick, a target detail section (teleport
 //                coords / landmark, fuel / damage / boost apply, driver-mode
-//                set, teleport-to-me) and a six-line action log. The little
+//                set, teleport-to-me), a room-wide AI traffic pace control
+//                (ai_speed — % of the fastest player car's top speed) and a
+//                six-line action log. The little
 //                MARSHAL tab is the collapsed-state handle only — it hides
 //                while the panel is open.
 //   #adminToast — the subtle fading line a targeted player sees when a
@@ -38,6 +40,7 @@
     pick: $('adPick'),
     fuel: $('adFuel'), damage: $('adDamage'), boost: $('adBoost'), apply: $('adApply'),
     drive: $('adDrive'), autopilot: $('adAutopilot'), tpMe: $('adTeleportMe'),
+    aiSpeed: $('adAiSpeed'), aiSpeedSet: $('adAiSpeedSet'),
     log: $('adLog'), toast: $('adminToast'),
   };
 
@@ -302,6 +305,17 @@
     cmdFor(targetId, 'teleport', { x: self.x, y: self.y });
   });
 
+  // room-wide AI traffic pace (§35): no target — it goes out direct, and the
+  // ack carries the new pct so the control stays in step with the server
+  els.aiSpeedSet.addEventListener('click', () => {
+    const pct = Number(els.aiSpeed.value);
+    if (!Number.isFinite(pct) || pct < 0 || pct > 200) {
+      addLog('ai speed must be 0..200', true);
+      return;
+    }
+    send({ t: 'admin', cmd: 'ai_speed', pct });
+  });
+
   // ---- pick a spot on the map (click-to-teleport) ----
   // With PICK SPOT armed, the next pointerdown on the game canvas becomes the
   // target's new position. The listener runs in the capture phase and stops
@@ -528,12 +542,21 @@
           // admin_login ack: the dock is unlocked
           unlocked = true;
           course = msg.course || course;
+          // the room's current AI pace seeds the control (0 is a valid
+          // value — only seed when the server actually sent one)
+          if (Number.isFinite(Number(msg.ai_speed))) {
+            els.aiSpeed.value = Number(msg.ai_speed);
+          }
           closeLock();
           els.dock.classList.remove('hidden');
           els.dock.classList.remove('ad-collapsed');
           applyDockPos();
           addLog('marshal dock unlocked');
           render();
+        } else if (msg.action === 'ai_speed') {
+          // room-wide setting: keep the input in step with the server's value
+          els.aiSpeed.value = msg.pct;
+          addLog('ai_speed → ' + Math.round(Number(msg.pct) || 0) + '%');
         } else {
           addLog(msg.action + ' → ' + nameOf(msg.target));
           // a teleport landed: resume tracking the target's live position

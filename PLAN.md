@@ -2659,6 +2659,85 @@ branch diverges from the main line, with the pad directly after the turn-off.
 
 ---
 
+## 35. AI traffic pace — a room-wide speed knob in the marshal dock `[x]`
+
+User ask: AI traffic should ride at ~80% of player speed, and the pace should
+be tunable room-wide from the marshal console — not per-car.
+
+### What changed
+
+- **Server (`server.py`):** `ai_speed_pct` — a percentage of the FASTEST
+  player car's top speed (`AI_SPEED_REF` 350 px/s, the Comet), NOT of each
+  AI's own cruise. One shared scale `(pct/100) * AI_SPEED_REF / _ai_max_base`
+  applies to every car, so the per-car spread (Boulder slowest, Comet
+  quickest) survives while the whole room rides together — at the default
+  80% the fastest traffic car matches 80% of player pace (Comet 280, Ridge
+  240, Mosey 224, Boulder 184 px/s), close enough that users can genuinely
+  race it. `_ai_max_base` is the fastest base cruise across the room's
+  AiSpawns, so an .ldtk overriding the built-in 115..175 spread still gets a
+  consistent reference.
+- **`_ai_cruise()`** — the one cruise formula (room pace × damage penalty,
+  35% at full damage, floor 45·scale) now feeds all four damage-recompute
+  sites (cannon blast, service repair, player-vs-AI and AI-vs-AI contacts)
+  plus the spawn speed. `update_ai` eases `ai['speed']` toward it at dt*2.5,
+  so the knob is live-adjustable mid-race; pct 0 parks the traffic (cruise
+  0), 200 turns it into a rocket.
+- **Admin command `ai_speed`:** dispatched BEFORE the target lookup (room-
+  wide — no target), pct validated and clamped server-side to 0..200 (bools
+  rejected), ack `{action:'ai_speed', pct}` to the admin only, logged with
+  the marshal's name. The `admin_login` ack seeds the room's current pct.
+- **Dock UI (`index.html`, `js/admin.js`):** "ROOM — AI TRAFFIC PACE"
+  section — 0..200 (step 5) input + SET button; the ack syncs the input back
+  so the control never drifts from the server; the login ack seeds it (0 is
+  a valid value — it is only seeded when the server actually sent one).
+
+### Verified
+
+- `python -m py_compile server.py` clean; `node --check js/admin.js` clean.
+- ai-driver probe (:8250) green — traffic rides live at the default pace.
+- Full suite 89/89 at workers=4.
+
+---
+
+## 36. G2 north of the pad — no backtrack for a checkpoint already cleared `[x]`
+
+Follow-up to §34: with G2 (2950, 1500) SOUTH of the pad, a launch that flew
+past it left ramp users backtracking to re-earn a checkpoint they had already
+cleared.
+
+### What changed
+
+- **G2 (2950, 1500) → (2950, 1100)** — exactly road-graph node MR on the
+  right straight, ~240 px NORTH of the pad (2858, 1342): the racing line
+  earns it on the ground before the pad is ever reached, and pad users keep
+  it. G3 (2600, 1800) stays as the "after the landing" checkpoint — a
+  full-speed pad launch aims at its line and crosses it airborne mid-flight:
+  forward progress, no backtrack through the pad.
+- **Mirrors:** `js/world.js` RACE_GATES + the §6.4 comment, `server.py`
+  `_RACE_GATES_DEFAULT`, `assets/courses/dust-valley.ldtk` regenerated (gate
+  entity only). `tools/check-parity.mjs` green (9/9).
+- **Tests:** smoke GATES, checkpoint-pointer phase 3 (bearing/distance
+  recomputed for the new position), ramp-jump probe Phase E reworked around
+  the new layout.
+
+### Verified
+
+- ramp-jump probe (:8238) green — Phase E proves a pad launch crosses G3's
+  line WHILE AIRBORNE, seeded on-road inside the pad's trigger footprint (the
+  way a car racing the straight meets the pad). Seeding on the sand at the
+  pad centre is unphysical: a grounded car on sand is speed-capped (sandSpeed)
+  before the trigger fires, so the seeded 350 arrives clamped to ~192 px/s
+  and the pad kicks its 340 px/s floor — a ~480 px arc landing 41 px short of
+  the line. Phase C's blocked-retrigger car is now teleported 500 px west off
+  the pad (velocity zeroed) before the cooldown burns out, so it can't fire
+  its own launch and double-count the fresh seed.
+- ai-driver probe's gantry white-box re-seeded at 220 px/s: at 250 the base
+  corner-brake already pins throttle at −0.5, masking the post brake's delta;
+  at 220 the base throttle is 0, so the −0.3 brake floor is a clean delta.
+- Full suite 89/89 at workers=4.
+
+---
+
 ## Build order
 
 1. ~~**0.1 boost**~~ — done (verified: browser probes + user driving test)

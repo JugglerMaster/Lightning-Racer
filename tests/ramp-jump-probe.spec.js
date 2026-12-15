@@ -1,9 +1,10 @@
 // tests/ramp-jump-probe.spec.js — §6.4 corner-jump ramp probe, two live tabs
 // against their own server.py instance (like flight/tag/gust — see
 // dedicated-server.js). Phases A-D are single-car mechanics on the host tab
-// (the rival just idles in free-play); phase E starts a live race so the
-// server's geometric gate logic can credit an AIRBORNE crossing of gate A —
-// the pad's diagonal strip runs SW off the road edge just north of it.
+// (the rival just idles in free-play); phase E starts a live race: G2 (2950,
+// 1100) sits north of the pad and is earned on the ground, then the launch
+// carries the car across gate B's line (2600, 1800 — the checkpoint past the
+// landing zone) while still airborne, so pad users never backtrack.
 //
 // Covers the §6.4 verification list:
 //   - launch: a grounded car rolling over the pad (speed > MIN_SPEED, inside
@@ -16,8 +17,9 @@
 //     lapses
 //   - AI traffic ignores the ramps entirely (server.py's update_ai/ai_public
 //     carry no ramp token; no AI proxy ever lifts off)
-//   - airborne gate crossings count: the race server credits gate A while the
-//     car is still flying toward it off the pad
+//   - airborne gate crossings count: the race server credits gate B while the
+//     car is still flying across its line off the pad (G2 was earned on the
+//     ground north of it — no backtrack)
 //
 // Headless Chromium keeps every page "visible" with rAF running (verified),
 // so both tabs simulate physics simultaneously.
@@ -256,8 +258,9 @@ test('corner-jump ramp probe: launch, flight, cooldown, AI, airborne gate credit
 
   // the pad exists where the map says it does (§27 rework): a 100 px-wide
   // diagonal asphalt strip (angle PI*0.75 = SW) running off the right
-  // straight's west edge into the sand, with gate A (2950,1500) just south —
-  // launches fly across it
+  // straight's west edge into the sand, with gate A (2950,1100) NORTH of it
+  // — G2 is earned on the ground before the pad is reached, and launches fly
+  // on to G3 (the "after the landing" checkpoint)
   const course = await page.evaluate(() => ({
     ramps: RAMPS.map((r) => ({ x: r.x, y: r.y, angle: r.angle || 0 })),
     halfL: RAMPS_HALF_L, halfW: RAMPS_HALF_W, triggerPad: RAMPS_TRIGGER_PAD,
@@ -278,8 +281,8 @@ test('corner-jump ramp probe: launch, flight, cooldown, AI, airborne gate credit
   expect(course.kickMin).toBe(340);
   expect(course.gates.length, '7 gates after the rework').toBe(7);
   expect(course.gateLines, 'every gate has a snapped line').toBe(7);
-  expect(course.gates[2], 'gate A: 200 px south of the pad').toEqual({ x: 2950, y: 1500, kind: 'checkpoint' });
-  expect(course.gates[3], 'gate B: the bottom road past the hairpin').toEqual({ x: 2600, y: 1800, kind: 'checkpoint' });
+  expect(course.gates[2], 'gate A: node MR, north of the pad — no backtrack').toEqual({ x: 2950, y: 1100, kind: 'checkpoint' });
+  expect(course.gates[3], 'gate B: the bottom road past the landing zone').toEqual({ x: 2600, y: 1800, kind: 'checkpoint' });
 
   await installRampSampler(page);
 
@@ -365,6 +368,15 @@ test('corner-jump ramp probe: launch, flight, cooldown, AI, airborne gate credit
   expect(blocked.rf, 'cooldown blocks a re-launch').toBe(0);
   expect(blocked.fly, 'the car stays grounded').toBe(false);
   expect(blocked.jump, 'no second JUMP! while cooling down').toBe(jumpBefore);
+  // move the blocked car off the pad BEFORE the cooldown lapses — otherwise
+  // it is still sitting in the trigger when rampCd hits 0 and fires a launch
+  // of its own, making the fresh seed's count +2 instead of +1
+  await page.evaluate(() => {
+    const p = window.dustValley.scene.scenes[0].locals[0].player;
+    p.container.x -= 500; // open sand to the west, well clear of the pad
+    p.vx = 0;
+    p.vy = 0;
+  });
   // once the cooldown lapses the pad fires again
   await page.evaluate(() => { window.dustValley.scene.scenes[0].locals[0].player.rampCd = 0; });
   await seedOnRamp(page, west, 250);
@@ -410,10 +422,14 @@ test('corner-jump ramp probe: launch, flight, cooldown, AI, airborne gate credit
   expect(aiCheck.count, 'AI proxies are on the board').toBeGreaterThan(0);
   expect(aiCheck.maxScale, 'no AI proxy ever lifts off').toBeLessThanOrEqual(aiCheck.base * 1.01);
 
-  // ---- phase E: an airborne gate-A crossing is credited ----
+  // ---- phase E: pad users never backtrack — G2 is earned on the ground,
+  // the launch carries the car across the NEXT line (G3) airborne ----
   // start a live race from the fountain menu (>=2 racers), then teleport the
-  // host across gate 1 so its expected gate is A (index 2); the pad then
-  // launches it across A's line while still flying.
+  // host across gates 1 and 2 ON THE GROUND — G2 (2950,1100) sits north of
+  // the pad, so the normal racing line earns it before the pad is ever
+  // reached. The pad then launches the host across G3's line while still
+  // flying: forward progress from the landing zone, no trip back through
+  // the pad for a checkpoint already cleared.
   await page.evaluate(() => {
     const p = window.dustValley.scene.scenes[0].locals[0].player;
     p.container.x = 1600; p.container.y = 1200;
@@ -446,47 +462,55 @@ test('corner-jump ramp probe: launch, flight, cooldown, AI, airborne gate credit
   // teleport isn't silently skipped
   await page.waitForTimeout(1400);
 
-  // cross gate 1 so the expected gate is A (index 2)
+  // cross gates 1 and 2 on the ground so the expected gate is G3 (index 3)
   await crossGateTeleport(page, 1);
-  const gateBeforeA = await rowState(page);
-  expect(gateBeforeA.gate, 'expected gate is A before the launch').toBe(2);
+  await crossGateTeleport(page, 2);
+  const gateBeforeLaunch = await rowState(page);
+  expect(gateBeforeLaunch.gate, 'expected gate is G3 before the launch').toBe(3);
 
-  // launch off the pad aimed at A's line midpoint; the flight carries it across
-  // while airborne (the pad never re-aims — this heading IS the racing line)
+  // launch aimed at G3's line midpoint at Comet top speed; the flight (~600 px
+  // of clean air) carries it across G3's line while still airborne (the pad
+  // never re-aims — this heading IS the shortcut line). Seed ON THE ROAD, a
+  // few px inside the pad's trigger footprint — the way a car racing the right
+  // straight meets the pad. Seeding on the sand at the pad centre instead
+  // would be unphysical: a grounded car on sand is speed-capped before the
+  // trigger fires (sandSpeed), so the seeded 350 would arrive clamped to
+  // ~192 px/s and the pad would kick its 340 px/s floor — a ~480 px arc that
+  // lands short of the line. On asphalt the kick is the full 350 * 1.3.
   const jumpBeforeE = await page.evaluate(() => window.__ramp.jump);
   await page.evaluate(() => {
     const s = window.dustValley.scene.scenes[0];
     const p = s.locals[0].player;
-    const r = RAMPS[0];
-    const ln = GATE_LINES[2]; // gate A
+    const ln = GATE_LINES[3]; // gate B — the checkpoint past the landing zone
     const mx = (ln.x1 + ln.x2) / 2;
     const my = (ln.y1 + ln.y2) / 2;
-    const heading = Math.atan2(mx - r.x, -(my - r.y));
-    p.container.x = r.x;
-    p.container.y = r.y;
+    const sx = 2905, sy = 1360; // right straight (x 2900..3000), in the trigger
+    const heading = Math.atan2(mx - sx, -(my - sy));
+    p.container.x = sx;
+    p.container.y = sy;
     p.heading = heading;
-    const sp = 250;
+    const sp = 350;
     p.vx = Math.sin(heading) * sp;
     p.vy = -Math.cos(heading) * sp;
     p.rampCd = 0; p.rampFly = 0; p.flying = false;
     p.gkx = 0; p.gky = 0;
   });
-  // the server credits A once the relayed segment crosses its line
+  // the server credits G3 once the relayed segment crosses its line
   await page.waitForFunction(
     () => {
       const s = window.dustValley.scene.scenes[0];
       const row = s.remotes.row(s.locals[0].net.playerId);
-      return !!(row && (row.gate | 0) >= 3);
+      return !!(row && (row.gate | 0) >= 4);
     },
     null, { timeout: 15000 },
   );
   expect(await page.evaluate(() => window.__ramp.jump), 'the shortcut launch fired').toBe(jumpBeforeE + 1);
-  // find the frame where A's signed offset flipped behind->ahead and prove the
-  // car was still airborne on it — anchored to the LAST launch (phase E's
-  // pad flight) so an earlier flight that clipped the same line (phase C's
-  // westward arc) can't be mistaken for the credited crossing
+  // find the frame where G3's signed offset flipped behind->ahead and prove
+  // the car was still airborne on it — anchored to the LAST launch (phase
+  // E's pad flight) so the westward arcs of phases A-C (which stay at
+  // y ~ 1342, far north of G3's line) can't be mistaken for the credit
   const cross = await page.evaluate(() => {
-    const ln = GATE_LINES[2];
+    const ln = GATE_LINES[3];
     const mx = (ln.x1 + ln.x2) / 2;
     const my = (ln.y1 + ln.y2) / 2;
     const fr = window.__ramp.frames;
@@ -498,14 +522,12 @@ test('corner-jump ramp probe: launch, flight, cooldown, AI, airborne gate credit
     const s = (f) => (f.x - mx) * ln.nx + (f.y - my) * ln.ny;
     for (let i = start + 1; i < fr.length; i++) {
       const a = s(fr[i - 1]), b = s(fr[i]);
-      if (a < 0 && b >= 0) {
-        return { flyAtCross: fr[i].fly, flyBefore: fr[i - 1].fly, frames: fr.length };
-      }
+      if (a < 0 && b >= 0) return { flyAtCross: fr[i].fly, flyBefore: fr[i - 1].fly };
     }
     return null;
   });
-  expect(cross, 'the flight crossed A\'s line behind->ahead').not.toBeNull();
-  expect(cross.flyAtCross, 'gate A was crossed WHILE AIRBORNE').toBe(true);
+  expect(cross, 'the flight crossed G3\'s line behind->ahead').not.toBeNull();
+  expect(cross.flyAtCross, 'gate G3 was crossed WHILE AIRBORNE').toBe(true);
 
   expect(errors).toEqual([]);
 });

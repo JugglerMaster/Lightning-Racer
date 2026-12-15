@@ -8,7 +8,7 @@
 const { test, expect } = require('@playwright/test');
 
 // The built-in course geometry (js/world.js constants == dust-valley.ldtk contents).
-const GATES = [[1400, 400], [2950, 400], [2950, 1500], [2600, 1800], [1400, 1800], [350, 1800], [350, 400]];
+const GATES = [[1400, 400], [2950, 400], [2950, 1100], [2600, 1800], [1400, 1800], [350, 1800], [350, 400]];
 
 async function join(page, name) {
   await page.goto('/');
