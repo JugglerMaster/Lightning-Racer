@@ -111,6 +111,15 @@ const SPIN_RATE = 11;
 // so the collision that ended the burst doesn't land on top of the plow
 const CHARGE_GRACE = 0.2;
 
+// Race-start grace (user-requested 2026-12-15): for START_GRACE seconds
+// after GO the grid drives off clean — the car phases through everything
+// dynamic (other seats, traffic, parked cars, buildings, gate posts, the
+// fountain) but the map walls stay solid (clampToWorld is not phase-gated).
+// The server mirrors the window: server.py's START_GRACE skips
+// resolve_contacts for the same duration, so no layer shoves the packed
+// grid apart while it scatters. Set per seat in main.js onNetGo.
+const START_GRACE = 2.0;
+
 // FLIGHT (§9, Blaze): the arc has to read as a real escape — a flyer cuts
 // clean air (no rolling drag), takes no terrain or damage tax, and outruns
 // road driving by 30% (user-locked 2026-12-10: flight must feel meaningfully
@@ -221,6 +230,8 @@ function createPlayer(scene, local) {
     skidTimer: 0, dustTimer: 0, smokeTimer: 0,
     crashCooldown: 0,
     chargeGrace: 0,     // CHARGE-end damage immunity window (Boulder, §6.6)
+    startGrace: 0,      // race-start grace seconds left — phase-through while
+                        // the grid scatters after GO (set in main.js onNetGo)
     outOfFuelShown: false,
     towTimer: 0,
     drifting: false, terrain: 'road',
@@ -338,6 +349,10 @@ function updatePlayer(scene, local, dt) {
     }
   }
   if (player.chargeGrace > 0) player.chargeGrace = Math.max(0, player.chargeGrace - dt);
+  // race-start grace: the GO window where the car phases through everything
+  // dynamic so the grid can drive off clean instead of grinding each other
+  // apart (the wall clamp is not phase-gated, so walls stay solid)
+  if (player.startGrace > 0) player.startGrace = Math.max(0, player.startGrace - dt);
   // corner-jump ramp (§6.4): the launch cooldown and the ramp-flight timer
   // tick every frame; rampFly hitting 0 ends the flight (and with it the
   // unified `flying` flag, which fires the landing nudge below)
@@ -382,8 +397,10 @@ function updatePlayer(scene, local, dt) {
   player.flying = flying;
   // SILK RIDE phase-through: walls stay solid, everything else is ignored.
   // Flight phases further — the building pass goes too (walls stay solid).
+  // The race-start grace joins the same flag: for START_GRACE seconds after
+  // GO the car phases through everything dynamic as the grid scatters.
   const silk = player.abilityActive > 0 && car.ability && car.ability.kind === 'silk';
-  player.phase = silk || player.ghost || flying;
+  player.phase = silk || player.ghost || flying || player.startGrace > 0;
   // CHARGE (§6.6, Boulder): a ~1 s unstoppable burst — throttle pinned, no
   // brakes or handbrake, 200% top speed, sand penalties ignored; steering
   // still works. AI traffic and other seats are plowed through; only solid

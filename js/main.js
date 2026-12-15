@@ -1306,6 +1306,11 @@ class DustValleyScene extends Phaser.Scene {
     if (this.modeInfo && this.modeInfo.kind === 'race') this.modeInfo.phase = 'racing';
     for (const local of this.locals) {
       this.disarmStaging(local);
+      // race-start grace: for START_GRACE seconds the car phases through
+      // everything dynamic — the packed grid drives off clean instead of
+      // grinding each other apart until it can move (walls stay solid; the
+      // server skips resolve_contacts for the same window)
+      local.player.startGrace = START_GRACE;
       // fresh gate tracking for this race: the server reports gate=1/lap=1
       // for the grid, which must seed silently rather than beep as a pass
       local.raceTrack = null;

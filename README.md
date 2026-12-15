@@ -183,6 +183,10 @@ reachable via the fountain plaza menu.
   straight's west edge into the sand. A grounded car over 40 px/s is launched
   momentum-only (velocity scaled along its own heading, never re-aimed): 1.5 s
   of flight with live steering, then a soft landing. AI traffic ignores it.
+- **Race-start grace** — for 2 s after GO your car phases through everything
+  dynamic (other seats, traffic, parked cars, buildings), so the packed grid
+  drives off clean instead of grinding each other apart. The map walls stay
+  solid.
 
 ### Multiplayer
 

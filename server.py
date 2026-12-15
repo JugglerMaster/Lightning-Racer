@@ -176,6 +176,14 @@ CANNON_BLAST_R = 40.0
 SPIN_TIME = 0.9
 SPIN_RATE = 11.0
 RACE_RESULT_HOLD = 6.0  # seconds the results stay up before free roam
+# Race-start grace (user-requested 2026-12-15): for this many seconds after
+# GO the dynamic contacts are skipped entirely — no push-outs, no impulses,
+# no bump/hit relays — so the packed grid drives off clean instead of
+# grinding each other apart until it can move. Mirrors START_GRACE in
+# js/cars.js (the client phases for the same window). go_at is only set by
+# a race GO, so tag / dance / free roam never see the grace. Static world
+# contact (walls, buildings, the fountain) is client-side and unaffected.
+START_GRACE = 2.0
 # Cars whose active ability phases them through traffic (§6.6 Mosey SILK
 # RIDE, §9 Blaze FLIGHT): the server skips all player <-> AI and player <->
 # player contact for them, mirroring the client's collideCars early-return on
@@ -3051,6 +3059,12 @@ class Game:
     # ------------------------------------------------------------- contacts
 
     async def resolve_contacts(self, now: float):
+        # Race-start grace: for START_GRACE seconds after GO the grid drives
+        # off clean — skip every dynamic contact (player <-> player and
+        # player <-> AI below are the only contact authorities online; the
+        # client mirrors the phase-through via its own START_GRACE)
+        if self.go_at > 0.0 and now - self.go_at < START_GRACE:
+            return
         players = self.joined_players()
 
         # player <-> player
