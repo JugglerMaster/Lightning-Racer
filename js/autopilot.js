@@ -24,9 +24,12 @@
 // knock or an avoidance bulge off the road ends in a quick return to asphalt
 // rather than a plough through the dirt. In kid mode, stuck detection
 // backs the car out and re-plans if it wanders off the route or pins itself
-// on the approach to a service stop — including a full back-out when it is
-// wedged in a tight spot (the garage's showroom gap: a U-turn in 100 px
-// wedges a fast car against the parked row, seen 2026-12-10); in assist
+// on the approach to a service stop — including a wedge brake behind a lead
+// car (a stopped or pace-matched vehicle inside the 40 px stopDist floor,
+// where the brake alone can never free the car and the reverse has to), and
+// a full back-out when it is wedged in a tight spot (the garage's showroom
+// gap: a U-turn in 100 px wedges a fast car against the parked row, seen
+// 2026-12-10); in assist
 // mode the player is responsible for their own driving, so that recovery
 // stays off (the post-service back-out still runs — it is part of the stop).
 //
@@ -108,7 +111,46 @@ function aiFreshState(local) {
     // committed lane pass: steer bias + seconds it stays armed
     passDir: 0,
     passT: 0,
+    // remote-vehicle velocity tracking (see aiTrackVehV): smoothed velocity
+    // per proxy key ('p:'+id / 'd:'+index) and last frame's positions
+    vehV: new Map(),
+    prevVeh: new Map(),
   };
+}
+
+// Remote-vehicle velocities for the avoidance scan. The player/AI proxies
+// carry positions only (no velocity on the wire), so a lead moving at our own
+// speed would otherwise read as fully stopped to aiAvoid: closing = our whole
+// speed, stopDist balloons, and the brake pins the car behind a lead it is
+// already keeping pace with. At the start grid the column spacing is 35 px —
+// inside the 40 px stopDist floor, which brakes even at standstill — so a
+// stopped or pace-matched lead dead ahead pinned the car forever (the grid
+// wedge, reproduced 2026-12-16): the brake floor forbids the 18 px/s closing
+// the lane pass needs to arm, and the avoidance braking zeroes ai.stuck so
+// the reverse recovery never fires. Diff each proxy against last frame's
+// position — smoothed across frames, teleports ignored — and hand the real
+// velocity to aiAvoid.
+function aiTrackVehV(ai, scene, dt) {
+  if (!scene.remotes || !(dt > 0)) return;
+  const cur = new Map();
+  const track = (key, x, y) => {
+    const prev = ai.prevVeh.get(key);
+    ai.prevVeh.set(key, { x, y });
+    let vx = 0, vy = 0;
+    if (prev && Math.hypot(x - prev.x, y - prev.y) <= 300) {
+      // a teleport (tow, marshal move) is not a velocity
+      vx = (x - prev.x) / dt;
+      vy = (y - prev.y) / dt;
+    }
+    const v = ai.vehV.get(key) || { vx: 0, vy: 0 };
+    v.vx += (vx - v.vx) * 0.25;
+    v.vy += (vy - v.vy) * 0.25;
+    cur.set(key, v);
+  };
+  for (const rp of scene.remotes.playerList()) track('p:' + rp.id, rp.x, rp.y);
+  const dots = scene.remotes.aiDots();
+  for (let i = 0; i < dots.length; i++) track('d:' + i, dots[i].x, dots[i].y);
+  ai.vehV = cur;
 }
 
 // Pursuit controller: steer toward a point, with a little lookahead blending
@@ -154,11 +196,14 @@ function aiAvoid(scene, local, cmd, aim, aimGuard = 150) {
   let push = 0;
   let brake = false;
   let brakeHard = false;
+  // a brake from a CLOSE vehicle is a wedge, not traffic sense — update()
+  // keeps the stuck recovery armed for it (see the flag's use there)
+  let wedge = false;
   // every obstacle considered this frame, collected once: the dodge scan
   // below walks it, and the lane-pass lead detection does too
   const obs = [];
 
-  const consider = (ox, oy, rad, ovx, ovy, force) => {
+  const consider = (ox, oy, rad, ovx, ovy, force, veh) => {
     const ddx = ox - px, ddy = oy - py;
     const ahead = ddx * fx + ddy * fy;
     if (ahead < -rad || ahead > range) return; // behind us or out of range
@@ -186,6 +231,18 @@ function aiAvoid(scene, local, cmd, aim, aimGuard = 150) {
     const stopDist = 40 + closing * 0.45;
     if (ahead < stopDist) brake = true;
     if (ahead < stopDist * 0.55) brakeHard = true;
+    // At this range braking alone cannot prevent the contact AND the car is
+    // too slow to steer around: a stopped / pace-matched lead inside the 40 px
+    // stopDist floor brakes the car to a standstill (the lane pass's 18 px/s
+    // closing is exactly what the brake floor forbids), and a gate post or any
+    // other obstacle dead-ahead does the same — with no speed there is no
+    // steering authority to funnel around it (the start-gate pin, reproduced
+    // 2026-12-16). Either way braking alone can never free the car, so flag it
+    // for ANY close obstacle: update() keeps the stuck recovery armed and the
+    // escalating reverse backs the car out to re-approach with room to steer.
+    // Safe at speed — a car still moving ≥ 20 resets ai.stuck each frame, so
+    // the flag only bites when the car is genuinely slow.
+    if (ahead < 70) wedge = true;
   };
 
   for (const b of BUILDINGS) {
@@ -207,12 +264,24 @@ function aiAvoid(scene, local, cmd, aim, aimGuard = 150) {
   // arrives through the remote manager — its player/AI proxies are scanned
   // too, or the AI would drive straight through them. Self never proxies
   // itself in (remote.js keeps local seat ids out), so no id-skip needed.
+  // The proxies carry positions only; the velocities come from aiTrackVehV's
+  // frame-to-frame diff, or a same-speed lead reads as fully stopped.
   if (scene.remotes) {
+    const vv = local.ai ? local.ai.vehV : null;
     for (const rp of scene.remotes.playerList()) {
-      obs.push({ x: rp.x, y: rp.y, r: 14, vx: 0, vy: 0, veh: true });
+      const v = vv ? vv.get('p:' + rp.id) : null;
+      obs.push({
+        x: rp.x, y: rp.y, r: 14, vx: v ? v.vx : 0, vy: v ? v.vy : 0,
+        veh: true,
+      });
     }
-    for (const ra of scene.remotes.aiDots()) {
-      obs.push({ x: ra.x, y: ra.y, r: 14, vx: 0, vy: 0, veh: true });
+    const dots = scene.remotes.aiDots();
+    for (let i = 0; i < dots.length; i++) {
+      const v = vv ? vv.get('d:' + i) : null;
+      obs.push({
+        x: dots[i].x, y: dots[i].y, r: 14,
+        vx: v ? v.vx : 0, vy: v ? v.vy : 0, veh: true,
+      });
     }
   }
   // Checkpoint gantry posts: solid against this car only while a race is up
@@ -228,7 +297,7 @@ function aiAvoid(scene, local, cmd, aim, aimGuard = 150) {
       obs.push({ x: gp.x, y: gp.y, r: gp.r + 10, vx: 0, vy: 0, veh: false, noGuard: true });
     }
   }
-  for (const o of obs) consider(o.x, o.y, o.r, o.vx, o.vy, o.noGuard);
+  for (const o of obs) consider(o.x, o.y, o.r, o.vx, o.vy, o.noGuard, o.veh);
 
   // Lane passing: a slower vehicle in our lane that we're closing on gets a
   // committed move to the clearer side lane. The per-obstacle push alone
@@ -247,22 +316,27 @@ function aiAvoid(scene, local, cmd, aim, aimGuard = 150) {
     if (ahead < leadD) { leadD = ahead; lead = true; }
   }
   if (lead) {
-    // pick the side with the most room: count obstacles crowding each flank
-    let lRoom = 0, rRoom = 0;
+    // pick the clearer flank: measure how CLOSE the nearest crowding
+    // obstacle is on each side, not just how many there are. A bare count
+    // ties when one gate post stands off each side of the lead (the
+    // start-gate pass, reproduced 2026-12-16) and the tie fell to the road
+    // edge — the car then oscillated post/edge instead of committing to
+    // the open lane. Both-flanks-open keeps the old left-first tie.
+    let lClear = Infinity, rClear = Infinity;
     for (const o of obs) {
       const ddx = o.x - px, ddy = o.y - py;
       const ahead = ddx * fx + ddy * fy;
       if (ahead < 0 || ahead > 170) continue;
       const side = ddx * rx + ddy * ry;
       if (Math.abs(side) > 95) continue;
-      if (side < -22) lRoom++;
-      else if (side > 22) rRoom++;
+      if (side < -22) lClear = Math.min(lClear, -side);
+      else if (side > 22) rClear = Math.min(rClear, side);
     }
-    local.ai.passDir = lRoom <= rRoom ? -1 : 1;
+    local.ai.passDir = lClear >= rClear ? -1 : 1;
     local.ai.passT = 0.5;
   }
 
-  return { push, brake, brakeHard };
+  return { push, brake, brakeHard, wedge };
 }
 
 const DustAutopilot = {
@@ -280,6 +354,8 @@ const DustAutopilot = {
     const speed = p.speed || 0;
     if (!local.ai) local.ai = aiFreshState(local);
     const ai = local.ai;
+    // real velocities for the remote proxies before the avoidance scan runs
+    aiTrackVehV(ai, scene, dt);
     // assistant driver: the AI steers (and holds interact at service stops)
     // but the player keeps gas, brakes, handbrake and boost
     const assist = !!(window.DustHandling && DustHandling.assist(local.seat));
@@ -552,6 +628,7 @@ const DustAutopilot = {
     // tight aim guard, or the AI pins itself against the showroom row beside
     // the garage instead of steering around.
     let avoided = false;
+    let wedge = false;
     const backing = ai.backout > 0;
     const mobile = ai.mode === 'patrol'
       || (ai.mode === 'transit' && ai.route && ai.wp < ai.route.length);
@@ -570,6 +647,7 @@ const DustAutopilot = {
       if (!assist && (av.brake || av.brakeHard)) {
         cmd.throttle = Math.min(cmd.throttle, av.brakeHard ? -0.8 : -0.3);
         avoided = true;
+        wedge = av.wedge;
       }
     }
 
@@ -588,7 +666,11 @@ const DustAutopilot = {
     // is a deliberate creep (or an interact hold), so no recovery there.
     if (!assist && !backing && cmd && (ai.mode === 'patrol' || ai.mode === 'transit'
         || (stopNode && stopDist >= 60))) {
-      if (avoided) ai.stuck = 0; // braking for an obstacle isn't being stuck
+      // braking for an obstacle isn't being stuck — unless it's a wedge: a
+      // close vehicle whose brake we cannot outrun (see aiAvoid's wedge).
+      // There the recovery must stay armed or the car pins itself behind the
+      // lead forever (the 40 px stopDist floor brakes even at standstill).
+      if (avoided && !wedge) ai.stuck = 0;
       if (ai.reverse > 0) {
         ai.reverse -= dt;
         const p2 = local.player;

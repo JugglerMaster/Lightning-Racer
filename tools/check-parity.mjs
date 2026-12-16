@@ -238,6 +238,30 @@ function compare({ parsed, geometry, applied, error }, server) {
       }
     }
   }
+  // Adhesion merge aim (ringAhead): the point the off-road recovery steers
+  // toward, 140 px forward along the loop. Sampled at every loop node and at
+  // every leg midpoint pushed 80 px toward the ring's OUTSIDE (off-road — the
+  // projection cases adhesion actually runs). Divergence means the two
+  // adhesion blocks merge cars onto different centerlines.
+  const ringSamples = cg.nodes.map((n) => [n.x, n.y]);
+  for (let i = 0; i < cg.nodes.length; i++) {
+    const a = cg.nodes[i], b = cg.nodes[(i + 1) % cg.nodes.length];
+    const dx = b.x - a.x, dy = b.y - a.y;
+    const ln = Math.hypot(dx, dy) || 1;
+    ringSamples.push([(a.x + b.x) / 2 + (dy / ln) * 80,
+                      (a.y + b.y) / 2 - (dx / ln) * 80]);
+  }
+  const sRing = server.ring_ahead || [];
+  if (ringSamples.length !== sRing.length) {
+    graphProblems.push(`ringAhead samples: client ${ringSamples.length} vs server ${sRing.length}`);
+  } else {
+    ringSamples.forEach((p, i) => {
+      const c = cg.ringAhead(p[0], p[1], 140);
+      if (!close(c.x, sRing[i][0]) || !close(c.y, sRing[i][1])) {
+        graphProblems.push(`ringAhead #${i} at ${fmtPt(p.map((v) => v.toFixed(1)))}: client ${fmtPt([c.x, c.y])} vs server ${fmtPt(sRing[i])}`);
+      }
+    });
+  }
   // Service nodes themselves: name / goal / position must match (the route
   // and exit tables above are only comparable when the stops agree).
   const cServices = cg.g.nodes

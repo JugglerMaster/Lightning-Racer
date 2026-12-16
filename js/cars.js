@@ -174,6 +174,12 @@ const AI_LANE_SLOW = 0.85;    // leader slower than this share of my cruise = bl
 const AI_NO_PASS_MERGE = 150;  // px around a merge point
 const AI_NO_PASS_CORNER = 110; // px around a sharp corner
 
+// Adhesion recovery cap (mirror of server.py AI_ADHERE_SPEED): an off-road
+// merge crawls at this ABSOLUTE speed regardless of the car's cruise, so a
+// fast car never slingshots past the loop-centerline aim it is chasing (a
+// share of cruise would scale with a fast car's own speed).
+const AI_ADHERE_SPEED = 170;   // px/s the adhered merge crawls at
+
 // Shared game state: scene-wide facts, not per-seat
 function createGameState() {
   return {
@@ -2123,43 +2129,50 @@ function updateTraffic(scene, traffic, locals, dt) {
     let adhering = false;
     if (ai.adhere) {
       const x0 = ai.container.x, y0 = ai.container.y;
-      const near = nearestRingPoint(x0, y0);
-      const bestBand = near.band;
-      const bestX = near.x, bestY = near.y;
-      if (bestBand) {
-        // Canonical clockwise heading for this band (AI_RING order): top
-        // road east, right road south, bottom road west, left road north.
-        // Merging along it — never perpendicular to the road, and never
-        // along the brain's aim or the car's own facing — kills both
-        // failure modes found in testing: the serpentine limit cycle (a
-        // position-only release let go mid-transit, the along-road aim then
-        // swung the car back across the band) and the backwards merge (a
-        // knocked-over car facing against traffic crawled the centerline
-        // in reverse forever, never releasing).
-        const horiz = bestBand.w >= bestBand.h;
-        const dirX = horiz ? (bestBand.y < WORLD.height / 2 ? 1 : -1) : 0;
-        const dirY = horiz ? 0 : (bestBand.x < WORLD.width / 2 ? -1 : 1);
-        const canon = Math.atan2(dirX, -dirY);
-        const lat = horiz ? Math.abs(y0 - bestY) : Math.abs(x0 - bestX);
+      // Ring bands only: driveways and the plaza spurs are road terrain
+      // anyway, so a car standing on them never latches, and only the ring
+      // has a traffic direction to merge back along.
+      //
+      // The aim is a point on the patrol-loop centerline 140 px AHEAD of the
+      // car in the traffic direction (AI_GRAPH.ringAhead): it projects onto
+      // the nearest loop segment and walks forward ALONG the loop, wrapping
+      // around corners and the loop's end onto the next legs. Merging back
+      // ALONG the road keeps the recovery on sealed ground and ends with a
+      // heading that matches it. A per-band lookahead clamped to the band
+      // span instead points BACKWARD for a car knocked off-road past a band
+      // end — at the top-right corner at 150% pace a 525 px/s car overshot
+      // onto the sand 25 px past the top band's end, the clamp aimed it back
+      // the way it came while the release condition demanded the canonical
+      // (eastbound) heading, and it full-lock orbited the clamp for 20+ s
+      // instead of merging (traced: steady ~2.5 rad/s lock at 53-111 px/s).
+      // Walking the loop aims into the corner and onto the next band, and
+      // the aim is continuous around corners — no band-hopping orbit either.
+      //
+      // Release is checked against the NEAREST band's centerline: the merge
+      // aim wraps around corners, so the band the car ends up on is not
+      // necessarily the one it left the road on.
+      const near = ringFrame(x0, y0);
+      if (near) {
+        const horiz = near.dirY === 0;
+        const canon = Math.atan2(near.dirX, -near.dirY);
+        const lat = horiz ? Math.abs(y0 - near.cy) : Math.abs(x0 - near.cx);
         const alignErr = Math.abs(wrapAngle(canon - ai.heading));
         if (lat < 18 && alignErr < 0.55 && terrainAt(x0, y0) === 'road') {
           ai.adhere = false; // settled back in the lane: the brain drives again
         } else {
           adhering = true;
-          // Lookahead point 140 px ahead on the centerline in the traffic
-          // direction, clamped to the band span so it never points off the
-          // loop's end (a car recovering near a band end would otherwise
-          // chase the aim off the map — seen at the bottom road's west end).
-          // Merging back ALONG the road keeps the whole recovery on sealed
-          // ground and ends with a heading that matches it.
-          const L = 140;
-          if (horiz) {
-            ai.aimX = Phaser.Math.Clamp(x0 + dirX * L, bestBand.x + 25, bestBand.x + bestBand.w - 25);
-            ai.aimY = bestY;
-          } else {
-            ai.aimX = bestX;
-            ai.aimY = Phaser.Math.Clamp(y0 + dirY * L, bestBand.y + 25, bestBand.y + bestBand.h - 25);
+          const ahead = AI_GRAPH.ringAhead(x0, y0, 140);
+          let ax = ahead.x - x0;
+          let ay = ahead.y - y0;
+          if (ax * ax + ay * ay < 1) {
+            // Degenerate: sitting exactly on the aim point — atan2(0, 0)
+            // would aim due east; fall back to the nearest band's canonical
+            // direction instead.
+            ax = near.dirX;
+            ay = -near.dirY;
           }
+          ai.aimX = x0 + ax;
+          ai.aimY = y0 + ay;
           turnRate = 2.6;
         }
       }
@@ -2303,13 +2316,19 @@ function updateTraffic(scene, traffic, locals, dt) {
     diff += avoid;
     if (!spinning) ai.heading += Phaser.Math.Clamp(diff, -turnRate * dt, turnRate * dt);
 
-    const targetSpeed = ai.cruise * slow * (1 - ai.damage * 0.3)
-      * (ai.cap == null ? 1 : ai.cap)
-      // adhered cars slow down for a big heading error: chasing the fixed
-      // centerline point at full speed with a turning radius larger than the
-      // distance to it never converges — the car just orbits the point (seen
-      // at the gas apron edge). Crawling through the turn closes the gap.
-      * (adhering ? Phaser.Math.Clamp(1 - Math.abs(diff) * 0.7, 0.3, 1) : 1);
+    let targetSpeed = ai.cruise * slow * (1 - ai.damage * 0.3)
+      * (ai.cap == null ? 1 : ai.cap);
+    if (adhering) {
+      // Absolute recovery cap first (a share of cruise would let a fast car
+      // slingshot past the aim whenever it points at it), then the diff term
+      // on top: chasing the loop-centerline lookahead with a turning circle
+      // larger than the distance to it never converges — the car orbits it
+      // (seen at the gas apron edge, and at the bottom-left corner at pace
+      // before the corner braking above). Crawling through the turn closes
+      // the gap. (Mirror of update_ai in server.py.)
+      targetSpeed = Math.min(targetSpeed, AI_ADHERE_SPEED)
+        * Phaser.Math.Clamp(1 - Math.abs(diff) * 0.7, 0.3, 1);
+    }
     ai.speed += (targetSpeed - ai.speed) * Math.min(1, dt * 2.5);
     ai.vx = Math.sin(ai.heading) * ai.speed;
     ai.vy = -Math.cos(ai.heading) * ai.speed;

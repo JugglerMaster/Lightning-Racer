@@ -485,6 +485,48 @@ def _graph_compile(g):
                 return i
         return 0  # wrapped past the last node: the first node lies ahead
 
+    def ring_ahead(x, y, dist):
+        """The point on the patrol-loop centerline `dist` px AHEAD of (x, y)
+        in the traffic direction — the road-adhesion merge aim (update_ai).
+        Projects onto the nearest loop segment (the same projection
+        ahead_idx uses), then walks `dist` px forward ALONG the loop, wrapping
+        around corners and the loop's end onto the next legs. A per-band
+        lookahead clamped to the band span points BACKWARD for a car knocked
+        off-road past a band end: at the top-right corner at 150% pace a 525
+        px/s car overshot onto the sand 25 px past the top band's end, the
+        clamp aimed it back the way it came while the release condition
+        demanded the canonical (eastbound) heading, and it full-lock orbited
+        the clamp for 20+ s instead of merging. Walking the loop instead
+        always aims forward — into the corner and onto the next band — and
+        the aim is continuous around corners, so it cannot hop between the
+        two bands meeting at a corner. Mirrored by AI_GRAPH.ringAhead in
+        js/roadgraph.js."""
+        n = len(loop)
+        seg = []
+        best_i, best_t, best_d = 0, 0.0, float("inf")
+        for i in range(n):
+            a, b = loop[i], loop[(i + 1) % n]
+            dx, dy = b["x"] - a["x"], b["y"] - a["y"]
+            len2 = dx * dx + dy * dy
+            seg_len = math.sqrt(len2)
+            t = ((x - a["x"]) * dx + (y - a["y"]) * dy) / len2 if len2 else 0.0
+            t = max(0.0, min(1.0, t))
+            d = math.hypot(x - (a["x"] + dx * t), y - (a["y"] + dy * t))
+            if d < best_d:
+                best_d, best_i, best_t = d, i, t
+            seg.append((seg_len, a, b))
+        total = sum(s[0] for s in seg)
+        if n < 2 or total <= 0:
+            return loop[0]["x"], loop[0]["y"]
+        s = (loop_s[best_i] + seg[best_i][0] * best_t + dist) % total
+        for i in range(n):
+            if s < loop_s[i] + seg[i][0] or i == n - 1:
+                seg_len, a, b = seg[i]
+                t = (s - loop_s[i]) / seg_len if seg_len else 0.0
+                return (a["x"] + (b["x"] - a["x"]) * t,
+                        a["y"] + (b["y"] - a["y"]) * t)
+        return loop[0]["x"], loop[0]["y"]
+
     def route_from_name(from_name, goal_name):
         """Directed BFS over all edges; returns the node-name path from->to
         inclusive, or [from] when unreachable (the goal node is a dead end,
@@ -601,6 +643,7 @@ def _graph_compile(g):
         "mergeDist": merge_dist,
         "sharpDist": sharp_dist,
         "aheadIdx": ahead_idx,
+        "ringAhead": ring_ahead,
         "routeFromName": route_from_name,
         "route": route,
         "exitRoute": exit_route,
@@ -855,6 +898,32 @@ def _lane_range(half_width):
 # from the derived graph node; mirrored by updateTraffic (js/cars.js).
 AI_NO_PASS_MERGE = 150.0
 AI_NO_PASS_CORNER = 110.0
+
+# Corner braking (patrol): a 90-degree ring corner taken at pace-increased
+# cruise speed outruns the 60 px waypoint arrival radius in a fraction of a
+# second and the turning circle (speed / 1.9 rad/s) carries the car straight
+# off the 100 px band onto the sand — the bottom-left / top-right corner
+# overshoot traced at 150% pace (a 525 px/s car entered BL at 432 and milled
+# in the sand pocket for 40+ s). The brake zone is AI_CORNER_BRAKE_T seconds
+# of travel (a fixed zone at 500 px/s is over in half a second and the speed
+# easing cannot shed the speed in time); inside it the target ramps from
+# cruise at the zone edge to AI_CORNER_SPEED at the corner, where the turning
+# circle (~174 px) fits inside the corner box from either lane. Cruises at or
+# below the corner speed (the default pace) are never braked.
+# Mirrored by trafficbrain.js (TRAF_CORNER_*).
+AI_CORNER_SPEED = 330.0    # px/s: corner-safe speed (turning circle fits)
+AI_CORNER_BRAKE_MIN = 240.0  # px: shortest brake zone
+AI_CORNER_BRAKE_T = 1.1    # s of travel: brake zone scales with speed
+
+# Road-adhesion recovery speed: an absolute cap, not a share of cruise. The
+# diff-proportional term alone limit-cycles a fast car: every time it happens
+# to point at the clamped centerline aim, diff ~ 0 lifts the target back to
+# full cruise, it slingshots past the aim, and the orbit never converges
+# (traced at 150% pace: 525 px/s fly-bys around the corner aim point). Capped
+# recovery crawls at AI_ADHERE_SPEED (turning circle 65 px at 2.6 rad/s), so
+# the merge back onto the band settles instead of orbiting.
+# Mirrored by updateTraffic in js/cars.js (TRAF_ADHERE_SPEED).
+AI_ADHERE_SPEED = 170.0
 
 # Phase C merge yield: an exiting service car creeps at the mouth while loop
 # traffic is alongside it, so the merge waits for a gap — but only for
@@ -2907,6 +2976,25 @@ class Game:
                     wp = waypoints[ai["wp"]]
                     dx = wp[0] - ai["x"]
                     dy = wp[1] - ai["y"]
+                # Corner braking (mirror of trafficbrain.js patrol): ease the
+                # target down approaching a sharp corner node so the turning
+                # circle fits inside the corner instead of overshooting onto
+                # the sand at pace. Past the corner the next waypoint is a
+                # straight and the cap returns to 1; cruises at or below
+                # AI_CORNER_SPEED are never braked.
+                sharp = self.course.graph.get("sharp") or []
+                wi = ai["wp"] % len(waypoints)
+                if (wi < len(sharp) and sharp[wi]
+                        and ai["cruise"] > AI_CORNER_SPEED):
+                    d_wp = math.hypot(dx, dy)
+                    zone = max(AI_CORNER_BRAKE_MIN,
+                               ai["speed"] * AI_CORNER_BRAKE_T)
+                    if d_wp < zone:
+                        t = clamp((d_wp - 60.0) / max(1.0, zone - 60.0),
+                                  0.0, 1.0)
+                        corner_target = (AI_CORNER_SPEED
+                                         + (ai["cruise"] - AI_CORNER_SPEED) * t)
+                        cap = min(cap, corner_target / ai["cruise"])
 
             # Road adhesion (mirrors the client): an avoidance bulge near a
             # corner, or a cannon knock, can push the car onto sand, and a
@@ -2923,63 +3011,48 @@ class Game:
             adhering = False
             if ai["adhere"] and not in_bay:
                 # Ring bands only (the course's first four bands): driveways
-                # and the plaza
-                # spurs are road terrain anyway, so a car standing on them
-                # never latches, and only the ring has a traffic direction.
-                # Aim at the nearest centerline point (not the edge —
-                # steering to the edge leaves the car riding the boundary).
-                best, best_d, horiz, band = None, float("inf"), True, None
-                for bx, by, bw, bh in self.course.bands[:4]:
-                    if bw >= bh:
-                        cx = min(max(ai["x"], bx), bx + bw)
-                        cy = by + bh / 2
-                    else:
-                        cx = bx + bw / 2
-                        cy = min(max(ai["y"], by), by + bh)
-                    d = math.hypot(cx - ai["x"], cy - ai["y"])
-                    if d < best_d:
-                        best_d = d
-                        best = (cx, cy)
-                        horiz = bw >= bh
-                        band = (bx, by, bw, bh)
-                if best is not None:
-                    # Canonical clockwise heading for this band: top road
-                    # east, right road south, bottom road west, left road
-                    # north (the patrol loop runs clockwise). Merging along it —
-                    # never perpendicular to the road, and never along the
-                    # waypoint aim or the car's own facing — kills both
-                    # failure modes found on the client: the serpentine limit
-                    # cycle (a position-only release let go mid-transit, the
-                    # along-road aim then swung the car back across the band)
-                    # and the backwards merge (a knocked-over car facing
-                    # against traffic crawled the centerline in reverse).
-                    dir_x = (1 if band[1] < self.course.h / 2 else -1) if horiz else 0
-                    dir_y = 0 if horiz else (-1 if band[0] < self.course.w / 2 else 1)
-                    canon = math.atan2(dir_x, -dir_y)
-                    lat = abs(ai["y"] - best[1]) if horiz else abs(ai["x"] - best[0])
+                # and the plaza spurs are road terrain anyway, so a car
+                # standing on them never latches, and only the ring has a
+                # traffic direction.
+                #
+                # The aim is a point on the patrol-loop centerline 140 px
+                # AHEAD of the car in the traffic direction (graph ringAhead):
+                # it projects onto the nearest loop segment and walks forward
+                # ALONG the loop, wrapping around corners and the loop's end
+                # onto the next legs. Merging back ALONG the road keeps the
+                # recovery on sealed ground and ends with a heading that
+                # matches it. A per-band lookahead clamped to the band span
+                # instead points BACKWARD for a car knocked off-road past a
+                # band end — at the top-right corner at 150% pace the clamp
+                # aimed the car back the way it came while the release
+                # condition demanded the canonical heading, and it full-lock
+                # orbited the clamp for 20+ s instead of merging (traced:
+                # steady ~2.5 rad/s lock at 53-111 px/s). Walking the loop
+                # aims into the corner and onto the next band, and the aim is
+                # continuous around corners — no band-hopping orbit either.
+                #
+                # Release is checked against the NEAREST band's centerline:
+                # the merge aim wraps around corners, so the band the car
+                # ends up on is not necessarily the one it left the road on.
+                near = _ring_frame(self.course, ai["x"], ai["y"])
+                if near is not None:
+                    _bx, fcx, fcy, fdir_x, fdir_y, _fd = near
+                    horiz = _bx[2] >= _bx[3]
+                    lat = abs(ai["y"] - fcy) if horiz else abs(ai["x"] - fcx)
+                    canon = math.atan2(fdir_x, -fdir_y)
                     align_err = abs(wrap_angle(canon - ai["heading"]))
                     if lat < 18 and align_err < 0.55 and road_at(self.course, ai["x"], ai["y"]):
                         ai["adhere"] = False  # settled back in the lane
                     else:
                         adhering = True
-                        # Lookahead point 140 px ahead on the centerline in
-                        # the traffic direction, clamped to the band span so
-                        # it never points off the loop's end (a car recovering
-                        # near a band end would otherwise chase the aim off
-                        # the map): merging back ALONG the road keeps the
-                        # recovery on sealed ground and ends with a heading
-                        # that matches it.
-                        L = 140.0
-                        if horiz:
-                            aim_x = min(max(ai["x"] + dir_x * L, band[0] + 25),
-                                        band[0] + band[2] - 25)
-                            dx = aim_x - ai["x"]
-                            dy = best[1] - ai["y"]
-                        else:
-                            aim_y = min(max(ai["y"] + dir_y * L, band[1] + 25),
-                                        band[1] + band[3] - 25)
-                            dx = best[0] - ai["x"]
-                            dy = aim_y - ai["y"]
+                        ax, ay = self.course.graph["ringAhead"](
+                            ai["x"], ai["y"], 140.0)
+                        dx, dy = ax - ai["x"], ay - ai["y"]
+                        if dx * dx + dy * dy < 1.0:
+                            # Degenerate: sitting exactly on the aim point —
+                            # atan2(0, 0) would aim due east; fall back to
+                            # the nearest band's canonical direction instead.
+                            dx, dy = fdir_x, -fdir_y
 
             diff = wrap_angle(math.atan2(dx, -dy) - ai["heading"])
             avoid = 0.0
@@ -3134,6 +3207,17 @@ class Game:
             if not spinning:
                 ai["heading"] += clamp(diff + avoid, -turn * dt, turn * dt)
             target = ai["cruise"] * slow * (1 - ai["damage"] * 0.3) * cap
+            if adhering:
+                # Absolute recovery cap first (a share of cruise would let a
+                # fast car slingshot past the aim whenever it points at it),
+                # then the diff term on top: chasing the loop-centerline
+                # lookahead with a turning circle larger than the distance to
+                # it never converges — the car orbits it (seen at the gas
+                # apron edge, and at the bottom-left corner at pace before
+                # the corner braking above). Crawling through the turn closes
+                # the gap. (Mirror of updateTraffic in js/cars.js.)
+                target = min(target, AI_ADHERE_SPEED) \
+                    * clamp(1.0 - abs(diff) * 0.7, 0.3, 1.0)
             if hold and math.hypot(dx, dy) < 80:
                 target = 0.0
             ai["speed"] += (target - ai["speed"]) * min(1, dt * 2.5)

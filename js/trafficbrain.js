@@ -35,6 +35,12 @@ const TRAF_MERGE_R = 130;         // loop traffic within this of the mouth = yie
 const TRAF_MERGE_ZONE = 170;      // px from the mouth: the car is still merging
 const TRAF_MERGE_MAX = 4;         // s: bounded yield — the merge always happens
 const TRAF_MERGE_CRAWL = 0.12;    // speed cap while yielding
+// Corner braking (mirror of server.py AI_CORNER_*): ease the target speed
+// down approaching a sharp loop node so the turning circle fits inside the
+// corner instead of overshooting onto the sand at pace.
+const TRAF_CORNER_SPEED = 330;      // px/s: corner-safe speed (circle fits)
+const TRAF_CORNER_BRAKE_MIN = 240;  // px: shortest brake zone
+const TRAF_CORNER_BRAKE_T = 1.1;    // s of travel: brake zone scales with speed
 
 function trafficBrainFresh() {
   return {
@@ -249,6 +255,25 @@ function trafficBrainUpdate(ai, scene, traffic, dt) {
       ai.aimX = cur.x;
       ai.aimY = cur.y;
       ai.cap = 1;
+      // Corner braking (mirror of server.py update_ai patrol): ease the
+      // target down approaching a sharp corner node so the turning circle
+      // fits inside the corner instead of overshooting onto the sand at
+      // pace. Past the corner the next waypoint is a straight and the cap
+      // returns to 1; cruises at or below TRAF_CORNER_SPEED are never
+      // braked.
+      const sharp = AI_GRAPH.sharp || [];
+      const wi = ai.wpIndex % AI_WAYPOINTS.length;
+      if (wi < sharp.length && sharp[wi] && ai.cruise > TRAF_CORNER_SPEED) {
+        const dWp = Math.hypot(cur.x - x, cur.y - y);
+        const zone = Math.max(TRAF_CORNER_BRAKE_MIN,
+                              ai.speed * TRAF_CORNER_BRAKE_T);
+        if (dWp < zone) {
+          const t = Phaser.Math.Clamp((dWp - 60) / Math.max(1, zone - 60), 0, 1);
+          const cornerTarget = TRAF_CORNER_SPEED
+            + (ai.cruise - TRAF_CORNER_SPEED) * t;
+          ai.cap = Math.min(ai.cap, cornerTarget / ai.cruise);
+        }
+      }
       break;
     }
 

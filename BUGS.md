@@ -4,6 +4,59 @@ Running list of known bugs and fix notes. Add new items at the top.
 
 ## Fixed
 
+- **AI traffic cars orbited corners and stalled at gates** (reported in
+  play 2026-12-16; fixed 2026-12-16): loop traffic ground to a halt at
+  corners and gate lines — worse the faster it went (the marshal dock's
+  `ai_speed` knob made it obvious) — instead of turning through. The
+  lookahead was clamped per road band: a car near a band's end had its
+  aim point pinned to that edge and circled the corner chasing an aim
+  that could never advance (an orbit deadlock). Fixed with **cyclic
+  arc-length aim**: `ring_ahead(x, y, dist)` (server.py) / `ringAhead`
+  (js/roadgraph.js) project the car onto the cyclic loop polyline and
+  advance `dist` px along it in the traffic direction, wrapping corners
+  and the loop end, so the aim point always points down the road. The
+  `adhereBand` latch that compounded the deadlock is removed —
+  continuous aim supersedes it; the adhesion trigger, the release check
+  against the NEAREST band's centerline + canonical direction
+  (`lat < 18 && align_err < 0.55 && on-road`), the adhering turn-rate
+  bump (2.6 vs 1.9), avoidance zeroed while adhering and the absolute
+  adherence speed cap with its diff term stay. Sharp-corner braking
+  (330 px/s target, `max(240, speed x 1.1 s)` brake zone) keeps the
+  turning circle inside the corner instead of overshooting onto the
+  sand at pace. Mirrored exactly in `server.py` `update_ai` and
+  `js/cars.js` / `js/trafficbrain.js` (parity rule);
+  `tools/check-parity.mjs` + `tools/dump-course-state.py` now sample
+  both ring-ahead implementations (18 samples, EPS 1e-6). Repro clean
+  at 100/120/150/200% paces; `tools/sim-ai.py` patrol strictly
+  improved (the damaged/convoy failures are pre-existing at baseline).
+
+- **Kid autopilot wedged at the start gate and corners** (reported in
+  play 2026-12-16; fixed 2026-12-16): two stacked brake wedges, both
+  rooted in the 40 px `stopDist` floor braking with no way out.
+  (1) *Phantom closing*: remote vehicles were scanned with
+  `vx = 0, vy = 0`, so a pace-matched lead read as fully stopped — the
+  floor braked the car to a standstill, the lane pass (closing ≥ 18
+  px/s) could never arm, and `if (avoided) ai.stuck = 0` zeroed the
+  stuck counter every frame so the recovery never fired: a permanent
+  brake deadlock. `aiTrackVehV` now tracks per-proxy velocities
+  (frame-to-frame diff, 300 px teleport guard, 0.25 lerp). (2) *The
+  gate-post pin*: a gate post dead-ahead braked at the same floor, but
+  posts (`veh: false`) never set the wedge flag, so the same
+  `avoided && !wedge` reset pinned the car against the G0 posts for
+  12–20 s at 100% pace — with no speed there is no steering authority
+  to funnel around the post. The wedge flag is now set for ANY close
+  dead-ahead obstacle (`ahead < 70`): `update()` keeps the escalating
+  reverse armed, the car backs out and re-approaches with room to
+  steer. Safe at speed — a car moving ≥ 20 px/s resets `ai.stuck`
+  every frame, so the flag only bites when the car is genuinely slow.
+  (3) The lane pass's flank choice counted flank obstacles instead of
+  room and tied to the road edge when one gate post stood off each
+  side of the lead (the car then oscillated post/edge); it now commits
+  to the flank whose nearest crowding obstacle is farthest
+  (`lClear`/`rClear`). Verified: grid + corner lead wedges escape, the
+  100% GO launch clears the gate in ~2 s and cruises at ~290 px/s, 200%
+  pace clean, `tests/ai-driver-probe.spec.js` 2/2.
+
 - **Six-gameplay-fix sweep** (reported in play, fixed 2026-12-09): (1)
   Ridge's CANNON was invisible and ineffective in MP — `main.js` never
   registered the server's `blast` handler and there was no way for a remote

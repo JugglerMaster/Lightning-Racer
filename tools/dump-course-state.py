@@ -12,6 +12,7 @@ import argparse
 import contextlib
 import io
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -56,6 +57,26 @@ for s in _services:
         "rejoinIdx": ex["rejoinIdx"],
     }
 
+# Adhesion merge aim (ringAhead): the point the off-road recovery steers
+# toward, `dist` px forward along the loop. Sampled at every loop node and at
+# every leg midpoint pushed `off` px toward the ring's OUTSIDE (right of
+# travel is the ring's inside on a clockwise loop, so outside =
+# (dir_y, -dir_x)) — the off-road projection cases adhesion actually runs.
+# Both sides must derive identical points or the two adhesion blocks merge
+# cars onto different centerlines.
+_dist, _off = 140.0, 80.0
+_ring_samples = [list(_graph["ringAhead"](n["x"], n["y"], _dist))
+                 for n in _graph["nodes"]]
+for _i in range(len(_graph["nodes"])):
+    _a = _graph["nodes"][_i]
+    _b = _graph["nodes"][(_i + 1) % len(_graph["nodes"])]
+    _dx, _dy = _b["x"] - _a["x"], _b["y"] - _a["y"]
+    _ln = math.hypot(_dx, _dy) or 1.0
+    _ring_samples.append(
+        list(_graph["ringAhead"]((_a["x"] + _b["x"]) / 2 + _dy / _ln * _off,
+                                 (_a["y"] + _b["y"]) / 2 - _dx / _ln * _off,
+                                 _dist)))
+
 print(json.dumps({
     "course": course.id,
     "gates": course.gates,
@@ -77,6 +98,9 @@ print(json.dumps({
     # yields at a merge the other never made).
     "merges": _graph["merges"],
     "sharp": _graph["sharp"],
+    # Adhesion merge aim samples: [x, y] pairs, ringAhead at each loop node
+    # then each leg midpoint pushed 80 px ring-outside (off-road).
+    "ring_ahead": _ring_samples,
     "world_w": course.w,
     "world_h": course.h,
     "wall": course.wall,

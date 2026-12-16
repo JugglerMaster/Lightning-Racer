@@ -261,6 +261,50 @@ const RoadGraph = (() => {
         return 0; // wrapped past the last node: the first node lies ahead
       },
 
+      // The point on the patrol-loop centerline `dist` px AHEAD of (x, y) in
+      // the traffic direction — the road-adhesion merge aim (updateTraffic in
+      // js/cars.js). Projects onto the nearest loop segment (the same
+      // projection aheadIdx uses), then walks `dist` px forward ALONG the
+      // loop, wrapping around corners and the loop's end onto the next legs.
+      // A per-band lookahead clamped to the band span points BACKWARD for a
+      // car knocked off-road past a band end: at the top-right corner at
+      // 150% pace a fast car overshot onto the sand 25 px past the top band's
+      // end, the clamp aimed it back the way it came while the release
+      // condition demanded the canonical (eastbound) heading, and it
+      // full-lock orbited the clamp for 20+ s instead of merging. Walking the
+      // loop instead always aims forward — into the corner and onto the next
+      // band — and the aim is continuous around corners, so it cannot hop
+      // between the two bands meeting at a corner. Mirrored by ring_ahead in
+      // server.py _graph_compile.
+      ringAhead(x, y, dist) {
+        const n = loop.length;
+        const seg = [];
+        let bestI = 0, bestT = 0, bestD = Infinity;
+        for (let i = 0; i < n; i++) {
+          const a = loop[i], b = loop[(i + 1) % n];
+          const dx = b.x - a.x, dy = b.y - a.y;
+          const len2 = dx * dx + dy * dy;
+          const segLen = Math.sqrt(len2);
+          let t = len2 ? ((x - a.x) * dx + (y - a.y) * dy) / len2 : 0;
+          t = Math.max(0, Math.min(1, t));
+          const d = Math.hypot(x - (a.x + dx * t), y - (a.y + dy * t));
+          if (d < bestD) { bestD = d; bestI = i; bestT = t; }
+          seg.push([segLen, a, b]);
+        }
+        let total = 0;
+        for (const s of seg) total += s[0];
+        if (n < 2 || total <= 0) return { x: loop[0].x, y: loop[0].y };
+        const sPos = (loopS[bestI] + seg[bestI][0] * bestT + dist) % total;
+        for (let i = 0; i < n; i++) {
+          if (sPos < loopS[i] + seg[i][0] || i === n - 1) {
+            const [segLen, a, b] = seg[i];
+            const t = segLen ? (sPos - loopS[i]) / segLen : 0;
+            return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t };
+          }
+        }
+        return { x: loop[0].x, y: loop[0].y };
+      },
+
       // Directed BFS over all edges; returns the node-name path from->to
       // inclusive, or [from] when unreachable (the goal node is a dead end,
       // so an unreachable goal just means "no route" — callers treat a

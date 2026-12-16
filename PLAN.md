@@ -3543,6 +3543,75 @@ the world paints a circle. §48 makes the panel mirror the loaded course.
 
 ---
 
+## 49. AI pathing wedge fixes `[x]`
+
+Two stuck-car reports from the same root family — the aim/avoidance
+logic could brake a car to a standstill with no way out — fixed as one
+pass across the server traffic brain, its exact client mirrors, and the
+kid/assist autopilot. No new assets, no physics change: every fix is an
+aim target, a brake floor or a recovery gate.
+
+### What changed
+
+- **Traffic lookahead is cyclic now (the orbit deadlock).** The
+  per-band clamped lookahead could not see past a band's end: a corner
+  car's aim point sat pinned to the band edge and the car circled the
+  corner chasing an aim that could never advance — worse the faster it
+  went. `ring_ahead(x, y, dist)` (server.py) / `ringAhead`
+  (js/roadgraph.js) project the car onto the cyclic loop polyline and
+  advance `dist` px along it in the traffic direction, wrapping corners
+  and the loop end, so the aim always points down the road. Mirrored
+  exactly; `tools/check-parity.mjs` + `tools/dump-course-state.py` now
+  sample both implementations (18 samples, EPS 1e-6).
+- **The `adhereBand` latch is gone.** It held a car to its band with
+  its own release logic and fought the new aim; continuous arc-length
+  aim supersedes it. Kept: the adhesion trigger, the release check
+  against the NEAREST band's centerline + canonical direction
+  (`lat < 18 && align_err < 0.55 && on-road`), the adhering turn-rate
+  bump (2.6 vs 1.9), avoidance zeroed while adhering, the absolute
+  adherence speed cap with its diff term and the degenerate-aim guard.
+- **Corner braking, both brains.** Approaching a sharp loop node the
+  cruise target eases down to 330 px/s over a brake zone of
+  `max(240, speed x 1.1 s)` so the turning circle fits inside the
+  corner instead of overshooting onto the sand at pace; past the
+  corner the cap returns to 1. `AI_CORNER_*` mirrors `TRAF_CORNER_*`.
+- **Kid autopilot: phantom closing.** Remote vehicles were scanned
+  with `vx = 0, vy = 0`, so a pace-matched lead read as fully stopped:
+  the 40 px stopDist floor braked the car to a standstill, the lane
+  pass (closing >= 18 px/s) could never arm, and `if (avoided)
+  ai.stuck = 0` disabled the recovery — a permanent brake deadlock.
+  `aiTrackVehV` now tracks per-proxy velocities (frame-to-frame diff,
+  300 px teleport guard, 0.25 lerp); the wedge escapes — reverse,
+  re-approach, lane-pass.
+- **Kid autopilot: the gate-post pin.** The start-gate/corner stuck
+  had the same shape: a gate post (`veh: false`) dead-ahead braked at
+  the same floor, but posts never set the wedge flag, so
+  `avoided && !wedge` zeroed `ai.stuck` every frame and the recovery
+  never fired — reproduced pinned at the G0 posts for 12–20 s at 100%
+  pace. With no speed there is no steering authority to funnel around
+  the post. The wedge flag is now set for ANY close dead-ahead
+  obstacle (`ahead < 70`), so the escalating reverse stays armed; safe
+  at speed — a car moving >= 20 px/s resets `ai.stuck` every frame.
+- **Lane-pass flank choice measures room, not obstacle count.** The
+  count-based tie fell to the road edge when one gate post stood off
+  each side of the lead and the pass oscillated post/edge; `lClear` /
+  `rClear` now track the nearest crowding obstacle per flank and the
+  pass commits to the clearer side.
+
+### Verification
+
+- Wedge repro harness (dedicated :8253/:8254): grid wedge escapes
+  (reverse 3.0 s, then moving), corner-lead clean (0 brake-pin, avg
+  270 px/s), the 100% GO launch clears the gate in ~2 s and cruises at
+  ~290 px/s, 200% pace clean; the traffic repro is clean at
+  100/120/150/200% paces.
+- `tests/ai-driver-probe.spec.js` 2/2 (gantry-post steer-around and
+  off-road recovery unchanged); full suite green at workers=4.
+- Course parity 9/9 with the ring-ahead surface; `node --check` on all
+  four touched `js/*.js` + `python -m py_compile server.py`: clean.
+
+---
+
 ## Build order
 
 1. ~~**0.1 boost**~~ — done (verified: browser probes + user driving test)
