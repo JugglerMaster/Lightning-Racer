@@ -75,6 +75,10 @@ let FOUNTAIN_ROAD = [
 ];
 
 const FOUNTAIN = { x: 1600, y: 1200, r: 45 };
+// The plaza band paints as a circle of this radius around the fountain in the
+// world (js/main.js) and the minimap mirrors the circle instead of the band's
+// square rect — one geometry, both readers.
+const PLAZA_R = 150;
 
 function roadBands() {
   return [ROAD.top, ROAD.bottom, ROAD.left, ROAD.right]

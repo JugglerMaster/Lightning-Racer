@@ -604,11 +604,101 @@ function updateHud(hud, local, traffic, dt, remotes, netInfo) {
       g.lineStyle(1, 0x6b5233, 0.7);
       g.strokeRect(mx + wx, my + wy, mw - 2 * wx, mh - 2 * wy);
     }
-    // band colours come from the surface registry, matching the world
-    for (const b of roadBands()) {
+    // Band colours come from the surface registry, matching the world. The
+    // four ring bands (top/bottom/left/right) read as ONE rounded-rect
+    // annulus, not four overlapping rectangles: the world rounds its outer
+    // corners and fillets the inner rim (js/roadlines.js OUTER_R / INNER_R),
+    // so the map fills the outer rounded rect with the road colour and lays
+    // the town hole back in with the panel's own sand — the hole is sand in
+    // the world too, and Phaser's arc() has no counter-clockwise winding to
+    // punch it out of a nonzero fill. Courses whose ring bands don't connect
+    // at the corners keep the plain per-band rects.
+    const bands = roadBands();
+    const named = {};
+    for (const b of bands) if (b.name) named[b.name] = b;
+    const rT = named.top, rB = named.bottom;
+    const rL = named.left, rR = named.right;
+    const ringClosed = !!(rT && rB && rL && rR &&
+      rT.x <= rL.x && rT.x + rT.w >= rR.x + rR.w &&
+      rB.x <= rL.x && rB.x + rB.w >= rR.x + rR.w &&
+      rL.y <= rT.y && rL.y + rL.h >= rB.y &&
+      rR.y <= rT.y && rR.y + rR.h >= rB.y &&
+      rL.x + rL.w < rR.x && rT.y + rT.h < rB.y);
+    const X = (wx) => mx + wx * sx;
+    const Y = (wy) => my + wy * sy;
+    if (ringClosed) {
+      // one average scale: the arcs are circles on a rect-projection, and at
+      // panel size the difference between the axes is sub-texel
+      const s = (sx + sy) / 2;
+      const ox0 = Math.min(rT.x, rB.x, rL.x, rR.x);
+      const ox1 = Math.max(rT.x + rT.w, rB.x + rB.w, rL.x + rL.w, rR.x + rR.w);
+      const oy0 = Math.min(rT.y, rB.y, rL.y, rR.y);
+      const oy1 = Math.max(rT.y + rT.h, rB.y + rB.h, rL.y + rL.h, rR.y + rR.h);
+      const hx0 = rL.x + rL.w, hx1 = rR.x;
+      const hy0 = rT.y + rT.h, hy1 = rB.y;
+      const rOut = Math.min(RoadLines.OUTER_R * s,
+        Math.min(ox1 - ox0, oy1 - oy0) / 2 - 0.5);
+      const rIn = Math.min(RoadLines.INNER_R * s,
+        Math.min(hx1 - hx0, hy1 - hy0) / 2 - 0.5);
+      g.fillStyle(ROAD_SURFACES[rT.surface].minimap, 1);
+      g.fillRoundedRect(X(ox0), Y(oy0),
+        X(ox1) - X(ox0), Y(oy1) - Y(oy0), rOut);
+      // the town hole: filled back in with the panel's own sand (the hole is
+      // sand in the world too) — Phaser's arc() has no counter-clockwise
+      // winding to punch it out of a nonzero fill
+      g.fillStyle(0x8a6a44, 1);
+      g.fillRoundedRect(X(hx0), Y(hy0),
+        X(hx1) - X(hx0), Y(hy1) - Y(hy0), rIn);
+    }
+    // Appendages — and, when the ring doesn't close, the ring too. The plaza
+    // band is the exception: the world paints it as a PLAZA_R circle around
+    // the fountain (js/main.js), so the map mirrors the circle, not the
+    // square band rect.
+    const plazaBand = FOUNTAIN_ROAD.find((f) =>
+      FOUNTAIN.x >= f.x && FOUNTAIN.x <= f.x + f.w &&
+      FOUNTAIN.y >= f.y && FOUNTAIN.y <= f.y + f.h);
+    for (const b of bands) {
+      if (ringClosed && ['top', 'bottom', 'left', 'right'].includes(b.name)) {
+        continue;
+      }
+      if (plazaBand && b === plazaBand) continue;
       g.fillStyle(ROAD_SURFACES[b.surface].minimap, 1);
-      g.fillRect(mx + b.x * sx, my + b.y * sy,
-                 Math.max(1, b.w * sx), Math.max(1, b.h * sy));
+      g.fillRect(X(b.x), Y(b.y), Math.max(1, b.w * sx), Math.max(1, b.h * sy));
+    }
+    if (plazaBand) {
+      // one average scale, as for the ring arcs: at panel size the axis
+      // difference is sub-texel
+      const s = (sx + sy) / 2;
+      g.fillStyle(ROAD_SURFACES[plazaBand.surface].minimap, 1);
+      g.fillCircle(X(FOUNTAIN.x), Y(FOUNTAIN.y), PLAZA_R * s);
+    }
+
+    // corner-jump ramps (§6.4): the launch pads read as angled stubs diving
+    // out of the road the way the world shows them — the pad body mirrored
+    // from the baked strip's metrics (js/textures.js drawRampPad: the strip
+    // runs stubL..padR with the entity anchor at RAMP_TEX.ax, so relative to
+    // the anchor the throat starts RAMPS_HALF_L + 64 px back and the lip ends
+    // RAMPS_HALF_L ahead). Asphalt like the road it leaves, with a pale lip
+    // line so the jump is findable at a glance.
+    for (const r of RAMPS) {
+      const ux = Math.cos(r.angle), uy = Math.sin(r.angle);
+      const vx = -uy, vy = ux;
+      const t0 = -(RAMPS_HALF_L + 64), t1 = RAMPS_HALF_L;
+      const cxw = r.x, cyw = r.y;
+      const q = (t, w) => [
+        X(cxw + ux * t + vx * w),
+        Y(cyw + uy * t + vy * w),
+      ];
+      g.fillStyle(ROAD_SURFACES.asphalt.minimap, 1);
+      g.beginPath();
+      g.moveTo(...q(t0, -RAMPS_HALF_W));
+      g.lineTo(...q(t0, RAMPS_HALF_W));
+      g.lineTo(...q(t1, RAMPS_HALF_W));
+      g.lineTo(...q(t1, -RAMPS_HALF_W));
+      g.closePath();
+      g.fillPath();
+      g.lineStyle(1, ROAD_SURFACES.asphalt.line, 0.85);
+      g.lineBetween(...q(t1, -RAMPS_HALF_W), ...q(t1, RAMPS_HALF_W));
     }
 
     for (const b of BUILDINGS) {

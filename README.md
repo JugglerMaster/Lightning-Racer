@@ -218,6 +218,10 @@ reachable via the fountain plaza menu.
   pebbles, plus large soft tonal patches scattered across the valley so
   the ground never repeats like wallpaper. All baked at boot; zero GPU
   cost, both renderers.
+- **Minimap that mirrors the course** — the map draws the loaded world,
+  not a fixed diagram: rounded ring corners at the world's own fillet
+  radii, the corner-jump ramps as angled stubs with lit lips, and the
+  fountain plaza as the circle the world paints.
 - **WebGL required** — the game renders with WebGL; a browser that can't
   provide it gets a styled boot notice instead of a broken canvas.
 - **FX toggle** — the pause-menu **FX** button (or `?fx=off` in the URL)

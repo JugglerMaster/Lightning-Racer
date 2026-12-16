@@ -3496,6 +3496,53 @@ persistence boundary or a response order.
 
 ---
 
+## 48. The minimap reads the world silhouette `[x]`
+
+The minimap read as a fixed schematic: the ring was four square rect
+overlaps (square corners where the world rounds them), the corner-jump
+ramp was invisible, and the fountain plaza was a square band rect where
+the world paints a circle. §48 makes the panel mirror the loaded course.
+
+### What changed
+
+- **The ring is one rounded-rect annulus** (`js/hud.js`): when the four
+  named ring bands connect at the corners (`ringClosed`), the map fills
+  the outer rounded rect with the road colour at the world's own fillet
+  radius (`RoadLines.OUTER_R`) and lays the town hole back in with the
+  panel's sand at `RoadLines.INNER_R` — one average scale for both axes,
+  sub-texel at panel size. Courses whose bands don't connect keep the
+  plain per-band rects. (Phaser's `arc()` has no counter-clockwise
+  winding, so the hole is a second fill, not a punched path.)
+- **Ramp stubs**: every `RAMPS` entry draws as an angled asphalt stub
+  diving out of the straight (`t` from `-(RAMPS_HALF_L + 64)` to
+  `+RAMPS_HALF_L` on the pad's own axis) with a pale lip line from
+  `ROAD_SURFACES.asphalt.line` — sand reads past the lip.
+- **Plaza circle**: `PLAZA_R` hoists out of `js/main.js` into
+  `js/world.js` as the single source; the world paints the circle and the
+  minimap mirrors it instead of the plaza band's square rect (the band is
+  skipped in both readers).
+- **Single source of truth throughout**: bands, ramps and surfaces all
+  come from `roadBands()` / `RAMPS` / `ROAD_SURFACES` — no hardcoded
+  diagram. Zero runtime cost (the panel is redrawn from data each frame
+  like before), renderer-agnostic, no FBOs/pipelines; the DVFX switch
+  never touches it.
+
+### Verified
+
+- `tests/fx-noir-probe.spec.js` gains a pixel probe (invariants 30-31,
+  Canvas2D renderer, device-px mapping `UI = canvas / (GAME_WIDTH /
+  TEX_SCALE)` with a dot/gate-line clearance retry): sand inside the TL
+  corner cut, asphalt on the straights and the ramp stub, sand past the
+  lip, pavement 130 world px out on the plaza's east/west axes (past the
+  square band's 110 px edge, inside the 150 px circle) and sand at 170.
+- Full suite green (110 tests; cannon-probe is the known parallel-load
+  flake — passes in isolation).
+- Screenshot check: rounded ring corners, sand-coloured town hole, the
+  plaza circle and the ramp stub all read on the panel.
+- `node --check js/hud.js js/world.js js/main.js` + the probe spec: clean.
+
+---
+
 ## Build order
 
 1. ~~**0.1 boost**~~ — done (verified: browser probes + user driving test)

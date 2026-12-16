@@ -97,6 +97,17 @@
 //      crashing car's width: the eased scale op (main emitter + halo twin)
 //      is scaled per emit and restored, so a half-width Blaze emits
 //      half-size particles and later crashes are unaffected.
+//
+// §48 minimap silhouette invariants (Canvas2D renderer — the panel is read
+// pixel-for-pixel):
+//  30. The map reads the world's silhouette: the ring's outer corners are cut
+//      by the world's own fillet radius (js/roadlines.js OUTER_R) instead of
+//      square rect overlaps, and the corner-jump ramp reads as an angled
+//      stub diving out of the straight with sand past its lip.
+//  31. The fountain plaza band reads as the world's PLAZA_R circle around the
+//      fountain (js/world.js, painted by js/main.js), not its square band
+//      rect: pavement 130 world px out on the east/west axes — past the
+//      square's 110 px edge — and sand at 170 px.
 const { test, expect } = require('@playwright/test');
 const { startDedicatedServer, stopDedicatedServer } = require('./dedicated-server');
 
@@ -1557,5 +1568,119 @@ test('§47: crash effects render over the cars and scale with car width', async 
     .toBeCloseTo(fx.baseStart * 0.5, 9);
   expect(fx.emittedMax, '...and none escaped the scaling')
     .toBeCloseTo(fx.baseStart * 0.5, 9);
+  expect(errors, 'no page errors').toEqual([]);
+});
+
+test('§48: the minimap reads the world silhouette — rounded corners, ramp stubs, plaza circle', async ({ page }) => {
+  // the panel is read pixel-for-pixel: Canvas2D keeps the frame readable
+  await page.addInitScript(() => { window.FORCE_CANVAS = true; });
+  const errors = [];
+  wireErrors(page, errors, 'minimap');
+  await joinGame(page, 'MapSilhouette');
+
+  // let a frame land under the Canvas2D renderer before reading pixels
+  await page.evaluate(() => new Promise((res) =>
+    requestAnimationFrame(() => requestAnimationFrame(res))));
+
+  const probe = await page.evaluate(async () => {
+    const scene = window.dustValley.scene.scenes[0];
+    const cv = document.querySelector('#game canvas');
+    const ctx = cv.getContext('2d');
+    // the HUD lives in a 640x400 layout space the camera renders at TEX_SCALE
+    // x onto the canvas (js/hud.js): device px = layout px * UI. UI is derived
+    // from the backing store so the mapping can't drift with the canvas size.
+    const UI = cv.width / (GAME_WIDTH / TEX_SCALE);
+    const P = (wx, wy) => [
+      Math.round((MINIMAP.x + (wx / WORLD.width) * MINIMAP.w) * UI),
+      Math.round((MINIMAP.y + (wy / WORLD.height) * MINIMAP.h) * UI),
+    ];
+    const at = (p) => {
+      const d = ctx.getImageData(p[0], p[1], 1, 1).data;
+      return [d[0], d[1], d[2]];
+    };
+    const u = Math.cos(RAMPS[0].angle), v = Math.sin(RAMPS[0].angle);
+    const spots = {
+      // 5 world px inside the TL outer corner: sand once the world's fillet
+      // cuts it, asphalt while the ring is four square rect overlaps
+      corner: { x: 305, y: 355 },
+      mid: { x: 350, y: 1100 }, // centre of the left straight
+      ramp: { x: RAMPS[0].x, y: RAMPS[0].y },
+      // 30 world px past the lip (t1 = RAMPS_HALF_L), on the pad's own axis
+      lip: { x: RAMPS[0].x + u * (RAMPS_HALF_L + 30),
+           y: RAMPS[0].y + v * (RAMPS_HALF_L + 30) },
+      // plaza band: 130 world px out on the east/west axes — past the square
+      // band's 110 px edge, inside the PLAZA_R 150 px circle — and 170 px out.
+      // (North/south cardinal axes are no good: the fountain spurs run down
+      // them, so pavement there proves nothing.)
+      plazaEast: { x: FOUNTAIN.x + 130, y: FOUNTAIN.y },
+      plazaWest: { x: FOUNTAIN.x - 130, y: FOUNTAIN.y },
+      plazaFarEast: { x: FOUNTAIN.x + 170, y: FOUNTAIN.y },
+      plazaFarWest: { x: FOUNTAIN.x - 170, y: FOUNTAIN.y },
+    };
+    // car dots (AI traffic, remote players) and race gate lines paint over the
+    // panel each frame: retry until none sits within 15 world px of a probe,
+    // so a reading can never be a marker's colour
+    const clear = () => {
+      const pts = Object.values(spots);
+      const dots = [];
+      if (scene.traffic) for (const c of scene.traffic) dots.push(c.container);
+      if (scene.remotes) {
+        if (scene.remotes.aiCount) for (const d of scene.remotes.aiDots()) dots.push(d);
+        for (const d of scene.remotes.playerDots()) dots.push(d);
+      }
+      if (pts.some((s) => dots.some((d) => Math.hypot(d.x - s.x, d.y - s.y) < 15))) {
+        return false;
+      }
+      const race = scene.modeInfo && scene.modeInfo.kind === 'race' &&
+        scene.modeInfo.phase !== 'stage';
+      if (race) {
+        for (const ln of GATE_LINES) {
+          if (!ln) continue;
+          const dx = ln.x2 - ln.x1, dy = ln.y2 - ln.y1;
+          for (const s of pts) {
+            // point-to-segment distance in world px
+            const t = Math.max(0, Math.min(1,
+              ((s.x - ln.x1) * dx + (s.y - ln.y1) * dy) / (dx * dx + dy * dy || 1)));
+            if (Math.hypot(s.x - ln.x1 - dx * t, s.y - ln.y1 - dy * t) < 15) {
+              return false;
+            }
+          }
+        }
+      }
+      return true;
+    };
+    for (let i = 0; i < 30 && !clear(); i++) {
+      await new Promise((r) => requestAnimationFrame(r));
+    }
+    const out = { clear: clear() };
+    for (const [k, s] of Object.entries(spots)) out[k] = at(P(s.x, s.y));
+    return out;
+  });
+
+  const near = (c, want, tol) =>
+    Math.abs(c[0] - want[0]) <= tol && Math.abs(c[1] - want[1]) <= tol &&
+    Math.abs(c[2] - want[2]) <= tol;
+  const SAND = [0x8a, 0x6a, 0x44];
+  const ASPHALT = [0x55, 0x55, 0x5a];
+  const PAVEMENT = [0x9a, 0x97, 0x8f];
+  expect(probe.clear, 'no dot or gate line sits on a probe point').toBe(true);
+  expect(near(probe.corner, SAND, 26),
+    'the TL corner is cut by the fillet, not a square rect overlap').toBe(true);
+  expect(near(probe.mid, ASPHALT, 14), 'the straights still read asphalt')
+    .toBe(true);
+  expect(near(probe.ramp, ASPHALT, 14),
+    'the ramp stub reads asphalt diving out of the straight').toBe(true);
+  expect(near(probe.lip, SAND, 26), 'past the lip the map reads sand')
+    .toBe(true);
+  expect(near(probe.plazaEast, PAVEMENT, 12),
+    'the plaza reads as the world circle: pavement 130 px out, past the ' +
+    'square band edge').toBe(true);
+  expect(near(probe.plazaWest, PAVEMENT, 12),
+    'the plaza circle reads on both sides of the fountain').toBe(true);
+  expect(near(probe.plazaFarEast, SAND, 26),
+    'past the plaza circle the map reads sand').toBe(true);
+  expect(near(probe.plazaFarWest, SAND, 26),
+    'past the plaza circle the map reads sand (west)').toBe(true);
+
   expect(errors, 'no page errors').toEqual([]);
 });

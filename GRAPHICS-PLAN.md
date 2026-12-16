@@ -312,6 +312,22 @@ empirically before writing a line of game code:
   repeat without any occlusion logic. Zero post-FX, zero per-frame cost,
   both renderers, never touched by the DVFX switch.
 
+### §46 — The minimap reads the world silhouette [shipped]
+
+- The panel read as a fixed schematic: square ring corners where the
+  world rounds them, no ramp, a square plaza where the world paints a
+  circle.
+- **Shipped (see PLAN.md §46):** the ring becomes one rounded-rect
+  annulus when the named bands connect — outer fill at `RoadLines.OUTER_R`,
+  town hole laid back in sand at `RoadLines.INNER_R` (Phaser's `arc()`
+  has no counter-clockwise winding, so no punched path); every `RAMPS`
+  entry draws as an angled asphalt stub with a pale lip line; `PLAZA_R`
+  hoists into `js/world.js` and both the world and the map read the
+  circle. Bands, ramps and surfaces all come from `roadBands()` /
+  `RAMPS` / `ROAD_SURFACES` — the panel can never disagree with the
+  course. Zero runtime cost beyond the per-frame data redraw, both
+  renderers, DVFX never touches it.
+
 ## Backlog — upgrades not elected yet
 
 World improvements:

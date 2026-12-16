@@ -357,10 +357,9 @@ function buildWorld(scene) {
   // the loop's surface decides the spandrel fill, the paint lines and the
   // centre dashes (ROAD_SURFACES in js/world.js)
   const loopSurf = ROAD_SURFACES[ROAD.top.surface] || ROAD_SURFACES.asphalt;
-  const plazaR = 150;
   const bands = roadBands();
   const lines = RoadLines.compute(bands, {
-    plaza: plazaBand ? { x: FOUNTAIN.x, y: FOUNTAIN.y, r: plazaR } : null,
+    plaza: plazaBand ? { x: FOUNTAIN.x, y: FOUNTAIN.y, r: PLAZA_R } : null,
     dash: !!loopSurf.dash,
   });
 
@@ -474,18 +473,18 @@ function buildWorld(scene) {
     const plaza = scene.add.graphics().setDepth(-28.5);
     const plazaSurf = ROAD_SURFACES[plazaBand.surface] || ROAD_SURFACES.pavement;
     plaza.fillStyle(plazaSurf.base, 1);
-    plaza.fillCircle(FOUNTAIN.x, FOUNTAIN.y, plazaR);
+    plaza.fillCircle(FOUNTAIN.x, FOUNTAIN.y, PLAZA_R);
     plaza.fillStyle(plazaSurf.grain, 1);
     for (let i = 0; i < 70; i++) {
       const a = ((i * 137) % 360) * Math.PI / 180;
-      const r = plazaR * 0.2 + plazaR * 0.75 * (((i * 61) % 100) / 100);
+      const r = PLAZA_R * 0.2 + PLAZA_R * 0.75 * (((i * 61) % 100) / 100);
       plaza.fillRect(FOUNTAIN.x + Math.cos(a) * r - 1, FOUNTAIN.y + Math.sin(a) * r - 1, 2, 2);
     }
     // stone rim around the plaza edge
     plaza.lineStyle(4, 0x8d8172, 1);
-    plaza.strokeCircle(FOUNTAIN.x, FOUNTAIN.y, plazaR - 2);
+    plaza.strokeCircle(FOUNTAIN.x, FOUNTAIN.y, PLAZA_R - 2);
     plaza.lineStyle(1, 0x6d6154, 0.8);
-    plaza.strokeCircle(FOUNTAIN.x, FOUNTAIN.y, plazaR - 5);
+    plaza.strokeCircle(FOUNTAIN.x, FOUNTAIN.y, PLAZA_R - 5);
   }
   // basin sprite only when the course actually carries a fountain — without
   // one FOUNTAIN still holds the built-in dust-valley point, and drawing it
