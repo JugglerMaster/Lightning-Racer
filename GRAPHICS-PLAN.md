@@ -312,12 +312,12 @@ empirically before writing a line of game code:
   repeat without any occlusion logic. Zero post-FX, zero per-frame cost,
   both renderers, never touched by the DVFX switch.
 
-### §46 — The minimap reads the world silhouette [shipped]
+### §48 — The minimap reads the world silhouette [shipped]
 
 - The panel read as a fixed schematic: square ring corners where the
   world rounds them, no ramp, a square plaza where the world paints a
   circle.
-- **Shipped (see PLAN.md §46):** the ring becomes one rounded-rect
+- **Shipped (see PLAN.md §48):** the ring becomes one rounded-rect
   annulus when the named bands connect — outer fill at `RoadLines.OUTER_R`,
   town hole laid back in sand at `RoadLines.INNER_R` (Phaser's `arc()`
   has no counter-clockwise winding, so no punched path); every `RAMPS`
