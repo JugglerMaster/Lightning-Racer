@@ -44,6 +44,30 @@ const FX_VIGNETTE_STRENGTH = 0.2;
 const FX_GLOW_QUALITY = 0.05;
 const FX_GLOW_DISTANCE = 8;
 
+// §41 dusk lighting: one world-space RenderTexture per seat — a darkness
+// veil filled fresh every frame from the camera's worldView, with light
+// holes punched by a single batched erase() (the erase blit is
+// dst *= 1 - src.a, so entry alpha alone controls hole strength). The veil
+// is authored raw against §40's grade target; WebGL + DVFX gated like the
+// rest of the FX stack (syncPostFx builds it, applyFx hides it).
+const DUSK_VEIL_COLOR = 0x1e2740;   // cool twilight shade, raw (pre-grade)
+const DUSK_VEIL_ALPHA = 0.42;
+const DUSK_MARGIN = 80;             // world px of slack around worldView:
+                                    // worldView updates in Camera.preRender
+                                    // (after scene update), so the RT is
+                                    // placed a frame stale — the margin
+                                    // covers that motion even at the 0.25 s
+                                    // dt-clamp worst case (~65 px + lerp)
+const DUSK_DEPTH = 11.5;            // above smoke (11), below crash flash (12)
+const DUSK_CONE_SCALE = 0.6;        // 256 px cone texture -> ~150 px reach
+const DUSK_CONE_ALPHA = 0.85;       // erase strength at the beam core
+const DUSK_LIGHT_CAP = 10;          // max cone entries per viewport — §41:
+                                    // a busy room has 12+ light sources and
+                                    // the fill rate dies otherwise
+const DUSK_BLOB_POOL = 8;           // dance strobe + up to 6 crash flashes
+const DUSK_RT_W = GAME_WIDTH / TEX_SCALE + DUSK_MARGIN * 2;    // 800
+const DUSK_RT_H = GAME_HEIGHT / TEX_SCALE + DUSK_MARGIN * 2;  // 560
+
 function joinOverlayOpen() {
   const el = document.getElementById('join');
   return !!el && !el.classList.contains('hidden');
@@ -2000,6 +2024,15 @@ class DustValleyScene extends Phaser.Scene {
     // §40: re-aim each camera's vignette at its own viewport half
     this.refreshVignettes();
 
+    // §41: seat 2's veil comes online with the second camera, and each
+    // camera cross-ignores the other seat's veil (the washA/washB pattern —
+    // ignore() sets entry.cameraFilter, so the bit survives re-joins)
+    this.syncDuskVisibility();
+    if (two && this.duskRTs) {
+      main.ignore([this.duskRTs[1]]);
+      this.cam2.ignore([this.duskRTs[0]]);
+    }
+
     if (!two) return;
 
     // cross-hiding: each camera ignores the other seat's HUD and overlay copy
@@ -2344,7 +2377,11 @@ class DustValleyScene extends Phaser.Scene {
     if (!renderer || renderer.type !== Phaser.WEBGL) return;
     const on = !!(window.DVFX && DVFX.enabled());
     if (!this.postFxBuilt) {
-      if (on) this.buildPostFx();
+      if (on) {
+        this.buildPostFx();
+        // §41 dusk layer rides the same build gate: WebGL + FX-on only
+        this.buildDusk();
+      }
       return;
     }
     this.applyPostFx(on);
@@ -2368,6 +2405,184 @@ class DustValleyScene extends Phaser.Scene {
   // Flip the whole stack without disposing anything — see syncPostFx.
   applyPostFx(on) {
     for (const p of this.postFxPipelines || []) p.active = !!on;
+  }
+
+  // §41 dusk layer: bake the headlight cone once, then one world-space
+  // RenderTexture per seat. batchGameObject places each entry by its own
+  // x/y in RT-local space (position saved/restored, rotation/scale/origin
+  // honoured, no camera matrix involved), so light placement reduces to pure
+  // subtraction — world position minus the RT's top-left. Entries are
+  // display-list-less make.image() objects; batchList does no culling, so
+  // beams from just-off-screen cars clip naturally at the FBO edge. The RT
+  // textures/FBOs register in the renderer's context-loss wrappers, so a
+  // lost context rebuilds them automatically (§33/§40 constraint: nothing
+  // here is ever disposed — the toggle only hides).
+  buildDusk() {
+    if (!this.textures.exists('dusk_cone')) {
+      // apex at bottom-centre, opening upward (-y): rotation = heading puts
+      // the beam exactly on the car's forward vector (sin h, -cos h), and
+      // origin (0.5, 1) keeps the apex pinned to the car while it sweeps.
+      // Layered cones (wide dim + narrow bright) fake the volumetric falloff
+      // without a blur filter; the warm white reads as headlights at dusk.
+      const size = 256;
+      const tex = this.textures.createCanvas('dusk_cone', size, size);
+      const c = tex.context;
+      const apexX = size / 2, apexY = size - 2, len = size - 6;
+      const layers = [
+        { half: size * 0.44, a: 0.34 },
+        { half: size * 0.26, a: 0.42 },
+      ];
+      for (const L of layers) {
+        const grad = c.createLinearGradient(apexX, apexY, apexX, apexY - len);
+        grad.addColorStop(0, `rgba(255,242,214,${L.a})`);
+        grad.addColorStop(0.55, `rgba(255,238,200,${L.a * 0.45})`);
+        grad.addColorStop(1, 'rgba(255,232,190,0)');
+        c.beginPath();
+        c.moveTo(apexX, apexY);
+        c.lineTo(apexX - L.half, apexY - len);
+        c.lineTo(apexX + L.half, apexY - len);
+        c.closePath();
+        c.fillStyle = grad;
+        c.fill();
+      }
+      // hot core at the apex so the car's nose reads as lit
+      const core = c.createRadialGradient(apexX, apexY - 8, 0, apexX, apexY - 8, 26);
+      core.addColorStop(0, 'rgba(255,248,224,0.6)');
+      core.addColorStop(1, 'rgba(255,248,224,0)');
+      c.fillStyle = core;
+      c.fillRect(apexX - 26, apexY - 34, 52, 52);
+      tex.refresh();
+    }
+
+    this.duskRTs = [null, null];
+    this.duskCones = [[], []];
+    this.duskBlobs = [[], []];
+    for (let seat = 0; seat < 2; seat++) {
+      const rt = this.add.renderTexture(0, 0, DUSK_RT_W, DUSK_RT_H)
+        .setOrigin(0).setDepth(DUSK_DEPTH).setVisible(false);
+      this.duskRTs[seat] = rt;
+      for (let i = 0; i < DUSK_LIGHT_CAP; i++) {
+        this.duskCones[seat].push(
+          this.make.image({ key: 'dusk_cone', add: false }).setOrigin(0.5, 1));
+      }
+      for (let i = 0; i < DUSK_BLOB_POOL; i++) {
+        // the danceGlow radial doubles as the blob light: erase reads alpha
+        // only, so its tint is irrelevant here
+        this.duskBlobs[seat].push(this.make.image({ key: 'danceGlow', add: false }));
+      }
+    }
+    this.duskBuilt = true;
+    // a late build (FX toggled on in split-screen) still needs the
+    // cross-ignores; layoutSplit adds them when the build came first
+    if (this.cam2) {
+      this.cameras.main.ignore([this.duskRTs[1]]);
+      this.cam2.ignore([this.duskRTs[0]]);
+    }
+    this.syncDuskVisibility();
+  }
+
+  // Show/hide the veils with the quality switch: seat 0's veil tracks the
+  // main camera, seat 1's exists only once seat 2 joined (cam2).
+  syncDuskVisibility() {
+    if (!this.duskRTs) return;
+    const on = !!(window.DVFX && DVFX.enabled());
+    this.duskRTs[0].setVisible(on);
+    if (this.duskRTs[1]) this.duskRTs[1].setVisible(on && !!this.cam2);
+  }
+
+  // §41 per-frame veil refresh — once per frame from update() (and once
+  // during title, so the dusk doesn't pop in at GO). Lights are read at
+  // their current post-sim positions; the veil itself lags one frame by
+  // design (see DUSK_MARGIN).
+  updateDusk() {
+    if (!this.duskBuilt) return;
+    if (!(window.DVFX && DVFX.enabled())) return;
+    for (let seat = 0; seat < 2; seat++) {
+      const rt = this.duskRTs[seat];
+      if (!rt || !rt.visible) continue;
+      const cam = seat === 1 ? this.cam2 : this.cameras.main;
+      if (cam) this.updateDuskSeat(rt, cam, seat);
+    }
+  }
+
+  updateDuskSeat(rt, cam, seat) {
+    const view = cam.worldView;
+    const left = view.x - DUSK_MARGIN;
+    const top = view.y - DUSK_MARGIN;
+    rt.setPosition(left, top);
+
+    // fresh veil: clear to transparent, then one composite fill (stacking
+    // verified empirically — one fill per frame keeps the alpha exact)
+    rt.clear();
+    rt.fill(DUSK_VEIL_COLOR, DUSK_VEIL_ALPHA);
+
+    // cone candidates: locals always (sorted first), then traffic, remote
+    // players and server AI nearest-first — capped so fill rate stays sane.
+    // Lights whose beams can't reach the RT at all are dropped; anything
+    // closer is kept even if its entry lands outside the RT (the FBO clips).
+    const cands = [];
+    const reach = DUSK_CONE_SCALE * 256 + 60;
+    const push = (x, y, h, pri) => {
+      if (x < left - reach || x > left + DUSK_RT_W + reach ||
+          y < top - reach || y > top + DUSK_RT_H + reach) return;
+      cands.push({ x, y, h, pri });
+    };
+    for (const local of this.locals) {
+      const p = local.player;
+      if (p && p.container) push(p.container.x, p.container.y, p.heading, 0);
+    }
+    for (const t of this.traffic || []) {
+      if (t.container) push(t.container.x, t.container.y, t.heading, 1);
+    }
+    if (this.remotes) {
+      if (this.remotes.playerBoxes) {
+        for (const b of this.remotes.playerBoxes()) push(b.x, b.y, b.heading, 1);
+      }
+      if (this.remotes.aiBoxes) {
+        for (const b of this.remotes.aiBoxes()) push(b.x, b.y, b.heading, 1);
+      }
+    }
+    const cx = view.x + view.width / 2, cy = view.y + view.height / 2;
+    const dist2 = (a, b) => {
+      const dx = a.x - cx, dy = a.y - cy;
+      return dx * dx + dy * dy;
+    };
+    cands.sort((a, b) => (a.pri - b.pri) || (dist2(a) - dist2(b)));
+
+    const cones = this.duskCones[seat];
+    const blobs = this.duskBlobs[seat];
+    let nCones = 0, nBlobs = 0;
+    for (const cand of cands) {
+      if (nCones >= DUSK_LIGHT_CAP) break;
+      const e = cones[nCones++];
+      e.setPosition(cand.x - left, cand.y - top);
+      e.setRotation(cand.h);
+      e.setScale(DUSK_CONE_SCALE);
+      e.setAlpha(DUSK_CONE_ALPHA);
+    }
+
+    // blob lights: the dance strobe over the fountain + live crash flashes —
+    // the holes are what make the strobe "light the sand" (§41)
+    if (this.danceGlow && this.danceGlow.visible && nBlobs < blobs.length) {
+      const e = blobs[nBlobs++];
+      e.setPosition(this.danceGlow.x - left, this.danceGlow.y - top);
+      e.setScale(this.danceGlow.scaleX);
+      e.setAlpha(this.danceGlow.alpha);
+    }
+    for (const f of this.flashPool) {
+      if (!f.on || nBlobs >= blobs.length) continue;
+      const e = blobs[nBlobs++];
+      e.setPosition(f.img.x - left, f.img.y - top);
+      e.setScale(f.img.scaleX);
+      e.setAlpha(f.img.alpha);
+    }
+
+    // one batched erase punches every hole; fill() leaves the renderer on
+    // NORMAL blend, which batchGameObject relies on in erase mode (it skips
+    // per-entry setBlendMode there)
+    if (nCones > 0 || nBlobs > 0) {
+      rt.erase(cones.slice(0, nCones).concat(blobs.slice(0, nBlobs)));
+    }
   }
 
   // ColorMatrix grade + porthole vignette on one camera. The grade is the
@@ -2445,6 +2660,9 @@ class DustValleyScene extends Phaser.Scene {
       w.shadow.setVisible(on);
     }
     if (this.windDust) this.windDust.setVisible(on);
+    // §41: the dusk veils hide/show with the switch (they only exist on
+    // WebGL + FX-on; syncDuskVisibility no-ops before the first build)
+    this.syncDuskVisibility();
   }
 
   // §39 crash flash: a warm ADD-blend radial at an impact point, grown and
@@ -2598,6 +2816,7 @@ class DustValleyScene extends Phaser.Scene {
     if (this.state.mode === 'title') {
       DustKeys.clearPresses();
       if (!this.multiplayer) updateTraffic(this, this.traffic, this.locals, simTotal);
+      this.updateDusk();
       return;
     }
 
@@ -2641,6 +2860,8 @@ class DustValleyScene extends Phaser.Scene {
     this.updateRaceBeeps();
     this.updateDanceFx(time);
     this.updateAmbient(simTotal);
+    // §41: after both — the veil reads danceGlow + flash state they just set
+    this.updateDusk();
 
     for (const local of this.locals) {
       if (window.DustAudio) {

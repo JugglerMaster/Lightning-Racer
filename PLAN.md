@@ -3041,6 +3041,83 @@ shade, plus the first real glow. Design research lives in GRAPHICS-PLAN.md
 
 ---
 
+## 41. Dusk lighting framework `[x]`
+
+Third committed stage of the graphics arc (GRAPHICS-PLAN.md §41): the
+static golden-hour dusk — a darkness veil over the valley with lights
+punched through it. Design research and the erase/veil mechanics live in
+GRAPHICS-PLAN.md §41; this section records what shipped.
+
+### What changed
+
+- **One world-space veil per seat (`buildDusk`/`updateDuskSeat`):** a
+  fixed 800×560 RenderTexture (1P worst case: worldView 640×400 + 2×80
+  margin; 2P needs 480×560 — the extra pixels clip against the viewport
+  and the fill overhead is negligible, and zoom is constant so there is
+  no resize logic), at depth 11.5 — above smoke (11), below crash flash
+  (12): the world, cars and smoke darken under the veil while explosion
+  flashes stay bright on top. The HUD lives at depth 100+ with
+  scrollFactor 0, so it is never covered. Each frame: `clear()` → one
+  composite `fill(0x1e2740, 0.42)` (the cool twilight shade, authored raw
+  against §40's grade target) → one batched `erase(entries)` punches
+  every light hole.
+- **Erase-blend holes, not a second pass:** `erase()` is one
+  beginDraw→batchList→endDraw cycle into the renderer's scratch RT, then
+  a `dst *= 1 − src.a` blit — entry alpha alone controls hole strength,
+  and `batchGameObject` places each entry by its own x/y in RT-local
+  space (no camera matrix involved), so light placement is pure
+  subtraction: world − rtTopLeft. Entries are display-list-less
+  `make.image()` objects; `batchList` does no culling, so beams from
+  just-off-screen cars clip naturally at the FBO edge.
+- **Headlight cones:** `dusk_cone` baked once (256×256 inline canvas):
+  apex at bottom-centre with origin (0.5, 1) so rotation pivots at the
+  car, layered cones (wide dim + narrow bright) fake the volumetric
+  falloff without a blur filter, and rotation = heading matches the
+  forward vector (sin h, −cos h) directly. World scale 0.6 → ~150 px
+  reach. Blob lights reuse the `danceGlow` radial (128 px) — zero new
+  bakes; only entry alpha matters for the ERASE blit.
+- **Light selection:** locals always; traffic + remote players + server
+  AI bounds-filtered with reach slack, distance-sorted to the view
+  centre, capped at 10 cones per viewport (the fill-rate budget from
+  GRAPHICS-PLAN.md line 97). A blob pool of 8 covers the dance strobe
+  plus up to 6 crash flashes — the strobe and impacts now light the sand.
+- **Timing:** `worldView` updates in `Camera.preRender()` (after scene
+  `update()`), so the RT is placed from the previous frame's worldView
+  with 80 px of slack — the margin covers the worst dt-clamp frame
+  (~65 px of motion plus lerp). `updateDusk()` runs in the title
+  early-return branch too, so the dusk is already present at GO instead
+  of popping in.
+- **Gating + lifecycle:** `syncPostFx()` builds the veils alongside the
+  §40 stack (WebGL + DVFX on, not built yet) — `?fx=off` allocates
+  nothing. The toggle only hides (`syncDuskVisibility()`), never
+  disposes: RT textures/FBOs register in the renderer's context-loss
+  wrappers, so a lost context rebuilds them automatically (verified
+  empirically — an old RT keeps working after lose+restore, so no §33
+  rebuild hook is needed). Cross-ignores register both ways:
+  `layoutSplit()` ignores seat 2's veil when it builds, and a late
+  `buildDusk()` registers the ignores itself when cam2 already exists.
+
+### Verified
+
+- `tests/fx-noir-probe.spec.js` grew from six tests to seven: the pixel
+  test samples the veil with `snapshotPixel` — four viewport corners
+  carry the cool shade (at least three intact, blue over red, nothing
+  brighter than the veil) and a point 50 px along the player's heading
+  reads at least 30 alpha darker than the intact shade; the veil tracks
+  worldView − margin within 8 px at depth 11.5. The DVFX test now
+  asserts the veil hides but survives and returns; the 2P test asserts
+  both veils live, pool sizes [10, 10] / [8, 8], and the exact
+  cameraFilter bitmask cross-ignore; `?fx=off` asserts zero veils built.
+- Full suite green (97 tests; see AGENT_NOTES.md canary for wall time —
+  the veil's per-frame fill+erase is ~0.05 ms at 800×560, dwarfed by the
+  §40 glow passes under SwiftShader).
+- Screenshot check: the 1P on/off comparison shows the twilight shade
+  with headlight cones on the player and traffic cars; the 2P split shows
+  one veil per seat with no cross-contamination.
+- `node --check js/main.js` + the probe spec: clean.
+
+---
+
 ## Build order
 
 1. ~~**0.1 boost**~~ — done (verified: browser probes + user driving test)
@@ -3101,8 +3178,10 @@ shade, plus the first real glow. Design research lives in GRAPHICS-PLAN.md
     glow on transient emissives only, DVFX active-gating with zero
     disposal; heat shimmer deferred to backlog — WobbleFX does not exist
     in Phaser 3.90; dedicated :8252 fx probe)
-28. **41 lighting overhaul I** — planned (dusk darkness + headlights +
-    explosion light)
+28. ~~**41 lighting overhaul I**~~ — done (per-seat world-space dusk
+    veils, erase-blend headlight cones on players + traffic + remotes,
+    explosion flash + dance-floor blob lights, DVFX-gated with zero
+    disposal; dedicated :8252 fx probe pixel test)
 29. **42 lighting overhaul II** — planned (neon, streetlamps, flicker)
 30. **43 day/night cycle** — on hold (only if §42 leaves room)
 

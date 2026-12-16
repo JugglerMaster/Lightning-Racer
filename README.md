@@ -197,13 +197,16 @@ reachable via the fountain plaza menu.
 - **Post-FX grade** — on WebGL, a gentle color grade and a soft corner
   vignette set the noir mood, and crashes and the dance floor carry real
   additive glow. It costs a little GPU; that's what the toggle is for.
+- **Dusk lighting** — on WebGL, a cool twilight veil settles over the
+  valley and every car carries a headlight cone that burns through it;
+  crash flashes and the dance-floor strobe light the sand too.
 - **WebGL required** — the game renders with WebGL; a browser that can't
   provide it gets a styled boot notice instead of a broken canvas.
 - **FX toggle** — the pause-menu **FX** button (or `?fx=off` in the URL)
   drops the atmosphere layer — raked shadows, tumbleweeds, wind dust,
   exhaust puffs, speed lines, crash sparks — and the whole post-FX stack
-  (grade, vignette, glow), for low-end machines. The baked world wear
-  stays; your choice is remembered between visits.
+  (grade, vignette, glow, dusk veil), for low-end machines. The baked
+  world wear stays; your choice is remembered between visits.
 
 ### Multiplayer
 

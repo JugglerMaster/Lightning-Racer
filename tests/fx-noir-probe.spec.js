@@ -32,6 +32,15 @@
 //      low-end machines.
 //  11. Seat 2 joining extends the stack (cam2 grade + vignette) and every
 //      camera's vignette re-aims at its own viewport half.
+//
+// §41 dusk-lighting invariants (WebGL-only, same gating):
+//  12. The veil builds with the FX stack and tracks the camera's worldView
+//      with the margin slack; snapshotPixel shows the cool shade at the
+//      viewport corners and a punched hole along the player's heading.
+//  13. The DVFX toggle hides/shows the veils without disposing them.
+//  14. Split-screen gets one veil per seat, and each camera cross-ignores
+//      the other seat's veil via the cameraFilter bitmask.
+//  15. ?fx=off never builds a veil — zero render-target VRAM.
 const { test, expect } = require('@playwright/test');
 const { startDedicatedServer, stopDedicatedServer } = require('./dedicated-server');
 
@@ -223,6 +232,9 @@ test('real users get WEBGL; the ambient layer exists, is seeded, and toggles', a
       weedHidden: s.tumbleweeds[0].weed.visible === false,
       windDustHidden: s.windDust.visible === false,
       wearStays: s.roadWear.visible === true,
+      // §41: the veil hides but is never disposed (context-loss safety)
+      duskHidden: !!(s.duskRTs && s.duskRTs[0] && s.duskRTs[0].visible === false),
+      duskSurvives: !!s.duskBuilt,
     };
   });
   expect(fxOff.enabled, 'the button turns FX off').toBe(false);
@@ -232,6 +244,8 @@ test('real users get WEBGL; the ambient layer exists, is seeded, and toggles', a
   expect(fxOff.weedHidden, 'tumbleweeds hide').toBe(true);
   expect(fxOff.windDustHidden, 'wind dust hides').toBe(true);
   expect(fxOff.wearStays, 'the baked wear stays (zero per-frame cost)').toBe(true);
+  expect(fxOff.duskHidden, 'the dusk veil hides with the switch').toBe(true);
+  expect(fxOff.duskSurvives, 'the veil is never disposed').toBe(true);
 
   const fxOn = await page.evaluate(() => {
     document.getElementById('pauseFx').click();
@@ -240,11 +254,13 @@ test('real users get WEBGL; the ambient layer exists, is seeded, and toggles', a
       enabled: DVFX.enabled(),
       label: document.getElementById('pauseFx').textContent,
       buildingShadowShown: s.buildingShadows[0].visible === true,
+      duskShown: !!(s.duskRTs && s.duskRTs[0] && s.duskRTs[0].visible === true),
     };
   });
   expect(fxOn.enabled, 'the button turns FX back on').toBe(true);
   expect(fxOn.label, 'the button says so').toBe('FX: ON');
   expect(fxOn.buildingShadowShown, 'building shadows return').toBe(true);
+  expect(fxOn.duskShown, 'the dusk veil returns').toBe(true);
 
   expect(errors, 'no page errors').toEqual([]);
 });
@@ -403,6 +419,38 @@ test('split-screen 2P and touch both render with the FX layer', async ({ page })
   expect(postFx.secondX, 'the seat-2 vignette centres on the left half').toBe(0.25);
   expect(postFx.secondRadius, 'the seat-2 radius fits a half canvas').toBeCloseTo(0.559, 3);
 
+  // §41: one veil per seat, both live, and each camera cross-ignores only
+  // the other seat's veil (cameraFilter bitmask — ignore() sets the bit)
+  const dusk = await page.evaluate(() => {
+    const s = window.dustValley.scene.scenes[0];
+    const second = s.duskRTs ? s.duskRTs[1] : null;
+    return {
+      built: !!s.duskBuilt,
+      rts: (s.duskRTs || []).filter(Boolean).length,
+      firstVisible: s.duskRTs ? s.duskRTs[0].visible : false,
+      secondVisible: second ? second.visible : false,
+      conePools: (s.duskCones || []).map((p) => p.length),
+      blobPools: (s.duskBlobs || []).map((p) => p.length),
+      firstFilter: s.duskRTs ? s.duskRTs[0].cameraFilter : 0,
+      secondFilter: second ? second.cameraFilter : 0,
+      mainId: s.cameras.main.id,
+      cam2Id: s.cam2 ? s.cam2.id : 0,
+    };
+  });
+  expect(dusk.built, 'the dusk layer builds in split-screen').toBe(true);
+  expect(dusk.rts, 'one veil per seat').toBe(2);
+  expect(dusk.firstVisible && dusk.secondVisible, 'both veils are live').toBe(true);
+  expect(dusk.conePools, 'each seat owns a capped cone pool').toEqual([10, 10]);
+  expect(dusk.blobPools, 'blob pools cover the dance strobe + flash pool').toEqual([8, 8]);
+  expect(dusk.secondFilter & dusk.mainId, 'the P1 camera ignores the seat-2 veil')
+    .toBeTruthy();
+  expect(dusk.secondFilter & dusk.cam2Id, '...and only it — P2 renders its own veil')
+    .toBeFalsy();
+  expect(dusk.firstFilter & dusk.cam2Id, 'the P2 camera ignores the seat-1 veil')
+    .toBeTruthy();
+  expect(dusk.firstFilter & dusk.mainId, '...and only it — P1 renders its own veil')
+    .toBeFalsy();
+
   expect(errors, 'no page errors').toEqual([]);
 });
 
@@ -435,7 +483,13 @@ test('§40: the post-FX stack builds on WebGL and toggles by active-gating', asy
   });
   expect(stack.webgl && stack.fxOn, 'this probe page boots real WebGL with FX on').toBe(true);
   expect(stack.built, 'the stack is built at boot').toBe(true);
-  expect(stack.pipelines, 'grade + vignette + dance glow').toBe(3);
+  // a live race spawns crash flashes, and each pooled flash image owns its
+  // own glow pipeline (§40: glow on transient emissives) — the pool is
+  // capped at six images, so the count is bounded, not fixed
+  expect(stack.pipelines, 'grade + vignette + dance glow at least')
+    .toBeGreaterThanOrEqual(3);
+  expect(stack.pipelines, 'at most the six-image flash pool on top')
+    .toBeLessThanOrEqual(9);
   expect(stack.cameraPipelines, 'the main camera owns grade + vignette').toBe(2);
   expect(stack.glowPipelines, 'danceGlow owns the glow pipeline').toBe(1);
   expect(stack.active, 'every pipeline is active').toBe(true);
@@ -443,7 +497,8 @@ test('§40: the post-FX stack builds on WebGL and toggles by active-gating', asy
   // danceGlow is hidden outside dances, so its glow pipeline stays unbuilt
   // until the first dance — registration, not compilation, is the invariant
   expect(stack.cameraBooted, 'the camera pipelines have compiled shaders').toBe(true);
-  expect(stack.registered, 'all three are registered with the manager').toBe(3);
+  expect(stack.registered, 'every instance is registered with the manager')
+    .toBe(stack.pipelines);
   expect(stack.vignettes, 'the main camera owns one vignette').toBe(1);
   expect(stack.danceGlowFx, 'danceGlow carries a glow controller').toBe(true);
 
@@ -455,11 +510,13 @@ test('§40: the post-FX stack builds on WebGL and toggles by active-gating', asy
       anyActive: (s.postFxPipelines || []).some((p) => p.active),
       built: !!s.postFxBuilt,
       registered: window.dustValley.renderer.pipelines.postPipelineInstances.length,
+      pipelines: (s.postFxPipelines || []).length,
     };
   });
   expect(off.anyActive, 'no pipeline stays active').toBe(false);
   expect(off.built, 'the stack survives the toggle').toBe(true);
-  expect(off.registered, 'nothing is disposed — restoreContext stays safe').toBe(3);
+  expect(off.registered, 'nothing is disposed — restoreContext stays safe')
+    .toBe(off.pipelines);
 
   // toggle back on: the same instances reactivate
   await page.evaluate(() => document.getElementById('pauseFx').click());
@@ -488,10 +545,85 @@ test('§40: ?fx=off never allocates a render target', async ({ page }) => {
       enabled: DVFX.enabled(),
       built: !!s.postFxBuilt,
       registered: window.dustValley.renderer.pipelines.postPipelineInstances.length,
+      // §41: the dusk layer rides the same build gate
+      duskBuilt: !!s.duskBuilt,
+      duskRTs: s.duskRTs ? s.duskRTs.filter(Boolean).length : 0,
     };
   });
   expect(state.enabled, '?fx=off wins over the default').toBe(false);
   expect(state.built, 'no pipeline is ever built').toBe(false);
   expect(state.registered, 'zero post-FX instances, zero render-target VRAM').toBe(0);
+  expect(state.duskBuilt, 'no dusk veil is ever built').toBe(false);
+  expect(state.duskRTs, 'zero veil render targets').toBe(0);
+  expect(errors, 'no page errors').toEqual([]);
+});
+
+test('§41: the dusk veil renders per seat and lights punch holes', async ({ page }) => {
+  const errors = [];
+  wireErrors(page, errors, 'dusk-pixels');
+  await joinGame(page, 'DuskNoir');
+  // the veil fills from update(); the page has been rendering since boot, so
+  // by the time we joined at least one fill has landed — poll anyway rather
+  // than trust a fixed wait under software GL
+  await page.waitForFunction(
+    () => {
+      const s = window.dustValley.scene.scenes[0];
+      return !!(s.duskBuilt && s.duskRTs && s.duskRTs[0] && s.duskRTs[0].visible);
+    },
+    null, { timeout: 15000 },
+  );
+
+  // Sample the veil directly (snapshotPixel reads the RT, not the canvas):
+  // four viewport corners for the shade, one point 50 px along the player's
+  // heading for the beam hole. The car sits still at the grid, so the RT
+  // geometry is stable by the time we sample.
+  const veil = await page.evaluate(() => new Promise((resolve) => {
+    const s = window.dustValley.scene.scenes[0];
+    const rt = s.duskRTs[0];
+    const m = DUSK_MARGIN;
+    const view = s.cameras.main.worldView;
+    const p = s.locals[0].player;
+    const fx = Math.sin(p.heading), fy = -Math.cos(p.heading);
+    const corners = [
+      [m + 3, m + 3], [m + view.width - 3, m + 3],
+      [m + 3, m + view.height - 3], [m + view.width - 3, m + view.height - 3],
+    ];
+    const beam = [p.container.x - rt.x + fx * 50, p.container.y - rt.y + fy * 50];
+    const out = { corners: [], beam: null, rt: { x: rt.x, y: rt.y },
+      view: { x: view.x, y: view.y }, depth: rt.depth, margin: DUSK_MARGIN };
+    const read = (x, y) => new Promise((res) =>
+      rt.snapshotPixel(Math.round(x), Math.round(y), (c) => res(c)));
+    (async () => {
+      for (const [cx, cy] of corners) {
+        const c = await read(cx, cy);
+        out.corners.push({ a: c.alpha, r: c.red, b: c.blue });
+      }
+      const bc = await read(beam[0], beam[1]);
+      out.beam = { a: bc.alpha };
+      resolve(out);
+    })();
+  }));
+
+  // geometry: the veil tracks the camera's worldView with the margin slack
+  expect(Math.abs(veil.rt.x - (veil.view.x - veil.margin)),
+    'the veil tracks the camera view x').toBeLessThan(8);
+  expect(Math.abs(veil.rt.y - (veil.view.y - veil.margin)),
+    'the veil tracks the camera view y').toBeLessThan(8);
+  expect(veil.depth, 'the veil sits between smoke and crash flash').toBe(11.5);
+
+  // the shade: at least three corners carry the cool veil (~0.42 alpha ≈ 107)
+  const intact = veil.corners.filter((c) => c.a >= 90);
+  expect(intact.length, 'the corners carry the veil (traffic may graze one)')
+    .toBeGreaterThanOrEqual(3);
+  expect(intact.some((c) => c.b > c.r), 'the shade is cool blue, not warm')
+    .toBe(true);
+  expect(veil.corners.every((c) => c.a <= 150), 'nothing brighter than the veil')
+    .toBe(true);
+
+  // the hole: the beam point reads meaningfully darker than the intact shade
+  const maxCorner = Math.max(...veil.corners.map((c) => c.a));
+  expect(veil.beam.a, 'the headlight punches a hole in the veil')
+    .toBeLessThanOrEqual(maxCorner - 30);
+
   expect(errors, 'no page errors').toEqual([]);
 });

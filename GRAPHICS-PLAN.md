@@ -199,7 +199,7 @@ shimmer deferred: WobbleFX does not exist in Phaser 3.90.
 - 1P→2P: `layoutSplit()` is the single hook; cam2 is created there and
   never removed, so the vignette params refresh when it appears.
 
-### §41 — Lighting overhaul I: the dusk framework [planned]
+### §41 — Lighting overhaul I: the dusk framework [shipped]
 
 - Full-viewport darkness RenderTexture; lights punch holes in it
   (erase-blend radial textures). Static golden-hour dusk — authored
@@ -211,6 +211,51 @@ shimmer deferred: WobbleFX does not exist in Phaser 3.90.
   (cannon/crash), dance-floor light (the strobe actually lights the sand).
   Headlights cover players + AI + remotes → cap to the nearest N per
   viewport or fall back to player-only.
+
+Shipped (2026-12-16) — mechanics verified against the bundle and
+empirically before writing a line of game code:
+
+- **World-space RTs, one per seat**, fixed 800×560 (1P worst case:
+  worldView 640×400 + 2×80 margin; 2P clips the slack against its
+  viewport — fill overhead negligible, zoom constant so no resize
+  logic). Depth 11.5, between smoke (11) and crash flash (12): world +
+  cars + smoke darken, explosion flashes stay bright on top; HUD
+  (depth 100+, scrollFactor 0) is never covered. `scrollFactor(1)` +
+  per-frame `setPosition(worldView − margin)` — `batchGameObject`
+  places entries by their own x/y in RT-local space, so light placement
+  reduces to pure subtraction (world − rtTopLeft) and screen alignment
+  is automatic.
+- **Per-frame cycle:** `clear()` → one composite `fill(0x1e2740, 0.42)`
+  (stacking verified) → one batched `erase(entries)`. `erase()` = one
+  beginDraw→batchList→endDraw into the renderer's scratch RT (autoClear
+  per bind, no cross-frame accumulation), then a `dst *= 1 − src.a`
+  blit; in eraseMode `batchGameObject` skips per-entry `setBlendMode`,
+  so the renderer must already be on NORMAL blend. `batchList` does no
+  culling — off-screen beams clip at the FBO edge for free. Entries are
+  `make.image({ add: false })`; ~0.05 ms at 800×560 with 6 entries.
+- **Cone bake:** `dusk_cone` 256×256 inline canvas (danceGlow precedent),
+  apex at bottom-centre, origin (0.5, 1) so rotation pivots at the car;
+  layered-cone gradient passes (no `ctx.filter` dependency); rotation =
+  heading matches forward `(sin h, −cos h)` directly (screen-coords
+  rotation math verified). World scale 0.6 → ~150 px reach. Blob lights
+  reuse the `danceGlow` radial — zero new bakes; only entry alpha matters
+  for ERASE.
+- **Light selection:** locals always; traffic + `remotes.playerBoxes()`
+  + `remotes.aiBoxes()` bounds-filtered with reach slack, distance-sorted
+  to view centre, capped 10 cones/viewport (the ~12+ source constraint
+  above); blob pool 8 = dance strobe + ≤6 crash flashes.
+- **Timing:** `worldView` updates in `Camera.preRender()` (render pass,
+  after scene `update()`), so the RT rides the previous frame's view;
+  80 px margin covers the 0.25 s dt-clamp worst case (~65 px + lerp).
+  `updateDusk()` runs in the title early-return branch too — no pop-in
+  at GO.
+- **Lifecycle:** built by `syncPostFx()` (WebGL + DVFX + !built —
+  `?fx=off` allocates nothing); toggle hides only, never disposes. RT
+  textures/FBOs register in `glTextureWrappers`/`glFramebufferWrappers`,
+  so `contextRestoredHandler` recreates them — verified empirically that
+  an old RT keeps working after lose+restore, so no §33 rebuild hook is
+  needed. Cross-ignores register both ways (`layoutSplit()` and a late
+  `buildDusk()` when cam2 exists).
 
 ### §42 — Lighting overhaul II: town life [planned]
 
@@ -244,7 +289,9 @@ Art & car upgrades:
 - **Multi-angle car bakes** (M): re-bake the skap models with
   light-aware sides (needs `tools/bake-car-sprites.mjs` work); prerequisite
   for damage-state art.
-- **Headlight/taillight sprites** (S): prerequisite for the §41 cones.
+- **Taillight sprites** (S): headlights shipped with §41 as baked cones
+  (`dusk_cone`, erase-blended into the veil); the tail-glow half is the
+  leftover.
 
 Shader extensions (post-§40, WebGL-only):
 
