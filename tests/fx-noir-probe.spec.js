@@ -60,6 +60,18 @@
 //  20. Nightness fades every authored light: at noon the sign/fade alphas
 //      and the town erase-entry strengths all read 0; at the dusk hour
 //      they return to their authored values.
+//
+// §44 particle-bloom invariants (halo twins — renderer-agnostic, but the
+// pause wiring rides the same WebGL page):
+//  21. Flames + blast bursts own halo twins (the danceGlow radial, ADD):
+//      emitting fires core AND halo; the lazily cached per-colour flames
+//      get their twin on first use; the pause BLOOM button flips DVBLOOM
+//      only — label + localStorage + dark halos while the core keeps
+//      flying; toggling back resumes with nothing disposed.
+//  22. ?bloom=off boots dark: the halos never fire, the core is unaffected.
+//  23. The DVFX master switch gates the sub-switch: FX off hides the BLOOM
+//      button and silences the halos without touching DVBLOOM's own state;
+//      FX back on resumes them with no rebuild.
 const { test, expect } = require('@playwright/test');
 const { startDedicatedServer, stopDedicatedServer } = require('./dedicated-server');
 
@@ -898,6 +910,212 @@ test('§43: the day/night clock drives shade, veil and the town fade', async ({ 
     'dusk: the erase entries return to authored strength').toBe(true);
   expect(fade.dusk.signs.every((a) => a >= 0.30 && a <= 1.0),
     'dusk: the signs stay inside the flicker envelope').toBe(true);
+
+  expect(errors, 'no page errors').toEqual([]);
+});
+
+test('§44: the bloom halos ride their own pause toggle, live and reversible', async ({ page }) => {
+  const errors = [];
+  wireErrors(page, errors, 'bloom');
+  await joinGame(page, 'BloomNoir');
+
+  // boots on: the sub-switch exists, its button reads ON and is visible
+  // (FX is on by default), and the two static twins are attached
+  const boot = await page.evaluate(() => {
+    const s = window.dustValley.scene.scenes[0];
+    const btn = document.getElementById('pauseBloom');
+    return {
+      module: !!window.DVBLOOM,
+      enabled: DVBLOOM.enabled(),
+      label: btn ? btn.textContent : null,
+      hidden: btn ? btn.classList.contains('hidden') : null,
+      twins: (s.bloomTwins || []).length,
+      flameWrapped: s.flames && typeof s.flames.emitParticleAt === 'function',
+      depthMatch: (s.bloomTwins || []).every((t) => t.depth === 9),
+    };
+  });
+  expect(boot.module && boot.enabled, 'DVBLOOM boots on by default').toBe(true);
+  expect(boot.label, 'the button reads BLOOM: ON').toBe('BLOOM: ON');
+  expect(boot.hidden, '...and is visible while FX is on').toBe(false);
+  expect(boot.twins, 'flames + blastBurst each own a twin').toBe(2);
+  expect(boot.flameWrapped, 'the stock flame emitter is wrapped').toBe(true);
+  expect(boot.depthMatch, 'the halos ride at the flame depth').toBe(true);
+
+  // an emission fires the core particle AND its halo, one for one
+  const emit = await page.evaluate(() => {
+    const s = window.dustValley.scene.scenes[0];
+    const before = s.bloomTwins.map((t) => t.getAliveParticleCount());
+    const coreBefore = s.flames.getAliveParticleCount();
+    s.flames.emitParticleAt(100, 100, 3);
+    s.blastBurst.emitParticleAt(100, 100, 5);
+    return {
+      twinDelta: s.bloomTwins.map((t, i) => t.getAliveParticleCount() - before[i]),
+      coreDelta: s.flames.getAliveParticleCount() - coreBefore,
+    };
+  });
+  expect(emit.twinDelta, 'the flame halo mirrors its 3 and the blast its 5').toEqual([3, 5]);
+  expect(emit.coreDelta, '...the core still flies').toBe(3);
+
+  // the blast twin mirrors its own emission
+  const blast = await page.evaluate(() => {
+    const s = window.dustValley.scene.scenes[0];
+    const before = s.blastBurst && s.bloomTwins[1].getAliveParticleCount();
+    s.blastBurst.emitParticleAt(100, 100, 4);
+    return {
+      haloDelta: s.bloomTwins[1].getAliveParticleCount() - before,
+      coreDelta: s.blastBurst.getAliveParticleCount(),
+    };
+  });
+  expect(blast.haloDelta, 'the blast halo mirrors the burst').toBe(4);
+
+  // the cached per-colour path: first flameFor(color) grows a twin too
+  const cached = await page.evaluate(() => {
+    const s = window.dustValley.scene.scenes[0];
+    const twinsBefore = s.bloomTwins.length;
+    const em = s.flameFor(0xff0000);
+    const twinBefore = s.bloomTwins[s.bloomTwins.length - 1].getAliveParticleCount();
+    em.emitParticleAt(100, 100, 2);
+    return {
+      grown: s.bloomTwins.length - twinsBefore,
+      haloDelta: s.bloomTwins[s.bloomTwins.length - 1].getAliveParticleCount() - twinBefore,
+      cached: s.flameCache.has(0xff0000),
+    };
+  });
+  expect(cached.grown, 'the cached flame grows its own twin').toBe(1);
+  expect(cached.haloDelta, '...and it mirrors the emission').toBe(2);
+  expect(cached.cached).toBe(true);
+
+  // the pause button flips the sub-switch only: label, storage, dark halos,
+  // the core unaffected
+  await page.evaluate(() => document.getElementById('pauseBloom').click());
+  const off = await page.evaluate(() => {
+    const s = window.dustValley.scene.scenes[0];
+    let stored = null;
+    try { stored = localStorage.getItem('dv_bloom'); } catch { /* private mode */ }
+    const before = s.bloomTwins.map((t) => t.getAliveParticleCount());
+    const coreBefore = s.flames.getAliveParticleCount();
+    s.flames.emitParticleAt(100, 100, 3);
+    return {
+      enabled: DVBLOOM.enabled(),
+      label: document.getElementById('pauseBloom').textContent,
+      stored,
+      twinDelta: s.bloomTwins.map((t, i) => t.getAliveParticleCount() - before[i]),
+      coreDelta: s.flames.getAliveParticleCount() - coreBefore,
+      twins: s.bloomTwins.length,
+      fxStillOn: DVFX.enabled(),
+    };
+  });
+  expect(off.enabled, 'the sub-switch is off').toBe(false);
+  expect(off.label, 'the button reads BLOOM: OFF').toBe('BLOOM: OFF');
+  expect(off.stored, '...and the choice persists').toBe('off');
+  expect(off.twinDelta, 'the halos go dark').toEqual([0, 0, 0]);
+  expect(off.coreDelta, 'the core flames still fly').toBe(3);
+  expect(off.twins, 'nothing is disposed — the twins stay registered').toBe(3);
+  expect(off.fxStillOn, 'FX is untouched by the bloom toggle').toBe(true);
+
+  // toggling back resumes the halos on the same instances
+  await page.evaluate(() => document.getElementById('pauseBloom').click());
+  const on = await page.evaluate(() => {
+    const s = window.dustValley.scene.scenes[0];
+    const before = s.bloomTwins[0].getAliveParticleCount();
+    s.flames.emitParticleAt(100, 100, 2);
+    return {
+      enabled: DVBLOOM.enabled(),
+      label: document.getElementById('pauseBloom').textContent,
+      haloDelta: s.bloomTwins[0].getAliveParticleCount() - before,
+      twins: s.bloomTwins.length,
+    };
+  });
+  expect(on.enabled && on.label === 'BLOOM: ON', 'the sub-switch comes back on').toBe(true);
+  expect(on.haloDelta, 'the halos resume on the same instances').toBe(2);
+  expect(on.twins, '...and the count never grew or shrank').toBe(3);
+
+  expect(errors, 'no page errors').toEqual([]);
+});
+
+test('§44: ?bloom=off boots the halos dark', async ({ page }) => {
+  const errors = [];
+  wireErrors(page, errors, 'bloom-url');
+  // no join needed: create() wires the switch, the twins and the button
+  await page.goto(dedicated.base + '/?bloom=off');
+  await page.waitForFunction(
+    () => window.dustValley && window.dustValley.scene && window.dustValley.scene.scenes.length > 0,
+    null, { timeout: 30000 },
+  );
+  const state = await page.evaluate(() => {
+    const s = window.dustValley.scene.scenes[0];
+    const before = s.bloomTwins.map((t) => t.getAliveParticleCount());
+    const coreBefore = s.flames.getAliveParticleCount();
+    s.flames.emitParticleAt(100, 100, 3);
+    return {
+      enabled: DVBLOOM.enabled(),
+      fxOn: DVFX.enabled(),
+      label: document.getElementById('pauseBloom').textContent,
+      hidden: document.getElementById('pauseBloom').classList.contains('hidden'),
+      twins: s.bloomTwins.length,
+      twinDelta: s.bloomTwins.map((t, i) => t.getAliveParticleCount() - before[i]),
+      coreDelta: s.flames.getAliveParticleCount() - coreBefore,
+    };
+  });
+  expect(state.enabled, '?bloom=off wins over the default').toBe(false);
+  expect(state.fxOn, 'the FX master is untouched').toBe(true);
+  expect(state.label, 'the button still reads its state').toBe('BLOOM: OFF');
+  expect(state.hidden, '...and stays visible (FX is on)').toBe(false);
+  expect(state.twins, 'the twins still build — they are just gated').toBe(2);
+  expect(state.twinDelta, 'the halos never fire').toEqual([0, 0]);
+  expect(state.coreDelta, 'the core flames are unaffected').toBe(3);
+  expect(errors, 'no page errors').toEqual([]);
+});
+
+test('§44: the DVFX master switch gates the bloom sub-switch', async ({ page }) => {
+  const errors = [];
+  wireErrors(page, errors, 'bloom-gate');
+  await joinGame(page, 'BloomGate');
+
+  // FX off: the BLOOM button hides, the halos go dark even though DVBLOOM
+  // is still on, and the core keeps flying
+  const gated = await page.evaluate(() => {
+    document.getElementById('pauseFx').click();
+    const s = window.dustValley.scene.scenes[0];
+    const btn = document.getElementById('pauseBloom');
+    const before = s.bloomTwins.map((t) => t.getAliveParticleCount());
+    const coreBefore = s.flames.getAliveParticleCount();
+    s.flames.emitParticleAt(100, 100, 3);
+    return {
+      fxOn: DVFX.enabled(),
+      bloomOn: DVBLOOM.enabled(),
+      hidden: btn.classList.contains('hidden'),
+      twinDelta: s.bloomTwins.map((t, i) => t.getAliveParticleCount() - before[i]),
+      coreDelta: s.flames.getAliveParticleCount() - coreBefore,
+    };
+  });
+  expect(gated.fxOn, 'FX is off').toBe(false);
+  expect(gated.bloomOn, 'the sub-switch keeps its own state').toBe(true);
+  expect(gated.hidden, 'the BLOOM button hides with the master').toBe(true);
+  expect(gated.twinDelta, 'the halos are silent').toEqual([0, 0]);
+  expect(gated.coreDelta, 'the core flames still fly').toBe(3);
+
+  // FX back on: the button returns and the halos resume — no rebuild, the
+  // bloom switch was never touched
+  const resumed = await page.evaluate(() => {
+    document.getElementById('pauseFx').click();
+    const s = window.dustValley.scene.scenes[0];
+    const btn = document.getElementById('pauseBloom');
+    const before = s.bloomTwins[0].getAliveParticleCount();
+    s.flames.emitParticleAt(100, 100, 2);
+    return {
+      hidden: btn.classList.contains('hidden'),
+      label: btn.textContent,
+      bloomOn: DVBLOOM.enabled(),
+      haloDelta: s.bloomTwins[0].getAliveParticleCount() - before,
+      twins: s.bloomTwins.length,
+    };
+  });
+  expect(resumed.hidden, 'the button returns with the master').toBe(false);
+  expect(resumed.label, '...still reading its own state').toBe('BLOOM: ON');
+  expect(resumed.bloomOn, 'the sub-switch was never touched').toBe(true);
+  expect(resumed.haloDelta, 'the halos resume with no rebuild').toBe(2);
+  expect(resumed.twins, 'nothing grew or shrank').toBe(2);
 
   expect(errors, 'no page errors').toEqual([]);
 });

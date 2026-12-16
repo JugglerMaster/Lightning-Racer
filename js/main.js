@@ -1245,13 +1245,68 @@ class DustValleyScene extends Phaser.Scene {
       quantity: 1,
       frequency: -1,
     });
+
+    // §44 particle bloom: paired "halo twin" emitters. A true bloom pass is
+    // off the table — emitter-level post FX leaks an FBO push when the
+    // emitter idles (§40 research, still true in Phaser 3.90), and a
+    // scene-level luminance threshold would catch the near-white road lines
+    // (0xe9e7de ≈ 0.90 luma) as readily as the flames. So the glow is
+    // authored instead: every flame/blast emission also fires a soft radial
+    // halo — the danceGlow gradient, ADD-blended, bigger, slower and
+    // fainter than its core. Zero FBOs, zero pipelines, zero idle cost
+    // (an idle emitter is free), and it works under both renderers, the
+    // same technique as §42's baked sign halos. The wrapper sits on
+    // emitParticleAt, so every call site — local, AI, the plasma trail and
+    // the net crash relays — gets the twin for free; the DVBLOOM/DVFX
+    // check runs at emit time, so the pause-menu toggles are live with no
+    // rebuild and nothing is ever disposed.
+    const haloConfig = (tints) => ({
+      lifespan: 320,
+      speed: { min: 10, max: 45 },
+      angle: { min: 0, max: 360 },
+      scale: { start: 0.18, end: 0 },
+      alpha: { start: 0.4, end: 0 },
+      tint: tints,
+      blendMode: 'ADD',
+      quantity: 1,
+      frequency: -1,
+    });
+    const blastHaloConfig = {
+      lifespan: 560,
+      speed: { min: 20, max: 80 },
+      angle: { min: 0, max: 360 },
+      scale: { start: 0.28, end: 0 },
+      alpha: { start: 0.45, end: 0 },
+      tint: [0xffd24a, 0xffa03a, 0xff5a2a],
+      blendMode: 'ADD',
+      quantity: 1,
+      frequency: -1,
+    };
+    this.bloomTwins = [];
+    const bloomOn = () => !!(window.DVBLOOM && DVBLOOM.enabled()
+      && window.DVFX && DVFX.enabled());
+    const addHaloTwin = (emitter, cfg) => {
+      const twin = this.add.particles(0, 0, 'danceGlow', cfg).setDepth(emitter.depth);
+      this.bloomTwins.push(twin);
+      const base = emitter.emitParticleAt;
+      emitter.emitParticleAt = function (x, y, count) {
+        const particle = base.call(emitter, x, y, count);
+        if (bloomOn()) twin.emitParticleAt(x, y, count);
+        return particle;
+      };
+      return twin;
+    };
+
     this.flames = this.add.particles(0, 0, 'dust', flameConfig([0xffa03a, 0xff6a2a, 0xd43f2f])).setDepth(9);
+    addHaloTwin(this.flames, haloConfig([0xffa03a, 0xff6a2a, 0xd43f2f]));
     this.flameCache = new Map();
     this.flameFor = (color) => {
       if (!color) return this.flames;
       let emitter = this.flameCache.get(color);
       if (!emitter) {
-        emitter = this.add.particles(0, 0, 'dust', flameConfig(flameTints(color))).setDepth(9);
+        const tints = flameTints(color);
+        emitter = this.add.particles(0, 0, 'dust', flameConfig(tints)).setDepth(9);
+        addHaloTwin(emitter, haloConfig(tints));
         this.flameCache.set(color, emitter);
       }
       return emitter;
@@ -1296,6 +1351,9 @@ class DustValleyScene extends Phaser.Scene {
       quantity: 1,
       frequency: -1,
     }).setDepth(9);
+    // §44: the blast gets its own wider halo (the flame twin above covers
+    // the plasma trail and the explosion's flame burst)
+    addHaloTwin(this.blastBurst, blastHaloConfig);
 
     // gust surge (§7): pale lavender wind streaks fanning out ahead of
     // Sparkle while the 0.4 s ability window is up
@@ -1379,12 +1437,30 @@ class DustValleyScene extends Phaser.Scene {
     // syncPostFx builds/gates the §40 shader stack.
     if (window.DVFX) {
       const pauseFx = document.getElementById('pauseFx');
+      const pauseBloom = document.getElementById('pauseBloom');
       const syncFxBtn = () => {
         if (pauseFx) pauseFx.textContent = DVFX.enabled() ? 'FX: ON' : 'FX: OFF';
       };
+      // §44: bloom is a sub-switch of the FX master — its button only
+      // exists while FX is on, and the halo emitters consult both at emit
+      // time, so flipping FX off silences the bloom without touching the
+      // bloom switch's own stored state (and flipping FX back on resumes
+      // it with no rebuild)
+      const syncBloomBtn = () => {
+        if (!pauseBloom || !window.DVBLOOM) return;
+        pauseBloom.classList.toggle('hidden', !DVFX.enabled());
+        pauseBloom.textContent = DVBLOOM.enabled() ? 'BLOOM: ON' : 'BLOOM: OFF';
+      };
       syncFxBtn();
+      if (window.DVBLOOM) {
+        syncBloomBtn();
+        if (pauseBloom) pauseBloom.addEventListener('click', () => DVBLOOM.toggle());
+        DVBLOOM.onChange(syncBloomBtn);
+      }
       if (pauseFx) pauseFx.addEventListener('click', () => DVFX.toggle());
-      DVFX.onChange((on) => { this.applyFx(on); this.syncPostFx(); syncFxBtn(); });
+      DVFX.onChange((on) => {
+        this.applyFx(on); this.syncPostFx(); syncFxBtn(); syncBloomBtn();
+      });
       this.applyFx();
     }
 

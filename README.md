@@ -208,14 +208,19 @@ reachable via the fountain plaza menu.
   cools the sand, noon clears it, dusk settles the reference shade back
   in, and the town's neon, lamps and doorway spills fade up with the
   dark. Pause freezes the sky with the race.
+- **Particle bloom** — the pause-menu **BLOOM** button (or `?bloom=off`)
+  adds a soft light-bleed to the boost flames and cannon blasts: every
+  spark also throws a faint additive halo that lingers a beat longer
+  than the spark. No render targets, no shader pass — the pixel art stays
+  exactly as crisp as you left it.
 - **WebGL required** — the game renders with WebGL; a browser that can't
   provide it gets a styled boot notice instead of a broken canvas.
 - **FX toggle** — the pause-menu **FX** button (or `?fx=off` in the URL)
   drops the atmosphere layer — raked shadows, tumbleweeds, wind dust,
   exhaust puffs, speed lines, crash sparks, neon signs and streetlamps —
-  and the whole post-FX stack (grade, vignette, glow, dusk veil), for
-  low-end machines. The baked world wear stays; your choice is remembered
-  between visits.
+  and the whole post-FX stack (grade, vignette, glow, dusk veil), and
+  hides the **BLOOM** sub-toggle — for low-end machines. The baked world
+  wear stays; your choice is remembered between visits.
 
 ### Multiplayer
 

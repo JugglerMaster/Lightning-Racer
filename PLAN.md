@@ -3249,6 +3249,63 @@ shipped.
 
 ---
 
+## 44. Particle bloom `[x]`
+
+The backlog item §40 deferred ("true particle bloom") lands as authored
+halos rather than a shader pass. The GRAPHICS-PLAN spec asked for a glow
+that reads as light; the §40 research ruled out every post-FX route (and
+was re-verified against the Phaser 3.90 source before this landed), so
+§44 ships the glow as a second particle layer instead.
+
+### What changed
+
+- **No post-FX, by design.** Two blockers: (1) emitter-level pipelines
+  leak an FBO push whenever the emitter idles or leaves the camera —
+  `ParticleEmitter.renderWebGL` early-returns after `preBatch` without
+  the matching `postBatch` (still true in 3.90, and the per-colour flame
+  cache would multiply the cost); (2) a scene-level luminance-threshold
+  pass cannot separate the flames from the world — the road's edge lines
+  are 0xe9e7de (~0.90 luma), as bright as the hottest whitened flame core
+  and brighter than everything else on the map, so a threshold that
+  catches the flames also catches every line, and a threshold high enough
+  to spare the lines misses the flames.
+- **Halo twins.** `scene.flames`, every cached `flameFor(color)` emitter
+  and `scene.blastBurst` each own a twin emitter on the `danceGlow`
+  radial (the §14 fountain texture, reused — no new asset): ADD-blended,
+  at the source's depth, ~3.5× the core's footprint, slower and fainter
+  (flame: 320 ms / alpha 0.4; blast: 560 ms / alpha 0.45) so the glow
+  lingers a beat longer than the spark it wraps.
+- **The wrapper sits on `emitParticleAt`.** Every call site — local boost,
+  plasma trail, explosion, the net crash relays — gets the twin for free
+  with zero edits outside `create()`. The `DVBLOOM && DVFX` check runs at
+  emit time, so the pause toggles are live, nothing is ever built or
+  disposed, and an idle emitter costs nothing (the §39 idle-emitter fact).
+- **DVBLOOM, a sub-switch of DVFX.** Same three inputs as §39's switch
+  (js/fx.js grew a shared `makeFxSwitch`: localStorage `dv_bloom`,
+  `?bloom=off|on`, the pause **BLOOM** button). The button hides while
+  FX is off and the halos consult both switches, so FX off silences the
+  bloom without touching the bloom switch's stored state — and flipping
+  FX back on resumes it with no rebuild.
+- **Renderer-agnostic.** ADD blends and canvas textures work under
+  Canvas2D like §42's baked halos; no WebGL gate, no render targets.
+
+### Verified
+
+- `tests/fx-noir-probe.spec.js` grew from nine tests to twelve: the
+  twins build and mirror emissions one-for-one (flames, blast and the
+  lazy per-colour path), the pause button flips only DVBLOOM (label,
+  `dv_bloom` storage, dark halos with the core still flying),
+  `?bloom=off` boots dark, and the DVFX master hides the button and
+  silences the halos without touching the sub-switch.
+- Full suite green (103 tests; see AGENT_NOTES.md canary for wall time).
+- Screenshot check: the night burst carries a soft warm skirt with the
+  bloom on and crisp pixel sparks with it off; at noon the sand and the
+  road lines stay untouched — the glow exists only where a particle was
+  emitted.
+- `node --check js/main.js js/fx.js` + the probe spec: clean.
+
+---
+
 ## Build order
 
 1. ~~**0.1 boost**~~ — done (verified: browser probes + user driving test)
@@ -3319,6 +3376,10 @@ shipped.
 30. ~~**43 day/night cycle**~~ — done (12-minute ambient clock, shade
     keyframes through the dusk reference, nightness fade for the whole
     town layer, midday veil hide; probe 9/9)
+31. ~~**44 particle bloom**~~ — done (paired additive halo twins on the
+    flames + blast bursts, wrapped on `emitParticleAt`; DVBLOOM sub-switch
+    of DVFX with its own pause button + `?bloom=off`; zero FBOs, zero
+    pipelines; probe 12/12)
 
 ## Verification checklist (per feature)
 

@@ -282,6 +282,20 @@ empirically before writing a line of game code:
   filling it. No sun/shadow rotation, no sand tint: the shade carries
   the hue shift, the lamp fade carries half the cycle on Canvas2D.
 
+### §44 — Particle bloom [shipped]
+
+- The deferred "true bloom" from §40's research.
+- **Shipped (see PLAN.md §44):** not a shader pass — a second particle
+  layer. Emitter-level post FX leaks FBO pushes when emitters idle (the
+  §40 finding, re-verified against 3.90), and a scene-level luminance
+  threshold cannot separate the flames from the near-white road lines
+  (0xe9e7de ≈ 0.90 luma). So every flame/blast emission also fires a
+  soft additive halo twin on the danceGlow radial — bigger, slower,
+  fainter — wrapped on `emitParticleAt` so every call site gets it for
+  free. Zero FBOs, zero pipelines, zero idle cost, both renderers, and an
+  own pause toggle (`BLOOM` / `?bloom=off` / localStorage `dv_bloom`)
+  wired as a sub-switch of the DVFX master.
+
 ## Backlog — upgrades not elected yet
 
 World improvements:
@@ -311,10 +325,13 @@ Art & car upgrades:
 
 Shader extensions (post-§40, WebGL-only):
 
-- **True particle bloom** (M): deferred from §40 — emitter-level post FX
-  leaks FBO pushes when emitters idle (see §40 research), so flames/blast
-  bursts keep their additive-particle look. Needs a scene-level bloom pass
-  or a fixed-cost always-on particle pipeline to land safely.
+- ~~**True particle bloom** (M)~~ — **shipped as §44** (see PLAN.md §44):
+  not a shader pass — emitter-level post FX leaks FBO pushes when emitters
+  idle (§40 research, re-verified against 3.90) and a scene-level
+  luminance threshold cannot separate the flames from the near-white road
+  lines (0xe9e7de ≈ 0.90 luma). Flames and blast bursts now throw paired
+  additive halo twins instead: zero FBOs, zero pipelines, zero idle cost,
+  both renderers, own pause toggle.
 - **Chromatic aberration at top speed** (S): subtle, speed-gated.
 - **Screen-space heat shimmer** (M): mask-driven refraction over asphalt.
   §40's original WobbleFX plan is dead — no such pipeline exists in Phaser

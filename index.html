@@ -836,9 +836,11 @@
     #pauseButtons {
       position: fixed; left: 50%; top: 72%; transform: translateX(-50%);
       z-index: 25;
-      display: flex; gap: 10px;
+      display: flex; flex-wrap: wrap; justify-content: center; gap: 10px;
     }
     #pauseButtons.hidden { display: none; }
+    /* §44: the bloom sub-switch hides with the FX master switch */
+    #pauseBloom.hidden { display: none; }
     #pauseButtons button {
       padding: 10px 24px;
       font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
@@ -984,6 +986,7 @@
     <button id="pauseResume" type="button">RESUME</button>
     <button id="pauseControls" type="button">CONTROLS</button>
     <button id="pauseFx" type="button">FX: ON</button>
+    <button id="pauseBloom" type="button">BLOOM: ON</button>
     <button id="pauseMenu" type="button">EXIT TO MENU</button>
   </div>
 
