@@ -18,6 +18,13 @@
 // and after the window expires:
 //   - phase is clear and the same two overlaps resolve (pushed out)
 // The rival holds a brake pulse so it sits still while the window runs.
+//
+// The second test covers the §38 phase-through window: from the race mode
+// message (stage) through the countdown until GO, seats and traffic phase
+// through everything (no contact resolution at all) while a real AI impact
+// still relays a hit — AI roams the grid while players wait to start, and
+// being run into must still hurt. A STOP during the window must zero the
+// client's armed grace (onNetModeEnd).
 const { test, expect } = require('@playwright/test');
 const { startDedicatedServer, stopDedicatedServer } = require('./dedicated-server');
 
@@ -213,6 +220,187 @@ test('race-start grace: phase through the dynamic world, walls stay solid', asyn
   expect(sep.bx, 'the rival is still visible').not.toBeNull();
   expect(Math.hypot(sep.x - sep.bx, sep.y - sep.by),
     'the seats separate after grace').toBeGreaterThan(20);
+
+  expect(errors, 'no page errors').toEqual([]);
+});
+
+test('phase-through window: seats and traffic phase until GO, AI damage still lands', async ({ page, context }) => {
+  const rival = await context.newPage();
+  const errors = [];
+  const wire = (tag, p) => {
+    p.on('pageerror', (e) => errors.push(`${tag} pageerror: ${e.message}`));
+    p.on('console', (m) => {
+      if (m.type() === 'error' && !m.text().includes('favicon')) errors.push(`${tag} console: ${m.text()}`);
+    });
+  };
+  wire('host', page);
+  wire('rival', rival);
+
+  // ---- join both tabs (staggered: two handshakes at once flake) ----
+  await joinGame(page, 'PhHost');
+  await joinGame(rival, 'PhRival');
+  for (const p of [page, rival]) {
+    await p.waitForFunction(
+      () => window.dustValley.scene.scenes[0].remotes.playerCount === 1,
+      null, { timeout: 60000 },
+    );
+  }
+
+  // ---- clear a mode inherited from the previous test ----
+  // (a race left running by test 1 keeps the room in mode=race; START is
+  // refused while a mode runs, server- and client-side — STOP it first)
+  await placeCar(page, 1600, 1200);
+  await page.waitForTimeout(300);
+  const inherited = await page.evaluate(() => {
+    const s = window.dustValley.scene.scenes[0];
+    return !!(s.modeInfo && s.modeInfo.kind === 'race');
+  });
+  if (inherited) {
+    await page.waitForFunction(
+      () => window.dustValley.scene.scenes[0].locals[0].fmOpen,
+      null, { timeout: 5000 },
+    );
+    await page.evaluate(() => {
+      DustKeys.setVirtual(0, 'car3', true);
+      DustKeys.setVirtual(0, 'car3', false);
+    });
+    await page.waitForFunction(
+      () => !window.dustValley.scene.scenes[0].modeInfo,
+      null, { timeout: 10000 },
+    );
+  }
+
+  // ---- install wire counters (after the cars are parked, so any free-roam
+  // shoves from the setup overlaps never pollute the window counts) ----
+  await placeCar(page, 1600, 1200);
+  await placeCar(rival, 1620, 1220);
+  await page.waitForTimeout(300);
+  await page.evaluate(() => {
+    const s = window.dustValley.scene.scenes[0];
+    s.__bumps = 0;
+    s.__hits = 0;
+    s.locals[0].net.on('bump', () => { s.__bumps++; });
+    s.locals[0].net.on('hit', () => { s.__hits++; });
+  });
+
+  // ---- start RACE through the fountain menu (key 1 = race) ----
+  await page.waitForFunction(
+    () => window.dustValley.scene.scenes[0].locals[0].fmOpen,
+    null, { timeout: 5000 },
+  );
+  await page.evaluate(() => {
+    DustKeys.setVirtual(0, 'car1', true);
+    DustKeys.setVirtual(0, 'car1', false);
+  });
+  for (const p of [page, rival]) {
+    await p.waitForFunction(
+      () => {
+        const s = window.dustValley.scene.scenes[0];
+        return !!(s.modeInfo && s.modeInfo.kind === 'race' && s.modeInfo.phase === 'stage');
+      },
+      null, { timeout: 40000 },
+    );
+  }
+
+  // ---- the client mirror arms the long window on both seats ----
+  const armed = await graceState(page);
+  expect(armed.grace, 'stage arms the phase-through grace').toBeGreaterThan(20);
+  expect(armed.phase, 'the host seat phases during stage').toBe(true);
+  const rivalArmed = await rival.evaluate(() => {
+    const p = window.dustValley.scene.scenes[0].locals[0].player;
+    return { grace: p.startGrace, phase: !!p.phase };
+  });
+  expect(rivalArmed.grace, 'the rival seat phases too').toBeGreaterThan(20);
+  expect(rivalArmed.phase, 'the rival phases during stage').toBe(true);
+
+  // ---- seats overlap during the window: no contact resolution at all ----
+  // (the server skips the seat loop entirely and the client's self-push is
+  // phase-gated — every bump source in resolve_contacts is switched off, so
+  // the counter must stay at zero no matter how the cars move)
+  const rivalPos = await rival.evaluate(() => {
+    const p = window.dustValley.scene.scenes[0].locals[0].player;
+    return { x: p.container.x, y: p.container.y };
+  });
+  await placeCar(page, rivalPos.x, rivalPos.y);
+  await page.waitForTimeout(350);
+  const mid = await page.evaluate(() => {
+    const s = window.dustValley.scene.scenes[0];
+    return { bumps: s.__bumps, grace: s.locals[0].player.startGrace };
+  });
+  expect(mid.grace, 'still inside the window at the seat-overlap check').toBeGreaterThan(0);
+  expect(mid.bumps, 'no bump relay while the seats overlap in the window').toBe(0);
+
+  // ---- AI damage: ram a roaming AI car during the window ----
+  // (release the host's convoy driver so the reported velocity is the probe's;
+  //  the AI rides at most 280 px/s at the default 80% pace, so closing speed
+  //  from a 420 px/s approach clears the 80 px/s hit gate either way)
+  await page.evaluate(() => {
+    window.dustValley.scene.scenes[0].disarmStaging(
+      window.dustValley.scene.scenes[0].locals[0],
+    );
+  });
+  let hits = 0;
+  for (let i = 0; i < 10 && hits === 0; i++) {
+    const target = await page.evaluate(() => {
+      const s = window.dustValley.scene.scenes[0];
+      const boxes = s.remotes.aiBoxes();
+      if (!boxes.length) return null;
+      const p = s.locals[0].player;
+      let best = boxes[0];
+      let bd = Infinity;
+      for (const b of boxes) {
+        const d = Math.hypot(b.x - p.container.x, b.y - p.container.y);
+        if (d < bd) { bd = d; best = b; }
+      }
+      return best;
+    });
+    expect(target, 'the room has AI traffic').toBeTruthy();
+    await page.evaluate((b) => {
+      const p = window.dustValley.scene.scenes[0].locals[0].player;
+      p.container.x = b.x - 26;
+      p.container.y = b.y;
+      p.heading = 0;
+      p.vx = 420;
+      p.vy = 0;
+    }, target);
+    await page.waitForTimeout(280);
+    hits = await page.evaluate(() => window.dustValley.scene.scenes[0].__hits);
+  }
+  expect(hits, 'an AI impact relays a hit during the window').toBeGreaterThan(0);
+
+  // ---- the whole window stayed bump-free (the damage-only pass never bumps)
+  const windowWire = await page.evaluate(() => {
+    const s = window.dustValley.scene.scenes[0];
+    return { bumps: s.__bumps, phase: !!s.locals[0].player.phase };
+  });
+  expect(windowWire.bumps, 'no bump relay for the whole window').toBe(0);
+  expect(windowWire.phase, 'still phasing while the window runs').toBe(true);
+
+  // ---- STOP during the window: the armed grace is zeroed on both seats ----
+  await placeCar(page, 1600, 1200);
+  await page.waitForTimeout(300);
+  await page.waitForFunction(
+    () => window.dustValley.scene.scenes[0].locals[0].fmOpen,
+    null, { timeout: 8000 },
+  );
+  await page.evaluate(() => {
+    DustKeys.setVirtual(0, 'car3', true);
+    DustKeys.setVirtual(0, 'car3', false);
+  });
+  await page.waitForFunction(
+    () => !window.dustValley.scene.scenes[0].modeInfo,
+    null, { timeout: 10000 },
+  );
+  await page.waitForTimeout(250);
+  const stopped = await graceState(page);
+  expect(stopped.grace, 'STOP zeroes the armed grace').toBe(0);
+  expect(stopped.phase, 'phase clears when the mode ends before GO').toBe(false);
+  const rivalStopped = await rival.evaluate(() => {
+    const p = window.dustValley.scene.scenes[0].locals[0].player;
+    return { grace: p.startGrace, phase: !!p.phase };
+  });
+  expect(rivalStopped.grace, 'the rival seat is zeroed too').toBe(0);
+  expect(rivalStopped.phase, 'the rival seat is solid too').toBe(false);
 
   expect(errors, 'no page errors').toEqual([]);
 });

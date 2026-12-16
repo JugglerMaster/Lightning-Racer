@@ -1255,6 +1255,17 @@ class DustValleyScene extends Phaser.Scene {
       this.tagIt = null;
       this.raceResults = null;
       renderRaceResults(this);
+      // §38 phase-through: stage and countdown cars drive through everything
+      // dynamic until GO — the server skips seat-vs-seat contacts and runs a
+      // damage-only seat-vs-AI pass for the same window. The 'racing' phase
+      // arrives right after 'go' and must not touch startGrace here: that is
+      // onNetGo's to set (the short post-GO grace), and onNetModeEnd zeroes
+      // it if the mode ends before GO.
+      for (const local of this.locals) {
+        if (msg.phase === 'stage' || msg.phase === 'countdown') {
+          local.player.startGrace = STAGE_PHASE_GRACE;
+        }
+      }
       // staging slots arrive in the 'stage' message that follows; phase
       // changes here must not disturb the armed convoy drivers
     } else if (msg.mode === 'dance') {
@@ -1384,6 +1395,9 @@ class DustValleyScene extends Phaser.Scene {
     for (const local of this.locals) {
       this.disarmStaging(local);
       local.raceTrack = null;
+      // §38: a mode that ended before GO (STOP during stage/countdown) must
+      // not leave the phase-through window armed — the cars are solid again
+      local.player.startGrace = 0;
     }
     renderRaceResults(this);
     this.updateGateFx();
@@ -1857,8 +1871,14 @@ class DustValleyScene extends Phaser.Scene {
       }
       const convoy = this.modeInfo.phase === 'stage' || this.modeInfo.phase === 'countdown';
       for (const l of this.locals) {
-        if (convoy) this.armStaging(l);
-        else this.disarmStaging(l);
+        if (convoy) {
+          this.armStaging(l);
+          // §38: a joiner during stage/countdown is inside the phase-through
+          // window too — arm the same long grace the mode message sets
+          l.player.startGrace = STAGE_PHASE_GRACE;
+        } else {
+          this.disarmStaging(l);
+        }
       }
     } else if (msg.mode === 'dance') {
       // §14: joining mid-party picks up the flag and starts the disco loop

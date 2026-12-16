@@ -120,6 +120,17 @@ const CHARGE_GRACE = 0.2;
 // grid apart while it scatters. Set per seat in main.js onNetGo.
 const START_GRACE = 2.0;
 
+// §38 phase-through: from the race mode message (stage) through the
+// countdown until GO every car drives through everything dynamic — the grid
+// packs in, traffic roams, nobody is shoved until GO. The server mirrors the
+// window: server.py resolve_contacts skips seat-vs-seat contacts and runs a
+// damage-only seat-vs-AI pass for the same phase range. Stage + countdown run
+// at most STAGE_TIMEOUT + COUNTDOWN_STEP*3 ≈ 23 s; the margin covers it. Set
+// per seat in main.js onNetMode (and onNetWelcome for a mid-stage joiner);
+// onNetGo swaps it for the short START_GRACE at GO, onNetModeEnd zeroes it if
+// the mode ends before GO.
+const STAGE_PHASE_GRACE = 30.0;
+
 // FLIGHT (§9, Blaze): the arc has to read as a real escape — a flyer cuts
 // clean air (no rolling drag), takes no terrain or damage tax, and outruns
 // road driving by 30% (user-locked 2026-12-10: flight must feel meaningfully

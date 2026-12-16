@@ -2845,6 +2845,65 @@ keys.
 
 ---
 
+## 38. Phase-through until GO — the grid packs in without a grind `[x]`
+
+User ask (2026-12-15): "when race mode starts, all cars drive through
+things and that stays until the race starts. AI cars can still damage
+players waiting to start." The §30 grace covers the 2 s after GO; this
+extends phasing backwards across the whole pre-race window — from the
+race mode message (stage) through the countdown until GO. Players wait at
+the grid while traffic roams the map, so the cars must not shove each
+other (the grid packs in) and must not shove traffic either — but a real
+impact from roaming AI has to still hurt.
+
+### What changed
+
+- **Server (`resolve_contacts`):** a `phase_window` flag — race mode in
+  stage or countdown phase — switches the contact solver:
+  - **seat vs seat:** skipped entirely via `pairable = () if phase_window
+    else players` — the pair loop is the only seat-vs-seat contact
+    authority online, so an empty list is the whole skip. No push, no
+    impulse, no bump/hit relay, no Boulder spin (tag arbitration lives
+    outside this mode).
+  - **seat vs AI:** a damage-only pass replaces the solid one. Closing
+    speed is measured along the same MTV contact normal as the solid pass
+    (with the relative-speed floor), and a real impact (`impact_speed >
+    80`, `hit_ready` cooldown) fires exactly the post-GO damage: the hit
+    relay to the seat, the AI's damage bump and cruise recompute, and the
+    crash broadcast — then `continue`s before any push-out, impulse, bump
+    relay or spin. It applies to every player, charging Boulder included:
+    everything phases during the window, damage still lands. (Phasing
+    players — silk/flight — keep their existing early-continue, no damage
+    either way.)
+- **Client mirror (`js/cars.js`, `js/main.js`):** new `STAGE_PHASE_GRACE
+  = 30.0` beside `START_GRACE`. Stage + countdown run at most
+  STAGE_TIMEOUT (20 s) + COUNTDOWN_STEP × 3 ≈ 23 s; the margin covers it.
+  - `onNetMode` arms it for every seat when the race message carries
+    phase stage/countdown. The `racing` phase arrives right after `go` and
+    deliberately does NOT touch `startGrace` here — that is `onNetGo`'s
+    short post-GO grace to set.
+  - `onNetWelcome` arms it for a joiner who lands mid-stage/countdown (the
+    `convoy` flag), leaving `startGrace` alone otherwise.
+  - `onNetModeEnd` zeroes it for all locals — a STOP during
+    stage/countdown must not leave the window armed; the cars are solid
+    again.
+- Both layers carry the same window as §30's grace does: client folds it
+  into `player.phase` (push gates), server skips contact resolution.
+
+### Verified
+
+- `tests/start-grace-probe.spec.js` (:8248) grew the window test: stage
+  arms >20 s of grace on both seats; overlapping the rival seat during the
+  window relays zero bumps (every bump source in `resolve_contacts` is
+  switched off); disarming the convoy driver and ramming a roaming AI at
+  420 px/s (worst-case closing speed 140 vs the 80 gate — AI tops out at
+  280 on the default 80% pace) relays a hit; the whole window stays
+  bump-free while `phase` holds; STOP during the window zeroes the armed
+  grace and clears `phase` on both seats.
+- `python -m py_compile server.py`, `node --check` on cars/main: clean.
+
+---
+
 ## Build order
 
 1. ~~**0.1 boost**~~ — done (verified: browser probes + user driving test)

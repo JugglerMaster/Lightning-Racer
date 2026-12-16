@@ -188,6 +188,9 @@ RACE_RESULT_HOLD = 6.0  # seconds the results stay up before free roam
 # js/cars.js (the client phases for the same window). go_at is only set by
 # a race GO, so tag / dance / free roam never see the grace. Static world
 # contact (walls, buildings, the fountain) is client-side and unaffected.
+# §38 extends the same phase-through BACKWARD from GO: from the race mode
+# message (stage) through the countdown nobody is shoved either — see the
+# phase-through window gate at the top of resolve_contacts.
 START_GRACE = 2.0
 # Traffic pace knob (§35): ai_speed_pct is a percentage of the FASTEST player
 # car's top speed (AI_SPEED_REF — the Comet at 350 px/s), NOT of each AI's own
@@ -3218,10 +3221,28 @@ class Game:
         # client mirrors the phase-through via its own START_GRACE)
         if self.go_at > 0.0 and now - self.go_at < START_GRACE:
             return
+        # §38 phase-through window: from the race mode message (stage) through
+        # the countdown until GO, nobody is shoved — cars drive through each
+        # other and through roaming traffic while the grid packs in. The
+        # client mirrors the window (js/main.js onNetMode arms
+        # STAGE_PHASE_GRACE, js/cars.js). Two carve-outs:
+        #   - seat vs seat is skipped entirely: no push, no impulse, no
+        #     bump/hit/spin relay (tag arbitration lives outside this mode)
+        #   - seat vs AI keeps a damage-only pass below: the hit relay, the AI
+        #     damage and the crash broadcast still fire, because AI roams
+        #     freely while players wait at the grid and being run into must
+        #     still hurt — but no push-out, no impulse, no bump, no spin.
+        phase_window = (
+            self.mode == "race"
+            and self.mode_phase in ("stage", "countdown")
+        )
         players = self.joined_players()
 
-        # player <-> player
-        for index, first in enumerate(players):
+        # player <-> player (§38: skipped entirely during the phase window —
+        # the pair loop below is the only seat-vs-seat contact authority
+        # online, so an empty pair list is the whole skip)
+        pairable = () if phase_window else players
+        for index, first in enumerate(pairable):
             for second in players[index + 1:]:
                 dx = second.x - first.x
                 dy = second.y - first.y
@@ -3369,6 +3390,33 @@ class Game:
                 ux = -mtv[0] / depth
                 uy = -mtv[1] / depth
                 push = depth / 2
+                if phase_window:
+                    # §38 damage-only pass: the seat and the AI phase through
+                    # each other — no push-out, no impulse, no bump relay, no
+                    # Boulder spin — but a real impact still lands exactly as
+                    # it would after GO: the hit relay fires, the AI takes its
+                    # damage and the crash broadcast plays. Closing speed is
+                    # measured along the same contact normal as the solid pass.
+                    closing = -((player.vx - ai["vx"]) * ux + (player.vy - ai["vy"]) * uy)
+                    relative = math.hypot(player.vx - ai["vx"], player.vy - ai["vy"])
+                    impact_speed = max(closing, relative * 0.35)
+                    if impact_speed > 80 and now >= player.hit_ready:
+                        player.hit_ready = now + 0.5
+                        # contact point: the midpoint of the two boxes, matching
+                        # the solid pass below
+                        cx = (player.x + ai["x"]) / 2
+                        cy = (player.y + ai["y"]) / 2
+                        await self.send(player.ws, {
+                            "t": "hit",
+                            "impact": round(impact_speed, 1),
+                            "x": round(cx, 1), "y": round(cy, 1),
+                        })
+                        ai["damage"] = min(1, ai["damage"] + min(0.25, impact_speed / 2500))
+                        ai["cruise"] = self._ai_cruise(ai)
+                        await self.broadcast_crash(
+                            cx, cy, impact_speed, player.car, exclude={player.id}
+                        )
+                    continue
                 if boulder_charging:
                     # CHARGE plow-through (§6.6): Boulder bulldozes traffic —
                     # the AI is shoved fully aside (the whole penetration) and
