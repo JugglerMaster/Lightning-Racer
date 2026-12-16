@@ -84,6 +84,19 @@
 //  26. One palette: SAND_PALETTE stays internally consistent (string/integer
 //      pairs), the patch tints all sit in the same brown family, and the
 //      three blob textures are baked.
+//
+// §47 crash-feel invariants (renderer-agnostic — depths, the seeded roll and
+// the particle-scale op don't touch the shader stack):
+//  27. Speed streaks hug the car's flanks: re-anchored to the car every
+//      frame at its own half-width + 3, but the slash direction is frozen
+//      at emission and never rotates with the heading; drawn above the
+//      cars (depth 10.5).
+//  28. Tumbleweeds roll without slipping: rotation rate = drift speed /
+//      roll radius, direction from the wind's horizontal sign.
+//  29. Crash bursts render over the cars (depth 11) and scale with the
+//      crashing car's width: the eased scale op (main emitter + halo twin)
+//      is scaled per emit and restored, so a half-width Blaze emits
+//      half-size particles and later crashes are unaffected.
 const { test, expect } = require('@playwright/test');
 const { startDedicatedServer, stopDedicatedServer } = require('./dedicated-server');
 
@@ -239,6 +252,27 @@ test('real users get WEBGL; the ambient layer exists, is seeded, and toggles', a
       Math.hypot(w.weed.x - w.sx, w.weed.y - w.sy) > 1.5);
   });
   expect(rolled, 'updateAmbient moves the tumbleweeds').toBe(true);
+
+  // ---- §47: they roll without slipping — the rotation rate tracks the
+  // drift speed instead of the old free spin that floated along the surface
+  const rolling = await page.evaluate(() => {
+    const s = window.dustValley.scene.scenes[0];
+    const dt = 0.1;
+    const w = s.tumbleweeds[0];
+    const rot0 = w.weed.rotation;
+    const x0 = w.weed.x, y0 = w.weed.y;
+    s.updateAmbient(dt);
+    return {
+      dRot: w.weed.rotation - rot0,
+      expected: Math.sign(SUN_WIND.x) * (w.speed / WEED_ROLL_RADIUS) * dt,
+      drift: w.speed * dt,
+      moved: Math.hypot(w.weed.x - x0, w.weed.y - y0),
+    };
+  });
+  expect(rolling.dRot, 'the roll rate tracks the drift speed (no slipping)')
+    .toBeCloseTo(rolling.expected, 6);
+  expect(rolling.moved, '...and the weed still travels with the wind')
+    .toBeGreaterThan(rolling.drift * 0.99);
 
   // ---- the flash pool is bounded: eight spawns, at most six live ----
   const pool = await page.evaluate(() => {
@@ -957,7 +991,11 @@ test('§44: BLOOM independently gates every glow, live and reversible', async ({
       hidden: btn ? btn.classList.contains('hidden') : null,
       twins: (s.bloomTwins || []).length,
       flameWrapped: s.flames && typeof s.flames.emitParticleAt === 'function',
-      depthMatch: (s.bloomTwins || []).every((t) => t.depth === 9),
+      // §47: each halo rides at its SOURCE emitter's depth (the blasts moved
+      // 9 → 11 with the crash bursts; the pairing is the invariant, not 9)
+      depthMatch: (s.bloomTwins || []).length === 2 &&
+        s.bloomTwins[0].depth === s.flames.depth &&
+        s.bloomTwins[1].depth === s.blastBurst.depth,
       glows: (s.bloomGlows || []).length,
       glowsVisible: (s.bloomGlows || []).length > 0 &&
         s.bloomGlows.every((o) => o.visible),
@@ -1380,50 +1418,144 @@ test('§39/§42 addendum: corner skids sweep outward, GAS rides the wall', async
   expect(errors, 'no page errors').toEqual([]);
 });
 
-test('§39 addendum: fast streaks are two world-space slashes that never spin', async ({ page }) => {
+test('§47: fast streaks hug the car\'s flanks and never spin with its heading', async ({ page }) => {
   const errors = [];
   wireErrors(page, errors, 'speed-streaks');
   await joinGame(page, 'StreakNoir');
   const streaks = await page.evaluate(() => {
     const s = window.dustValley.scene.scenes[0];
-    const p = s.locals[0].player;
+    const local = s.locals[0];
+    const p = local.player;
     const drive = () => { p.speed = 9999; p.flying = false; };
     drive();
     s.speedStreaks[0].length = 0;
     s.updateAmbient(0.016);
     const first = s.speedStreaks[0].map((t) => ({ ...t }));
-    // a hard turn: the streaks already in the world must not move or rotate
+    const rear0 = { x: -Math.sin(p.heading), y: Math.cos(p.heading) };
+    // a hard turn: the streaks follow the car's position, but their
+    // direction was frozen at emission and must not rotate with the heading
     p.heading += Math.PI / 2;
     drive();
     s.updateAmbient(0.016);
     const turned = s.speedStreaks[0].map((t) => ({ ...t }));
+    // re-anchor check: each slash still sits off the car's flank — its
+    // anchor's component along the car's right basis is the frozen offset
+    const rx = Math.cos(p.heading), ry = Math.sin(p.heading);
+    const lateral = s.speedStreaks[0].map((t) => {
+      const dx = t.ax - p.container.x, dy = t.ay - p.container.y;
+      return { side: t.side, lateral: dx * rx + dy * ry };
+    });
     // once the pair fades, fresh streaks emit along the NEW heading
     drive();
     s.updateAmbient(0.4);
+    // the fresh pair emitted after the draw loop — one more tick lays them
+    // down so their drawn endpoints exist
+    s.updateAmbient(0.016);
     const fresh = s.speedStreaks[0].map((t) => ({ ...t }));
+    const rear1 = { x: -Math.sin(p.heading), y: Math.cos(p.heading) };
+    const hw = carHalf(local.roster[local.current].key).hw;
     return {
-      layers: s.speedLines.length, first, turned, fresh,
-      rear: { x: -Math.sin(p.heading), y: Math.cos(p.heading) },
+      layers: s.speedLines.length, depth: s.speedLines[0].depth,
+      first, turned, lateral, fresh, rear0, rear1, hw,
     };
   });
   expect(streaks.layers, 'one graphics layer per seat').toBe(2);
+  expect(streaks.depth, 'the slashes render above the cars (depth 10.5)')
+    .toBeCloseTo(10.5, 6);
   expect(streaks.first, 'exactly two streaks — no centre slash').toHaveLength(2);
   expect(streaks.first.map((t) => t.side).sort(), 'one on each side').toEqual([-1, 1]);
+  for (const t of streaks.first) {
+    expect(Math.abs(t.off), 'each slash hugs the car\'s own half-width')
+      .toBeCloseTo(streaks.hw + 3, 6);
+    expect(t.dirX, 'emitted along the rear basis...').toBeCloseTo(streaks.rear0.x, 6);
+    expect(t.dirY, '...and the rear basis').toBeCloseTo(streaks.rear0.y, 6);
+  }
   expect(streaks.turned, 'turning does not add a third streak').toHaveLength(2);
   for (let i = 0; i < 2; i++) {
-    expect(streaks.turned[i].x0, 'the left-behind start stays put').toBe(streaks.first[i].x0);
-    expect(streaks.turned[i].y0, '...in world y too').toBe(streaks.first[i].y0);
-    expect(streaks.turned[i].x1, 'and the end never rotates').toBe(streaks.first[i].x1);
-    expect(streaks.turned[i].y1, '...in world y either').toBe(streaks.first[i].y1);
+    expect(streaks.turned[i].side, 'the same pair survives the turn')
+      .toBe(streaks.first[i].side);
+    expect(streaks.turned[i].dirX, 'the slash direction never rotates with the heading')
+      .toBe(streaks.first[i].dirX);
+    expect(streaks.turned[i].dirY, '...in world y either').toBe(streaks.first[i].dirY);
+    // the drawn slash keeps its emission-time direction even though the
+    // car now points a quarter turn away
+    const dx = streaks.turned[i].ex - streaks.turned[i].ax;
+    const dy = streaks.turned[i].ey - streaks.turned[i].ay;
+    expect(Math.abs(dx * streaks.first[i].dirY - dy * streaks.first[i].dirX),
+      'the drawn slash keeps its frozen direction').toBeLessThan(1e-6);
+    expect(streaks.lateral[i].lateral, 'and it still hugs the car\'s flank')
+      .toBeCloseTo(streaks.lateral[i].side * (streaks.hw + 3), 6);
   }
   expect(streaks.fresh, 'the replacement pair is still two').toHaveLength(2);
   expect(streaks.fresh.map((t) => t.side).sort(), 'still one per side').toEqual([-1, 1]);
   for (const t of streaks.fresh) {
-    const dx = t.x1 - t.x0, dy = t.y1 - t.y0;
-    expect(Math.abs(dx * streaks.rear.y - dy * streaks.rear.x),
+    const dx = t.ex - t.ax, dy = t.ey - t.ay;
+    expect(Math.abs(dx * streaks.rear1.y - dy * streaks.rear1.x),
       'each new streak trails along the car rear').toBeLessThan(1e-6);
-    expect(dx * streaks.rear.x + dy * streaks.rear.y,
+    expect(dx * streaks.rear1.x + dy * streaks.rear1.y,
       '...pointing behind the car').toBeGreaterThan(0);
   }
+  expect(errors, 'no page errors').toEqual([]);
+});
+
+test('§47: crash effects render over the cars and scale with car width', async ({ page }) => {
+  const errors = [];
+  wireErrors(page, errors, 'crash-fx');
+  await joinGame(page, 'CrashFxNoir');
+  const fx = await page.evaluate(() => {
+    const s = window.dustValley.scene.scenes[0];
+    const local = s.locals[0];
+    const player = local.player;
+    const snap = (em) => ({
+      start: em.ops.scaleX.start, end: em.ops.scaleX.end,
+      twin: em.haloTwin
+        ? { start: em.haloTwin.ops.scaleX.start, end: em.haloTwin.ops.scaleX.end }
+        : null,
+    });
+    const before = { crash: snap(s.crashBurst), blast: snap(s.blastBurst) };
+    const undoCrash = scaleParticleBurst(s.crashBurst, 0.5);
+    const undoBlast = scaleParticleBurst(s.blastBurst, 0.5);
+    const mid = { crash: snap(s.crashBurst), blast: snap(s.blastBurst) };
+    undoCrash();
+    undoBlast();
+    const after = { crash: snap(s.crashBurst), blast: snap(s.blastBurst) };
+
+    // end to end: a crash in a half-width car emits half-size particles
+    const entry = local.roster[local.current];
+    local.roster[local.current] = { ...entry, key: 'car_blaze' };
+    player.crashCooldown = 0;
+    player.flying = false;
+    s.crashBurst.alive.length = 0;
+    crash(s, local, player, 200, player.container.x, player.container.y);
+    local.roster[local.current] = entry;
+    const emitted = s.crashBurst.alive.map((p) => p.data.scaleX.min);
+    return {
+      crashDepth: s.crashBurst.depth, blastDepth: s.blastBurst.depth,
+      before, mid, after,
+      emittedCount: emitted.length,
+      emittedMin: emitted.length ? Math.min(...emitted) : null,
+      emittedMax: emitted.length ? Math.max(...emitted) : null,
+      baseStart: before.crash.start,
+    };
+  });
+  // the bursts sit above the car bodies (depth 10) instead of under them
+  expect(fx.crashDepth, 'the crash burst renders over the cars').toBe(11);
+  expect(fx.blastDepth, 'the blast burst renders over the cars too').toBe(11);
+  // the width-scaling helper scales the eased scale op and restores it
+  expect(fx.mid.crash.start, 'the burst op scales down')
+    .toBeCloseTo(fx.before.crash.start * 0.5, 9);
+  expect(fx.mid.crash.end, '...end too')
+    .toBeCloseTo(fx.before.crash.end * 0.5, 9);
+  expect(fx.mid.blast.twin, 'the halo twin scales alongside the blast')
+    .not.toBeNull();
+  expect(fx.mid.blast.twin.start, '...its own op included')
+    .toBeCloseTo(fx.before.blast.twin.start * 0.5, 9);
+  expect(fx.after, 'undo restores both emitters exactly').toEqual(fx.before);
+  // a half-width car's crash emits half-size particles, single-counted
+  expect(fx.emittedCount, 'the crash fired its damage burst').toBe(10);
+  expect(fx.emittedMin, 'every emitted particle carries the half-width size')
+    .toBeCloseTo(fx.baseStart * 0.5, 9);
+  expect(fx.emittedMax, '...and none escaped the scaling')
+    .toBeCloseTo(fx.baseStart * 0.5, 9);
   expect(errors, 'no page errors').toEqual([]);
 });

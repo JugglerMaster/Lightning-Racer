@@ -260,9 +260,14 @@ function buildRoadWear(scene) {
 // §39 ambient life: a handful of dried-brush balls riding the wind across
 // the sand. Seeded spawns (the fx probe recomputes them from mulberry32 and
 // compares across boots); they drift along SUN_WIND with a lateral wobble,
-// spin, and wrap at the world edge. Depth: shadow 2.4, weed 2.5 — above the
+// roll, and wrap at the world edge. Depth: shadow 2.4, weed 2.5 — above the
 // cacti/rocks (2), below the buildings (3) and cars (10), so a weed passing
 // a building slides behind it instead of over its roof.
+// §47 rolling radius (world px): the roll is tied to distance travelled
+// (rim speed = drift speed), and the effective radius is a touch wider than
+// the weed's 5 px sprite radius so the brush tumbles rather than spins like
+// a coin.
+const WEED_ROLL_RADIUS = 9;
 function buildTumbleweeds(scene) {
   const rnd = mulberry32(39039);
   scene.tumbleweeds = [];
@@ -1317,6 +1322,9 @@ class DustValleyScene extends Phaser.Scene {
     const addHaloTwin = (emitter, cfg) => {
       const twin = this.add.particles(0, 0, 'danceGlow', cfg).setDepth(emitter.depth);
       this.bloomTwins.push(twin);
+      // §47: the width-scaling burst helper scales the twin's particle size
+      // alongside the main emitter's, so a halo never outlives its burst
+      emitter.haloTwin = twin;
       const base = emitter.emitParticleAt;
       emitter.emitParticleAt = function (x, y, count) {
         const particle = base.call(emitter, x, y, count);
@@ -1366,7 +1374,9 @@ class DustValleyScene extends Phaser.Scene {
       tint: 0xc8a878,
       quantity: 1,
       frequency: -1,
-    }).setDepth(9);
+      // §47: depth 11, over the cars (10) — the old ground-level 9 hid the
+      // whole impact effect under the car body it belonged to
+    }).setDepth(11);
 
     // cannon blast (§6.6): hot orange spark burst at the explosion point
     this.blastBurst = this.add.particles(0, 0, 'dust', {
@@ -1379,7 +1389,8 @@ class DustValleyScene extends Phaser.Scene {
       blendMode: 'ADD',
       quantity: 1,
       frequency: -1,
-    }).setDepth(9);
+      // §47: same lift over the cars as the crash burst
+    }).setDepth(11);
     // §44: the blast gets its own wider halo (the flame twin above covers
     // the plasma trail and the explosion's flame burst)
     addHaloTwin(this.blastBurst, blastHaloConfig);
@@ -1443,13 +1454,15 @@ class DustValleyScene extends Phaser.Scene {
     }).setDepth(9);
 
     // speed streaks: short slashes shed off each side of a car past ~60% of
-    // top speed. One graphics object per seat, redrawn in updateAmbient —
-    // world-space, so split-screen needs no special handling. Each live
-    // streak keeps the world-space endpoints it was emitted with, so a
-    // turning car leaves them behind instead of spinning them around.
+    // top speed. One graphics object per seat, redrawn in updateAmbient.
+    // Each live streak re-anchors to the car's position every frame so it
+    // hugs the car's flank, but its direction is frozen at emission: a
+    // turning car carries the slashes along without spinning them around
+    // its own axis. Depth 10.5 — above the cars (10) so the slashes read
+    // against the body, below the dusk veil (11.5).
     this.speedLines = [
-      this.add.graphics().setDepth(9),
-      this.add.graphics().setDepth(9),
+      this.add.graphics().setDepth(10.5),
+      this.add.graphics().setDepth(10.5),
     ];
     this.speedStreaks = [[], []]; // per seat: at most one streak per side
 
@@ -2483,11 +2496,22 @@ class DustValleyScene extends Phaser.Scene {
     // The two parties are excluded by the server and already get their own
     // burst via onNetHit -> crash(), so this never double-fires.
     const count = Math.min(14, 6 + Math.round((msg.impact || 120) / 40));
-    if (this.crashBurst) this.crashBurst.emitParticleAt(msg.x, msg.y, count);
+    // §47: the burst scales with the crashing car's width (msg.car), the
+    // same way crash() scales the parties' own effect
+    const widthScale = carHalf(msg.car).hw / CAR_HALF_DEFAULT.hw;
+    if (this.crashBurst) {
+      const undo = scaleParticleBurst(this.crashBurst, widthScale);
+      this.crashBurst.emitParticleAt(msg.x, msg.y, count);
+      undo();
+    }
     // §39: the spark shower + flash ride along for bystanders too
     if (window.DVFX && DVFX.enabled()) {
-      if (this.blastBurst) this.blastBurst.emitParticleAt(msg.x, msg.y, Math.min(8, count));
-      this.spawnFlash(msg.x, msg.y);
+      if (this.blastBurst) {
+        const undoB = scaleParticleBurst(this.blastBurst, widthScale);
+        this.blastBurst.emitParticleAt(msg.x, msg.y, Math.min(8, count));
+        undoB();
+      }
+      this.spawnFlash(msg.x, msg.y, undefined, widthScale);
     }
   }
 
@@ -3150,7 +3174,15 @@ class DustValleyScene extends Phaser.Scene {
       const wob = Math.sin(w.t * 2.1 + w.wobblePhase) * w.wobbleAmp * dt;
       w.weed.x += -SUN_WIND.y * wob;
       w.weed.y += SUN_WIND.x * wob;
-      w.weed.rotation += w.spin * dt;
+      // §47: roll without slipping — the rotation rate tracks the drift
+      // speed (SUN_WIND is a unit vector, so the drift is w.speed px/s)
+      // instead of the old free spin that floated along the surface. The
+      // direction follows the wind's horizontal component: the down-and-
+      // right rake rolls clockwise. The seeded `spin` field is kept as a
+      // spawn-seed reference only (the fx probe recomputes the draw
+      // sequence) — it no longer drives the rotation.
+      w.weed.rotation += (SUN_WIND.x >= 0 ? 1 : -1)
+        * (w.speed / WEED_ROLL_RADIUS) * dt;
       // wrap at the world edge with a margin so the weed pops in off-screen
       const m = 30;
       if (w.weed.x > WORLD.width + m) w.weed.x = -m;
@@ -3174,42 +3206,49 @@ class DustValleyScene extends Phaser.Scene {
       }
 
       // speed streaks: exactly two per fast car — one off each side. Each
-      // streak is emitted once at the car's heading and then lives in world
-      // space: its endpoints never move, so a turn leaves them behind
-      // instead of spinning them with the car. A side only emits again once
-      // its previous streak has faded out.
+      // streak re-anchors to the car's position every frame so it hugs the
+      // car's flank, but its direction is frozen at emission: a turn carries
+      // the slashes along without spinning them with the car. A side only
+      // emits again once its previous streak has faded out.
       for (let s = 0; s < this.speedLines.length; s++) {
         const g = this.speedLines[s];
         const live = this.speedStreaks[s];
         g.clear();
+        const local = this.locals[s];
+        const player = local && local.player;
+        // carEffects' own basis: rear = (-sin h, cos h), right = (cos h, sin h)
+        const bx = player ? -Math.sin(player.heading) : 0;
+        const by = player ? Math.cos(player.heading) : 0;
+        const rx = player ? Math.cos(player.heading) : 0;
+        const ry = player ? Math.sin(player.heading) : 0;
         for (let i = live.length - 1; i >= 0; i--) {
           const st = live[i];
           st.age += dt;
-          if (st.age >= st.life) { live.splice(i, 1); continue; }
+          if (st.age >= st.life || !player) { live.splice(i, 1); continue; }
+          // re-anchor to the car's current position + its frozen lateral
+          // offset; the slash direction stays the emission-time rear vector
+          const ax = player.container.x + bx * 18 + rx * st.off;
+          const ay = player.container.y + by * 18 + ry * st.off;
+          const ex = ax + st.dirX * st.len;
+          const ey = ay + st.dirY * st.len;
+          // ax/ay/ex/ey: the drawn endpoints, read by the fx probe
+          st.ax = ax; st.ay = ay; st.ex = ex; st.ey = ey;
           g.lineStyle(1.5, 0xe8d8b8, st.alpha * (1 - st.age / st.life));
-          g.lineBetween(st.x0, st.y0, st.x1, st.y1);
+          g.lineBetween(ax, ay, ex, ey);
         }
-        const local = this.locals[s];
-        if (!local) continue;
-        const player = local.player;
+        if (!player) continue;
         const max = (local.roster[local.current].maxSpeed || 200);
         if (player.flying || player.speed < max * 0.6) continue;
         const fade = Math.min(1, (player.speed - max * 0.6) / (max * 0.4));
-        // carEffects' own basis: rear = (-sin h, cos h), right = (cos h, sin h)
-        const bx = -Math.sin(player.heading);
-        const by = Math.cos(player.heading);
-        const rx = Math.cos(player.heading);
-        const ry = Math.sin(player.heading);
         const len = 12 + 16 * fade;
         const life = 0.16 + 0.1 * fade;
+        // hug the car's actual flank: the offset tracks the car's own
+        // half-width, so Blaze's narrow body gets a narrow pair too
+        const hw = carHalf(local.roster[local.current].key).hw;
         for (const side of [-1, 1]) {
           if (live.some((st) => st.side === side)) continue;
-          const off = side * 10;
-          const x0 = player.container.x + bx * 18 + rx * off;
-          const y0 = player.container.y + by * 18 + ry * off;
-          live.push({ side, x0, y0,
-            x1: x0 + bx * len, y1: y0 + by * len,
-            age: 0, life, alpha: 0.30 * fade });
+          live.push({ side, off: side * (hw + 3),
+            dirX: bx, dirY: by, len, age: 0, life, alpha: 0.30 * fade });
         }
       }
     } else {

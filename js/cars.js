@@ -932,6 +932,27 @@ function endCharge(scene, local, player) {
   if (scene.cameraFor) scene.cameraFor(local.seat).shake(70, 0.004);
 }
 
+// §47: width-scaled impact effects — Blaze is half the width of the rest of
+// the roster (CAR_HALF), so its crash gets a half-size burst + flash instead
+// of the wide one baked for a full-width body. The particle size lives in
+// the emitter's eased scale op (start/end): easedValueEmit copies them into
+// each particle's own data at emit time, so scaling the op, emitting, and
+// restoring right after leaves particles already in flight at their
+// original size. The halo twin (js/main.js addHaloTwin) scales alongside.
+function scaleParticleBurst(emitter, k) {
+  const saved = [];
+  for (const em of [emitter, emitter.haloTwin]) {
+    if (!em || !em.ops) continue;
+    const op = em.ops.scaleX;
+    saved.push([op, op.start, op.end]);
+    op.start *= k;
+    op.end *= k;
+  }
+  return () => {
+    for (const [op, s, e] of saved) { op.start = s; op.end = e; }
+  };
+}
+
 function crash(scene, local, player, impact, ix, iy) {
   // FLIGHT (§9, Blaze): a flying car takes no crash damage from any path —
   // buildings, parked cars, traffic, seats, cannon hits and the map walls
@@ -942,6 +963,9 @@ function crash(scene, local, player, impact, ix, iy) {
   player.crashCooldown = 0.45;
   const car = local.roster[local.current];
   if (window.DustAudio) DustAudio.crash(impact, { carKey: car.key });
+  // §47: the impact effect scales with the car's own width — a half-width
+  // Blaze gets a half-size crunch instead of the wide full-body one
+  const widthScale = carHalf(car.key).hw / CAR_HALF_DEFAULT.hw;
   // NITRO i-frames (§6.6): Comet takes no crash damage inside the 0.3 s
   // dash window — the crunch still plays, the damage bar doesn't move.
   // CHARGE grace (§6.6): same treatment for the 0.2 s window right after
@@ -950,7 +974,11 @@ function crash(scene, local, player, impact, ix, iy) {
   if (isInvulnerable(local, player) || player.chargeGrace > 0) {
     const cx0 = ix === undefined ? player.container.x : ix;
     const cy0 = iy === undefined ? player.container.y : iy;
-    if (scene.crashBurst) scene.crashBurst.emitParticleAt(cx0, cy0, 4);
+    if (scene.crashBurst) {
+      const undo = scaleParticleBurst(scene.crashBurst, widthScale);
+      scene.crashBurst.emitParticleAt(cx0, cy0, 4);
+      undo();
+    }
     return;
   }
   const dmg = Math.min(0.22, (impact / 2000) * car.damageMult);
@@ -958,13 +986,21 @@ function crash(scene, local, player, impact, ix, iy) {
   car.damage = Math.min(1, car.damage + dmg);
   const cx = ix === undefined ? player.container.x : ix;
   const cy = iy === undefined ? player.container.y : iy;
-  if (scene.crashBurst) scene.crashBurst.emitParticleAt(cx, cy, 10);
+  if (scene.crashBurst) {
+    const undo = scaleParticleBurst(scene.crashBurst, widthScale);
+    scene.crashBurst.emitParticleAt(cx, cy, 10);
+    undo();
+  }
   // §39 desert-noir juice: the crash already shakes the camera and crunches —
   // a spark shower + a warm flash sell the hit (FX-gated; the bystander relay
   // in main.js onNetCrash carries the same pair)
   if (window.DVFX && DVFX.enabled()) {
-    if (scene.blastBurst) scene.blastBurst.emitParticleAt(cx, cy, 6);
-    if (scene.spawnFlash) scene.spawnFlash(cx, cy);
+    if (scene.blastBurst) {
+      const undoB = scaleParticleBurst(scene.blastBurst, widthScale);
+      scene.blastBurst.emitParticleAt(cx, cy, 6);
+      undoB();
+    }
+    if (scene.spawnFlash) scene.spawnFlash(cx, cy, undefined, widthScale);
   }
   scene.cameraFor(local.seat).shake(90, Math.min(0.008, 0.002 + dmg * 0.03));
   if (dmg > 0.05 && scene.showPopup) scene.showPopup('CRUNCH!', local.seat);
@@ -1774,12 +1810,31 @@ function collideCars(scene, local) {
       const ux = -mtv.x / len, uy = -mtv.y / len;
       player.container.x += ux * len * 0.65;
       player.container.y += uy * len * 0.65;
-      const dot = player.vx * ux + player.vy * uy;
-      if (dot < 0) {
-        player.vx -= dot * ux;
-        player.vy -= dot * uy;
-      }
+      // Closing speed along the contact normal, measured BEFORE any
+      // response. Remote boxes carry no velocity (the snapshots don't
+      // relay vx/vy), so the remote counts as stationary. The local car
+      // crashes here — the server's hit relay lands on top and crash()'s
+      // 0.45 s cooldown keeps the damage single-counted, the same pattern
+      // collideLocals uses.
+      const closing = -((player.vx - (ai.vx || 0)) * ux
+        + (player.vy - (ai.vy || 0)) * uy);
+      const rel = Math.hypot(player.vx - (ai.vx || 0),
+        player.vy - (ai.vy || 0));
+      const impactSpeed = Math.max(closing, rel * 0.35);
       endCharge(scene, local, player);
+      if (impactSpeed > 80) {
+        crash(scene, local, player, impactSpeed,
+          (player.container.x + ai.x) / 2,
+          (player.container.y + ai.y) / 2);
+      }
+      // No velocity cancel and no local impulse: the server owns the remote
+      // side. The old cancel killed the into-box velocity component before
+      // the state sync left, so the server's hit gate (server.py
+      // resolve_contacts measures closing from the reported velocity) saw
+      // ~zero approach and rear-ends/T-bones against remote cars bounced
+      // silently — no hit relay, no crash, no AI damage. Without it the
+      // server sees the approach, fires the hit relay, applies its own
+      // impulse and relays the bump back (onNetBump).
       continue;
     }
     const rel = Math.hypot(player.vx - (ai.vx || 0), player.vy - (ai.vy || 0));

@@ -3416,6 +3416,86 @@ or a switch boundary.
 
 ---
 
+## 47. Crash-feel fixes `[x]`
+
+Four user-reported defects in the shipped §39–§44 graphics arc and the
+seat-vs-seat collision stack, fixed as one pass: the speed streaks, the
+tumbleweeds, the crash effects (placement + width scaling) and the
+rear-end / T-bone crashes that never registered. No new assets, no new
+render targets, no server change — every fix is a placement, a
+persistence boundary or a response order.
+
+### What changed
+
+- **Speed streaks follow the car, never spin (§39 rework).** §46 left
+  the slashes frozen in world space; the user wanted them to ride with
+  the car. Each live streak now re-anchors every frame to the car's
+  position plus its rear/right basis — position only: the direction
+  vector (`dirX/dirY/len`) is frozen at emission and never rotates with
+  the heading, so a turn carries the slashes along without spinning them
+  around the car's own axis. The lateral offset is `side × (half-width
+  + 3)`, tying the pair to the car's actual flank — Blaze's half-width
+  body gets a narrow pair too. Depth 9 → 10.5: above the cars (10),
+  below the dusk veil (11.5), so the slashes read against the body
+  instead of hiding under it.
+- **Tumbleweeds roll instead of float (§39 fix).** The free spin
+  (`rotation += spin × dt`) read as a brush floating along the surface.
+  The roll is now tied to distance travelled: rotation rate
+  `sign(SUN_WIND.x) × speed / WEED_ROLL_RADIUS` — 9 px, a touch wider
+  than the weed's 5 px sprite radius so the brush tumbles rather than
+  spins like a coin — matching the wind drift exactly. The seeded
+  `spin` field stays in the mulberry32 draw sequence (the fx probe
+  recomputes the spawns from it) but no longer drives the rotation.
+- **Crash effects render over the cars and scale with car width
+  (§39 fix).** `crashBurst` and `blastBurst` moved depth 9 → 11 — at 9
+  the whole impact hid under the car body it belonged to. A half-width
+  Blaze no longer crashes with the wide full-body burst: new
+  `scaleParticleBurst(emitter, k)` multiplies the eased scale op's
+  start/end on the main emitter and its halo twin (registered as
+  `emitter.haloTwin` by `addHaloTwin`), emits, and restores — particles
+  already in flight keep their original size, because `easedValueEmit`
+  copies `ops.start/end` into each particle's own data at emit time
+  (verified against the Phaser 3.90 source). `crash()` wraps both its
+  invulnerable and damage paths plus the blast and the flash;
+  `onNetCrash` scales the bystander relay the same way via
+  `carHalf(msg.car).hw`.
+- **Remote-seat crashes actually register (§5 fix).** Rear-ends and
+  T-bones against remote cars often just bounced off: the remote branch
+  of `collideCars` cancelled the car's into-box velocity component
+  before the state sync left, and the server's hit gate
+  (`resolve_contacts` measures closing speed from the reported
+  velocity) then saw ~zero approach — no hit relay, no crash, no AI
+  damage. The cancel is gone (the 0.65 sliver position push stays, so
+  the server still sees the penetration); closing speed is measured
+  BEFORE any response — `−(v_rel · escape normal)`, the remote treated
+  as stationary because the snapshots carry no vx/vy — and a real
+  impact fires the local `crash()` at the box midpoint when
+  `max(closing, rel × 0.35) > 80`, mirroring the traffic branch and the
+  server's player-vs-AI gate. No local velocity impulse is applied: any
+  impulse reported to the server would flip its closing ≤ 0 and blind
+  the hit gate again — the server keeps ownership of the remote side,
+  fires its own impulse and relays the bump back (`onNetBump`).
+  `crash()`'s 0.45 s cooldown keeps the damage single-counted when the
+  server's hit relay lands on top.
+
+### Verified
+
+- `tests/fx-noir-probe.spec.js` grew from seventeen tests to eighteen:
+  the streak test rewritten against the re-anchored slashes (depth
+  10.5, flank-hugging offsets, frozen emission direction surviving a
+  quarter-turn, fresh pair trailing the new heading), a tumbleweed
+  roll-rate test (rotation = drift / roll radius), and a crash-FX test
+  (both bursts at depth 11, the scale op halving and restoring exactly,
+  a half-width Blaze emitting half-size particles). The §44 depth check
+  now pairs each halo twin with its source emitter's depth instead of a
+  hardcoded 9 — the blasts moved to 11.
+- Targeted probe 18/18; full suite 109/109 at workers=4; course parity
+  9/9.
+- `node --check js/cars.js js/main.js tests/fx-noir-probe.spec.js` and
+  `python -m py_compile server.py`: clean.
+
+---
+
 ## Build order
 
 1. ~~**0.1 boost**~~ — done (verified: browser probes + user driving test)
