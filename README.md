@@ -204,6 +204,10 @@ reachable via the fountain plaza menu.
   GAS signs flicker over their rooflines, streetlamps pool warm light on
   the road shoulders, and doorway spills graze the facades — all of it
   burning holes through the dusk veil.
+- **Day/night** — the valley runs on a twelve-minute clock: morning
+  cools the sand, noon clears it, dusk settles the reference shade back
+  in, and the town's neon, lamps and doorway spills fade up with the
+  dark. Pause freezes the sky with the race.
 - **WebGL required** — the game renders with WebGL; a browser that can't
   provide it gets a styled boot notice instead of a broken canvas.
 - **FX toggle** — the pause-menu **FX** button (or `?fx=off` in the URL)

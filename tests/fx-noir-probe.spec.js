@@ -50,6 +50,16 @@
 //  17. The veil erase pass carries one town blob per static light, placed
 //      exactly at light − veil origin.
 //  18. The DVFX switch hides/shows the whole layer; ?fx=off boots it hidden.
+//
+// §43 day/night invariants (WebGL path for the veil; the fade art on both):
+//  19. One ambient clock: it boots at the dusk reference hour (dayShade()
+//      returns the §41 reference row exactly), advances with play time,
+//      freezes while paused, and interpolates the shade keyframes (noon
+//      clears the sky under DAY_VEIL_EPS — the veil hides instead of
+//      filling; dusk/night ramp back up).
+//  20. Nightness fades every authored light: at noon the sign/fade alphas
+//      and the town erase-entry strengths all read 0; at the dusk hour
+//      they return to their authored values.
 const { test, expect } = require('@playwright/test');
 const { startDedicatedServer, stopDedicatedServer } = require('./dedicated-server');
 
@@ -631,6 +641,19 @@ test('§41: the dusk veil renders per seat and lights punch holes', async ({ pag
     null, { timeout: 15000 },
   );
 
+  // the camera eases onto the grid after the join and the veil is rewritten
+  // from the live worldView every frame — poll until the two have converged
+  // before reading the geometry, so a slow software-GL frame mid-ease can't
+  // read a stale rt position (the assertion below demands the converged
+  // geometry anyway; this just waits for it to exist)
+  await page.waitForFunction(() => {
+    const s = window.dustValley.scene.scenes[0];
+    const rt = s.duskRTs[0];
+    const v = s.cameras.main.worldView;
+    return Math.abs(rt.x - (v.x - DUSK_MARGIN)) < 6 &&
+      Math.abs(rt.y - (v.y - DUSK_MARGIN)) < 6;
+  }, null, { timeout: 15000 });
+
   // Sample the veil directly (snapshotPixel reads the RT, not the canvas):
   // four viewport corners for the shade, one point 50 px along the player's
   // heading for the beam hole. The car sits still at the grid, so the RT
@@ -746,6 +769,135 @@ test('§42: the neon signs flicker inside their bounded envelope', async ({ page
     'at least one sign moved off its baseline').toBe(true);
   expect(flicker.depth, 'the signs ride above the §41 veil').toBe(11.7);
   expect(flicker.blend, 'the signs are additive — no emitter post FX').toBe(flicker.add);
+
+  expect(errors, 'no page errors').toEqual([]);
+});
+
+test('§43: the day/night clock drives shade, veil and the town fade', async ({ page }) => {
+  const errors = [];
+  wireErrors(page, errors, 'day-night');
+  await joinGame(page, 'DayNight');
+
+  // the boot reference: the attract clock has crept past the dusk boot hour
+  // while the join overlay played (the town lives during the title), so pin
+  // the hour and assert dayShade() returns the §41 keyframe row exactly —
+  // the reference look is a point on the cycle, not a replacement for it
+  const boot = await page.evaluate(() => {
+    const s = window.dustValley.scene.scenes[0];
+    const drifted = s.dayTime;
+    s.dayTime = DAY_START_HOUR;
+    const shade = s.dayShade();
+    return {
+      drifted, start: DAY_START_HOUR,
+      c: shade.c, a: shade.a, refC: DUSK_VEIL_COLOR, refA: DUSK_VEIL_ALPHA,
+      night: s.dayNightness(), eps: DAY_VEIL_EPS,
+    };
+  });
+  expect(boot.drifted, 'the attract clock only moves forward from the boot hour')
+    .toBeGreaterThanOrEqual(boot.start);
+  expect(boot.drifted, '...and the join round-trip is a blink of the 12-minute cycle')
+    .toBeLessThan(boot.start + 3);
+  expect(boot.c, 'the reference hour shades exactly the §41 colour').toBe(boot.refC);
+  expect(boot.a, '...and alpha').toBe(boot.refA);
+  expect(boot.night, '...so nightness starts at its ceiling')
+    .toBeCloseTo(1, 3);
+
+  // the clock is wired into the live loop: dayTime moves on its own
+  await page.waitForFunction(() => {
+    const s = window.dustValley.scene.scenes[0];
+    if (window.__fxD0 === undefined) { window.__fxD0 = s.dayTime; return false; }
+    return Math.abs(s.dayTime - window.__fxD0) > 1e-6;
+  }, null, { timeout: 20000 });
+
+  // ...and freezes while paused (update() early-returns before the clock)
+  const frozen = await page.evaluate(() => new Promise((resolve) => {
+    const s = window.dustValley.scene.scenes[0];
+    const prev = s.state.mode;
+    s.state.mode = 'paused';
+    const t0 = s.dayTime;
+    setTimeout(() => {
+      const drift = s.dayTime - t0;
+      s.state.mode = prev;
+      resolve(drift);
+    }, 400);
+  }));
+  expect(frozen, 'the clock freezes while paused').toBe(0);
+
+  // keyframe interpolation at known hours (set + read synchronously in one
+  // task so no frame interleaves, then restore the boot hour)
+  const shades = await page.evaluate(() => {
+    const s = window.dustValley.scene.scenes[0];
+    const at = (h) => {
+      s.dayTime = h;
+      return { h, c: s.dayShade().c, a: s.dayShade().a, night: s.dayNightness() };
+    };
+    const out = [at(0), at(8), at(12), at(18.75), at(23.9)];
+    s.dayTime = DAY_START_HOUR;
+    return out;
+  });
+  const [mid0, morning, noon, duskKey, deep] = shades;
+  expect(mid0.a, 'midnight is the darkest row').toBeCloseTo(0.55, 6);
+  expect(morning.a, 'morning is a thin cool shade').toBeCloseTo(0.18, 6);
+  expect(morning.night, 'morning is neither dark nor light').toBeCloseTo(0.25, 6);
+  expect(noon.a, 'the noon rows clear the sky under DAY_VEIL_EPS')
+    .toBeLessThan(boot.eps);
+  expect(noon.night, '...so noon is full daylight').toBe(0);
+  expect(duskKey.a, 'the dusk keyframe is the reference row again')
+    .toBe(boot.refA);
+  expect(duskKey.c, '...in the reference colour').toBe(boot.refC);
+  expect(duskKey.night, '...nightness at its ceiling').toBeCloseTo(1, 3);
+  expect(deep.night, 'deep night keeps the lamps burning').toBe(1);
+
+  // the epsilon gate: at noon the veil hides instead of filling; restoring
+  // the dusk hour brings it back (syncDuskVisibility runs every frame)
+  await page.evaluate(() => { window.dustValley.scene.scenes[0].dayTime = 12; });
+  await page.waitForFunction(() => {
+    const s = window.dustValley.scene.scenes[0];
+    return !!(s.duskRTs && s.duskRTs[0] && !s.duskRTs[0].visible);
+  }, null, { timeout: 15000 });
+  await page.evaluate(() => { window.dustValley.scene.scenes[0].dayTime = 19; });
+  await page.waitForFunction(() => {
+    const s = window.dustValley.scene.scenes[0];
+    return !!(s.duskRTs && s.duskRTs[0] && s.duskRTs[0].visible);
+  }, null, { timeout: 15000 });
+
+  // the town fade: a direct seat pass at each hour (deterministic — the
+  // hidden-veil frame skip means the live loop would not rewrite the holes
+  // at noon). At noon every authored light reads 0; at the dusk hour the
+  // glows/pools/spills return to their baked alphas and the erase entries
+  // to their authored strengths.
+  const fade = await page.evaluate(() => {
+    const s = window.dustValley.scene.scenes[0];
+    const rt = s.duskRTs[0];
+    const entries = (s.townBlobs && s.townBlobs[0]) || [];
+    const pass = (h) => {
+      s.dayTime = h;
+      s.updateTownLife(0.016);
+      s.updateDuskSeat(rt, s.cameras.main, 0, s.dayShade());
+      return {
+        signs: s.townSigns.map((x) => x.img.alpha),
+        fades: s.townFades.map((f) => f.img.alpha),
+        holes: entries.slice(0, (s.townLights || []).length).map((e) => e.alpha),
+      };
+    };
+    const noon = pass(12);
+    const dusk = pass(DAY_START_HOUR);
+    s.dayTime = DAY_START_HOUR;
+    return {
+      noon, dusk,
+      bases: s.townFades.map((f) => f.a),
+      lights: (s.townLights || []).map((L) => L.a),
+    };
+  });
+  expect(fade.noon.signs.every((a) => a === 0), 'noon: the tubes are dark').toBe(true);
+  expect(fade.noon.fades.every((a) => a === 0), 'noon: the glows and pools are dark').toBe(true);
+  expect(fade.noon.holes.every((a) => a === 0), 'noon: the veil holes go with them').toBe(true);
+  expect(fade.dusk.fades.every((a, i) => Math.abs(a - fade.bases[i]) < 1e-9),
+    'dusk: every authored light returns to its baked alpha').toBe(true);
+  expect(fade.dusk.holes.every((a, i) => Math.abs(a - fade.lights[i]) < 1e-9),
+    'dusk: the erase entries return to authored strength').toBe(true);
+  expect(fade.dusk.signs.every((a) => a >= 0.30 && a <= 1.0),
+    'dusk: the signs stay inside the flicker envelope').toBe(true);
 
   expect(errors, 'no page errors').toEqual([]);
 });

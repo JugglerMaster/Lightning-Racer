@@ -270,9 +270,17 @@ empirically before writing a line of game code:
   authored faces, and a per-seat town blob pool joining the §41 batched
   erase. Built renderer-agnostic; hidden whole by the DVFX switch.
 
-### §43 — Day/night cycle [on hold]
+### §43 — Day/night cycle [shipped]
 
 - Only if §42 leaves room for it; static dusk is the reference look.
+- **Shipped (see PLAN.md §43):** a 12-minute ambient clock drives the
+  veil's shade through ten keyframes — the dusk row *is* the §41
+  reference, so the static look is a point on the cycle — plus a
+  nightness factor that fades the whole §42 town layer (signs, lamp
+  glows/pools, spills, veil holes) with the sun. The noon keyframes sit
+  under the veil epsilon, so midday hides the render target instead of
+  filling it. No sun/shadow rotation, no sand tint: the shade carries
+  the hue shift, the lamp fade carries half the cycle on Canvas2D.
 
 ## Backlog — upgrades not elected yet
 

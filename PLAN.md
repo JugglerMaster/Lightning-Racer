@@ -3188,6 +3188,67 @@ GRAPHICS-PLAN.md §41/§42; this section records what shipped.
 
 ---
 
+## 43. Day/night cycle `[x]`
+
+The last committed stage of the lighting arc (GRAPHICS-PLAN.md §43): the
+valley's static dusk becomes a point on a twelve-minute ambient clock.
+The cycle was parked until §42 was seen; this section records what
+shipped.
+
+### What changed
+
+- **One ambient clock (`updateDayNight`):** `dayTime` advances in hours
+  (0–24) with real play time — a full cycle in `DAY_LENGTH_S` (12
+  minutes) — and both `update()` branches call it before anything reads
+  the shade. The pause gate early-returns before the clock, so the world
+  freezes with the sim; the title branch runs it too, so the town lives
+  through the attract screen. Cosmetic and per-client like the
+  tumbleweeds: every tab runs its own clock.
+- **Shade keyframes (`dayShade`):** the veil's colour + alpha became a
+  per-frame function of the hour — ten keyframes from midnight to the
+  next midnight, per-channel colour lerp, linear alpha lerp. The dusk row
+  *is* `DUSK_VEIL_COLOR`/`DUSK_VEIL_ALPHA`, so the §39/§41 reference look
+  is a point the cycle passes through rather than a replacement for it.
+  No sun/shadow rotation and no sand tint: the veil's shade carries the
+  hue shift on the WebGL path, and the lamp fade carries half the cycle
+  on Canvas2D.
+- **Nightness (`dayNightness`):** a 0..1 fade factor derived from the
+  shade alpha — one source of truth — 0 in full daylight, 1 from late
+  dusk on. It scales every authored light: the neon tube flicker
+  envelope, the lamp head glows and ground pools (the `townFades` list),
+  the doorway spills — and the town veil-hole strengths in
+  `updateDuskSeat`. The lamp poles themselves stay: they're physical
+  objects.
+- **Midday epsilon (`DAY_VEIL_EPS`):** the noon keyframes sit under 0.02
+  and `syncDuskVisibility` hides the render target instead of filling it
+  — clear sky costs zero fill rate, and the pop at the epsilon crossing
+  is invisible at two percent shade. Golden hour brings the veil back.
+- **No new textures, no new per-frame allocation:** the clock is a few
+  arithmetic ops, the shade two lerps, the fade multiplies alphas the
+  frame was going to write anyway.
+
+### Verified
+
+- `tests/fx-noir-probe.spec.js` grew from eight tests to nine: the boot
+  shade pins the §41 reference row exactly, the clock advances under the
+  live loop and freezes while paused, keyframe interpolation is sampled
+  at known hours (noon clears under the epsilon, nightness ramps 0 → 1),
+  the veil hides at noon and returns at dusk, and a direct seat pass at
+  each hour shows every authored light and veil hole reading 0 at noon
+  and its authored value at the reference hour.
+- The §41 veil test gained a convergence poll before reading geometry:
+  the camera eases onto the grid after the join and the veil is rewritten
+  from the live worldView every frame, so a sample taken mid-ease can
+  read a stale RT position under software GL.
+- Full suite green (100 tests; see AGENT_NOTES.md canary for wall time).
+- Screenshot check across the clock: morning shows dim ghost tubes over
+  a barely-cooled sky, noon is bare warm pixel art with the veil gone,
+  golden hour leads back into the reference, and the 22:00 shot sits one
+  step deeper and cooler than the dusk reference.
+- `node --check js/main.js` + the probe spec: clean.
+
+---
+
 ## Build order
 
 1. ~~**0.1 boost**~~ — done (verified: browser probes + user driving test)
@@ -3255,7 +3316,9 @@ GRAPHICS-PLAN.md §41/§42; this section records what shipped.
 29. ~~**42 lighting overhaul II**~~ — done (neon roofline signs with
     seeded flicker, shoulder streetlamps, doorway spills, per-seat town
     veil holes; dedicated :8252 fx probe)
-30. **43 day/night cycle** — on hold (only if §42 leaves room)
+30. ~~**43 day/night cycle**~~ — done (12-minute ambient clock, shade
+    keyframes through the dusk reference, nightness fade for the whole
+    town layer, midday veil hide; probe 9/9)
 
 ## Verification checklist (per feature)
 

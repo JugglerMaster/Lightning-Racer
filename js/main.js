@@ -103,6 +103,36 @@ const TOWN_SPILL_FACES = {
   diner: 'east', motel: 'west', gas_station: 'north', burger_dog: 'north',
 };
 
+// §43 day/night cycle: one ambient clock (hours, 0..24) advancing in real
+// play time (frozen while paused — update() early-returns before it). It
+// drives the veil's shade (colour + alpha) and the nightness that fades
+// the neon signs, lamp glows, ground pools and doorway spills in and out.
+// Cosmetic and per-client like the tumbleweeds: every tab runs its own
+// clock. DAY_LENGTH_S puts a full 24 h through in 12 minutes of play —
+// from the dusk boot hour night lands ~1 min in, dawn ~3 min, noon ~7 min.
+// No sun/shadow rotation and no sand tint: the veil's shade carries the
+// hue shift, and the lamp fade carries half the cycle on Canvas2D too.
+const DAY_LENGTH_S = 720;
+const DAY_START_HOUR = 18.75;  // dusk — the boot look IS the reference
+const DAY_VEIL_EPS = 0.02;     // below this the veil is hidden, not filled
+
+// Shade keyframes (hour -> raw pre-grade shade, §40's authoring target).
+// The dusk row IS DUSK_VEIL_COLOR/ALPHA: the cycle passes through the
+// §39/§41 reference look instead of replacing it. Colours lerp per
+// channel, alphas linearly between bracketing rows.
+const DAY_SHADE_KEYS = [
+  { h: 0.00, c: 0x121826, a: 0.55 },  // midnight
+  { h: 4.00, c: 0x1a2036, a: 0.50 },  // deep night
+  { h: 6.00, c: 0x332a44, a: 0.34 },  // first light
+  { h: 8.00, c: 0x4a4a6a, a: 0.18 },  // morning
+  { h: 11.0, c: 0x6a7a9a, a: 0.018 }, // late morning — under DAY_VEIL_EPS:
+  { h: 14.0, c: 0x6a7a9a, a: 0.018 }, // midday rows clear the sky (the veil
+  { h: 17.0, c: 0x5a4a66, a: 0.16 },  // hides, not fills, between them)
+  { h: 18.75, c: DUSK_VEIL_COLOR, a: DUSK_VEIL_ALPHA },  // dusk reference
+  { h: 21.0, c: 0x161c30, a: 0.50 },  // night
+  { h: 24.0, c: 0x121826, a: 0.55 },  // wraps to midnight
+];
+
 // §42 streetlamp placement: lamps at ~TOWN_LAMP_SPACING along each road
 // band's shoulders, alternating sides, capped so a pathological road
 // network can't inflate the per-frame veil budget. Derived from the live
@@ -1340,6 +1370,7 @@ class DustValleyScene extends Phaser.Scene {
 
     // §42 town life: neon signs, streetlamps, doorway spills — static art
     // built once, before the DVFX wiring below so applyFx() can hide it
+    this.dayTime = DAY_START_HOUR;
     this.buildTownLife();
 
     // §39 quality switch wiring: pause-menu button (live toggle) + ?fx= URL
@@ -2559,12 +2590,51 @@ class DustValleyScene extends Phaser.Scene {
   }
 
   // Show/hide the veils with the quality switch: seat 0's veil tracks the
-  // main camera, seat 1's exists only once seat 2 joined (cam2).
+  // main camera, seat 1's exists only once seat 2 joined (cam2). §43 adds
+  // the midday epsilon: below DAY_VEIL_EPS the shade is invisible anyway,
+  // so the RT is hidden and the per-frame fill+erase is skipped with it.
   syncDuskVisibility() {
     if (!this.duskRTs) return;
-    const on = !!(window.DVFX && DVFX.enabled());
+    const on = !!(window.DVFX && DVFX.enabled()) &&
+      this.dayShade().a > DAY_VEIL_EPS;
     this.duskRTs[0].setVisible(on);
     if (this.duskRTs[1]) this.duskRTs[1].setVisible(on && !!this.cam2);
+  }
+
+  // §43 ambient clock: hours 0..24 in real play time (paused tabs are
+  // early-returned by update() before this). Both update() branches call
+  // it before updateTownLife/updateDusk read the shade, so the veil, the
+  // lamp fade and the town holes all agree within a frame.
+  updateDayNight(dt) {
+    this.dayTime = (this.dayTime + dt * 24 / DAY_LENGTH_S) % 24;
+  }
+
+  // The shade the veil wears at the current hour: bracketing keyframes
+  // with a per-channel colour lerp and a linear alpha lerp. At exactly a
+  // keyframe hour the row itself is returned (no interpolation drift),
+  // which is what the probes pin the §41 reference to.
+  dayShade() {
+    const h = this.dayTime;
+    let i = 0;
+    while (i + 1 < DAY_SHADE_KEYS.length && DAY_SHADE_KEYS[i + 1].h <= h) i++;
+    const k0 = DAY_SHADE_KEYS[i];
+    const k1 = DAY_SHADE_KEYS[(i + 1) % DAY_SHADE_KEYS.length];
+    const span = k1.h - k0.h || 24;
+    const t = Math.min(1, Math.max(0, (h - k0.h) / span));
+    const ch = (v, sh) => (v >> sh) & 0xff;
+    const mix = (a, b) => Math.round(a + (b - a) * t);
+    const c = (mix(ch(k0.c, 16), ch(k1.c, 16)) << 16) |
+      (mix(ch(k0.c, 8), ch(k1.c, 8)) << 8) |
+      mix(ch(k0.c, 0), ch(k1.c, 0));
+    return { c, a: k0.a + (k1.a - k0.a) * t };
+  }
+
+  // §43: 0 in full daylight, 1 from late dusk on — the fade factor for
+  // every authored light (neon tubes, lamp head glows, ground pools,
+  // doorway spills) and for the veil-hole strengths in updateDuskSeat.
+  // Derived from the shade alpha so there is a single source of truth.
+  dayNightness() {
+    return Math.min(1, Math.max(0, (this.dayShade().a - 0.10) / 0.32));
   }
 
   // §41 per-frame veil refresh — once per frame from update() (and once
@@ -2574,24 +2644,29 @@ class DustValleyScene extends Phaser.Scene {
   updateDusk() {
     if (!this.duskBuilt) return;
     if (!(window.DVFX && DVFX.enabled())) return;
+    // §43: the clock decides the shade (and the midday hide epsilon) every
+    // frame, so the veil's on/off state can flip mid-play without a toggle
+    this.syncDuskVisibility();
+    const shade = this.dayShade();
     for (let seat = 0; seat < 2; seat++) {
       const rt = this.duskRTs[seat];
       if (!rt || !rt.visible) continue;
       const cam = seat === 1 ? this.cam2 : this.cameras.main;
-      if (cam) this.updateDuskSeat(rt, cam, seat);
+      if (cam) this.updateDuskSeat(rt, cam, seat, shade);
     }
   }
 
-  updateDuskSeat(rt, cam, seat) {
+  updateDuskSeat(rt, cam, seat, shade) {
     const view = cam.worldView;
     const left = view.x - DUSK_MARGIN;
     const top = view.y - DUSK_MARGIN;
     rt.setPosition(left, top);
 
     // fresh veil: clear to transparent, then one composite fill (stacking
-    // verified empirically — one fill per frame keeps the alpha exact)
+    // verified empirically — one fill per frame keeps the alpha exact).
+    // §43: the shade is the ambient clock's, not a constant
     rt.clear();
-    rt.fill(DUSK_VEIL_COLOR, DUSK_VEIL_ALPHA);
+    rt.fill(shade.c, shade.a);
 
     // cone candidates: locals always (sorted first), then traffic, remote
     // players and server AI nearest-first — capped so fill rate stays sane.
@@ -2656,15 +2731,18 @@ class DustValleyScene extends Phaser.Scene {
 
     // §42 town lights: every streetlamp pool + doorway spill punches a hole
     // too. Static and few (capped at build time), so no bounds filter or
-    // distance sort — anything outside the RT clips against the FBO for free
+    // distance sort — anything outside the RT clips against the FBO for free.
+    // §43: the hole strengths fade with the clock — at noon the lamps are
+    // dark, so their holes are too
     const town = this.townBlobs[seat];
+    const night = this.dayNightness();
     let nTown = 0;
     for (const L of this.townLights || []) {
       if (nTown >= town.length) break;
       const e = town[nTown++];
       e.setPosition(L.x - left, L.y - top);
       e.setScale(L.sx, L.sy);
-      e.setAlpha(L.a);
+      e.setAlpha(L.a * night);
     }
 
     // one batched erase punches every hole; fill() leaves the renderer on
@@ -2688,6 +2766,8 @@ class DustValleyScene extends Phaser.Scene {
     this.townImages = [];
     this.townSigns = [];
     this.townLights = [];
+    this.townFades = []; // §43: {img, a} — glow/pool/spill alphas the clock
+                         // scales (poles stay: they're physical objects)
     this.townTime = 0;
 
     // ---- neon signs: tube text + baked halo. No GlowFX — a persistent
@@ -2757,6 +2837,7 @@ class DustValleyScene extends Phaser.Scene {
         .setScale(0.85).setTint(0xffb877).setAlpha(0.5)
         .setDepth(TOWN_POOL_DEPTH).setBlendMode(Phaser.BlendModes.ADD);
       this.townImages.push(pole, glow, pool);
+      this.townFades.push({ img: glow, a: 0.8 }, { img: pool, a: 0.5 });
       // the erase entry mirrors the ground pool: same footprint, near-full
       // strength so the lit sand reads bright under the veil
       this.townLights.push({ x: spot.x, y: spot.y + 4, sx: 0.85, sy: 0.85, a: 0.85 });
@@ -2774,6 +2855,7 @@ class DustValleyScene extends Phaser.Scene {
         .setScale(0.55, 0.32).setTint(0xffc98a).setAlpha(0.5)
         .setDepth(TOWN_SPILL_DEPTH).setBlendMode(Phaser.BlendModes.ADD);
       this.townImages.push(img);
+      this.townFades.push({ img, a: 0.5 });
       this.townLights.push({ x, y, sx: 0.55, sy: 0.32, a: 0.7 });
     }
   }
@@ -2782,11 +2864,14 @@ class DustValleyScene extends Phaser.Scene {
   // wobble over the steady base, plus rare short "struggling tube" dips on
   // a seeded per-sign schedule (deterministic placement discipline; the
   // timing itself is decorative and framerate-tolerant). Alphas stay
-  // inside [0.30, 1.0] so the ADD blend never blows out the grade.
+  // inside [0.30, 1.0] so the ADD blend never blows out the grade. §43
+  // scales every authored light by the clock's nightness — at noon only
+  // the physical lamp poles remain.
   updateTownLife(dt) {
     if (!this.townSigns || !this.townSigns.length) return;
     this.townTime += dt;
     const t = this.townTime;
+    const night = this.dayNightness();
     for (const s of this.townSigns) {
       let a = TOWN_SIGN_BASE + TOWN_SIGN_WOBBLE *
         Math.sin(t * 2.3 + s.phase) * Math.sin(t * 6.1 + s.phase * 1.7);
@@ -2799,9 +2884,11 @@ class DustValleyScene extends Phaser.Scene {
         s.dipFor = 0.07 + s.rnd() * 0.11;
       }
       // clamp, not just by construction: the dip's stutter can graze the
-      // envelope floor, and the ADD blend must never read below it
-      s.img.setAlpha(Math.min(1, Math.max(0.3, a)));
+      // envelope floor, and the ADD blend must never read below it.
+      // The nightness scale can only pull alpha down, never above 1
+      s.img.setAlpha(night * Math.min(1, Math.max(0.3, a)));
     }
+    for (const f of this.townFades) f.img.setAlpha(f.a * night);
   }
 
   // ColorMatrix grade + porthole vignette on one camera. The grade is the
@@ -3038,6 +3125,9 @@ class DustValleyScene extends Phaser.Scene {
     if (this.state.mode === 'title') {
       DustKeys.clearPresses();
       if (!this.multiplayer) updateTraffic(this, this.traffic, this.locals, simTotal);
+      // §43: the ambient clock runs in attract mode too — the town lives
+      // and dims while the title screen plays
+      this.updateDayNight(simTotal);
       this.updateTownLife(simTotal);
       this.updateDusk();
       return;
@@ -3083,6 +3173,8 @@ class DustValleyScene extends Phaser.Scene {
     this.updateRaceBeeps();
     this.updateDanceFx(time);
     this.updateAmbient(simTotal);
+    // §43: the clock decides the shade before anything reads it…
+    this.updateDayNight(simTotal);
     // §42: the sign flicker runs before the veil reads the town-light state
     this.updateTownLife(simTotal);
     // §41: after both — the veil reads danceGlow + flash state they just set
