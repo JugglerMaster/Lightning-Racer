@@ -291,6 +291,31 @@ function buildWorld(scene) {
     .setOrigin(0, 0).setDepth(-30)
     .setTileScale(1 / TEX_SCALE, 1 / TEX_SCALE);
 
+  // §45 dirt patches: large soft tonal blobs scattered over the open sand —
+  // the mid-scale variation that stops the 64 px tile from reading as
+  // wallpaper. Seeded (the fx probe recomputes the placement from
+  // mulberry32(450046) in the same call order), static, and at depth -29.5:
+  // above the sand (-30), below the road bands (-29), the plaza (-28.5) and
+  // the wear decals (-28.7), so patches under tarmac are masked for free.
+  // Zero per-frame cost, renderer-agnostic, no post-FX — and the DVFX
+  // switch never touches them: they are the ground, not effects.
+  scene.sandPatches = [];
+  const patchRnd = mulberry32(450046);
+  const PATCH_TINTS = [0xa5825a, 0x8a6f4e, 0xc2a071, 0x96754e, 0xb8946a];
+  for (let i = 0; i < 84; i++) {
+    const img = scene.add.image(
+      patchRnd() * WORLD.width,
+      patchRnd() * WORLD.height,
+      `sandPatch${Math.floor(patchRnd() * 3)}`,
+    )
+      .setDepth(-29.5)
+      .setScale((0.8 + patchRnd() * 1.2) / TEX_SCALE)
+      .setRotation(patchRnd() * Math.PI * 2)
+      .setAlpha(0.06 + patchRnd() * 0.04)
+      .setTint(PATCH_TINTS[Math.floor(patchRnd() * PATCH_TINTS.length)]);
+    scene.sandPatches.push(img);
+  }
+
   // road surfaces (tile position keyed to world coords so the overlapping
   // bands line up without a visible seam). Each band is painted by its
   // `surface` name (ROAD_SURFACES in js/world.js), so a course file alone
@@ -359,9 +384,12 @@ function buildWorld(scene) {
   // Outer corners: the road bands make a sharp 90° corner that pokes out
   // past the rounded guide line — cut it back with sand so the road surface
   // follows the curve (arc = line path radius + half line width).
-  const sandSpeck = [0xc99a5e, 0xe0bd86, 0xc98f58, 0xb88a4a];
+  // §45: the cut patches paint ground over the road corners — they read the
+  // shared palette (js/textures.js SAND_PALETTE) so they can never disagree
+  // with the sand tile
+  const sandSpeck = SAND_PALETTE.speckHexes;
   for (const c of lines.cuts) {
-    eg.fillStyle(0xd4a56a, 1);
+    eg.fillStyle(SAND_PALETTE.baseHex, 1);
     eg.beginPath();
     eg.moveTo(c.cx, c.cy);
     eg.lineTo(c.cx + c.dx, c.cy + c.dy);

@@ -213,6 +213,11 @@ reachable via the fountain plaza menu.
   spark also throws a faint additive halo that lingers a beat longer
   than the spark. No render targets, no shader pass — the pixel art stays
   exactly as crisp as you left it.
+- **Realistic dirt** — the desert no longer reads as beach sand: a muted
+  brown tile carrying grain dither, wind ripples, speckle clusters and
+  pebbles, plus large soft tonal patches scattered across the valley so
+  the ground never repeats like wallpaper. All baked at boot; zero GPU
+  cost, both renderers.
 - **WebGL required** — the game renders with WebGL; a browser that can't
   provide it gets a styled boot notice instead of a broken canvas.
 - **FX toggle** — the pause-menu **FX** button (or `?fx=off` in the URL)

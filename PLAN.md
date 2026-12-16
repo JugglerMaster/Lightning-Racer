@@ -3306,6 +3306,62 @@ was re-verified against the Phaser 3.90 source before this landed), so
 
 ---
 
+## 45. Realistic desert dirt `[x]`
+
+The ground read as wallpaper: one flat golden tile (`#d4a56a` + 60 uniform
+speckles, unseeded) repeated ~50×37 times over the whole world. §45 gives
+it real-dirt character at two scales — close-up detail in the tile, and
+mid-scale tonal variation across the world — with a browner, muted palette
+that stops reading as beach sand.
+
+### What changed
+
+- **`SAND_PALETTE`, one source of truth** (`js/textures.js`): the muted
+  desert brown base `#b28f63`, its integer form for graphics calls, and the
+  four speck tones in string + integer pairs. The tile bake, the road-corner
+  cut patches in `js/main.js` (which previously hardcoded `0xd4a56a` and
+  the old speck hexes) and the world scatter all read it, so the ground can
+  never disagree with itself.
+- **The tile bakes multi-octave detail** (`drawSand`): wrap-safe mottle
+  blobs (radial gradients drawn with 9-offset wrap copies so they cross
+  tile edges seamlessly), faint wind ripples (slope-1 band family at 5%/4%
+  alpha — spacing 8 divides the 64 px tile, so the pattern is invariant
+  under tiling), a 1-texel grain dither, clustered speckle runs instead of
+  uniform scatter, and a few two-texel pebbles with sun-hit highlights.
+  Every placement is seeded (`mulberry32`, the §39 pattern) — every boot
+  bakes identical art.
+- **The patch layer kills the repeat** (`buildWorld`): 84 static images of
+  three baked soft white blobs (`sandPatch0-2`, 5-7 wobbling radial lobes
+  each), tinted per instance from the dirt family, alpha 0.06-0.10, scale
+  0.8-2.0x, random rotation, scattered by `mulberry32(450046)`. Depth
+  **-29.5**: above the sand tileSprite (-30), below the road bands (-29),
+  the wear decals (-28.7) and the plaza (-28.5) — patches under tarmac are
+  masked for free, no occlusion logic. The blobs are LINEAR-filtered (the
+  same per-texture override the car family uses) so the upscaled falloff
+  stays smooth.
+- **Zero runtime cost, zero post-FX.** Everything is baked at boot or a
+  static image; no FBOs, no pipelines, no per-frame work, both renderers,
+  and the DVFX switch never touches it — the patches are the ground, not
+  effects.
+
+### Verified
+
+- `tests/fx-noir-probe.spec.js` grew from twelve tests to fifteen: the tile
+  pixel probe (the `SAND_PALETTE` base dominates and beats every blend
+  colour, every texel stays in the brown family, multi-octave detail over
+  the old flat fill), the patch layer (84 seeded images at -29.5, placement
+  recomputed from `mulberry32(450046)` in `buildWorld`'s call order, above
+  the real sand sprite, untouched by DVFX), and palette consistency
+  (string/integer pairs parallel, every scatter tint in the dirt family).
+- Full suite green (106 tests; cannon-probe is the known parallel-load
+  flake — passes in isolation).
+- Screenshot check: the noon field shows brown grain, speckle clusters and
+  faint tonal zones; the road-corner cut patches match the tile palette
+  exactly; the 22:00 shot reads as muted desert dirt under the shade.
+- `node --check js/textures.js js/main.js` + the probe spec: clean.
+
+---
+
 ## Build order
 
 1. ~~**0.1 boost**~~ — done (verified: browser probes + user driving test)
@@ -3380,6 +3436,10 @@ was re-verified against the Phaser 3.90 source before this landed), so
     flames + blast bursts, wrapped on `emitParticleAt`; DVBLOOM sub-switch
     of DVFX with its own pause button + `?bloom=off`; zero FBOs, zero
     pipelines; probe 12/12)
+32. ~~**45 realistic desert dirt**~~ — done (muted brown `SAND_PALETTE`
+    as the single source of truth; multi-octave seeded tile bake — mottle,
+    wind ripples, grain, speckle runs, pebbles; 84 seeded soft-blob patches
+    at depth -29.5 kill the wallpaper repeat; zero post-FX; probe 15/15)
 
 ## Verification checklist (per feature)
 

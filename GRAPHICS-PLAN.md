@@ -296,6 +296,22 @@ empirically before writing a line of game code:
   own pause toggle (`BLOOM` / `?bloom=off` / localStorage `dv_bloom`)
   wired as a sub-switch of the DVFX master.
 
+### §45 — Realistic desert dirt [shipped]
+
+- The ground read as wallpaper: one flat golden tile repeated ~50×37
+  times, in a beach-sand hue.
+- **Shipped (see PLAN.md §45):** two scales of correction, both baked.
+  `SAND_PALETTE` becomes the single source of truth for the dirt (muted
+  brown `#b28f63` + four speck tones, string/integer pairs) — the tile
+  bake, the road-corner cut patches and the world scatter all read it.
+  `drawSand` gains multi-octave detail (wrap-safe mottle blobs, faint
+  wind ripples, 1-texel grain, clustered speckle runs, pebbles), all
+  seeded so every boot bakes identical art. On top, 84 static soft-blob
+  images (`sandPatch0-2`, tinted, alpha 0.06-0.10) scatter across the
+  world at depth -29.5 — above the sand, under the roads — killing the
+  repeat without any occlusion logic. Zero post-FX, zero per-frame cost,
+  both renderers, never touched by the DVFX switch.
+
 ## Backlog — upgrades not elected yet
 
 World improvements:

@@ -72,10 +72,139 @@ function mulberry32(seed) {
 }
 
 
-// ---- sand tile ----
+// §45: the one source of truth for the dirt palette. The tile bake below,
+// the road-corner cut patches and the world scatter in js/main.js all read
+// it, so the ground can never disagree with itself. Muted desert brown —
+// the pre-§45 golden #d4a56a read as beach sand; real dirt is browner.
+const SAND_PALETTE = {
+  base: '#b28f63',
+  baseHex: 0xb28f63,
+  specks: ['#a5825a', '#bd9a6e', '#ab8a5e', '#96754e'],
+  speckHexes: [0xa5825a, 0xbd9a6e, 0xab8a5e, 0x96754e],
+};
+
+// hex string -> rgba() at an alpha, for the wrap-safe gradient blobs
+function rgba(hex, a) {
+  const n = parseInt(hex.slice(1), 16);
+  return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
+}
+
+// ---- sand tile (§45 rework) ----
+// Real-dirt character in one 64x64 tile: a muted brown base, wrap-safe
+// mottle blobs for mid-scale tonal zones, faint wind ripples, clustered
+// speckle patches, 1-texel grain and a few pebbles. Everything seeded —
+// every boot bakes identical art (the §39 pattern) — and every element is
+// drawn with 9-offset wrap copies so the tile seams cleanly when it
+// repeats. The large-scale anti-wallpaper layer is the scattered
+// sandPatch blobs (baked below, placed by buildWorld in js/main.js).
 function drawSand(ctx, w, h) {
-  fill(ctx, 0, 0, w, h, '#d4a56a');
-  speckles(ctx, w, h, ['#c99a5e', '#e0bd86', '#c98f58', '#b88a4a'], 60, 2);
+  const rnd = mulberry32(450045);
+  fill(ctx, 0, 0, w, h, SAND_PALETTE.base);
+
+  // wrap-safe dot: one 9-offset draw so texels at an edge continue on the
+  // far side instead of being cut at the seam
+  const WRAP = [[0, 0], [-w, 0], [w, 0], [0, -h], [0, h],
+    [-w, -h], [w, -h], [-w, h], [w, h]];
+  const dot = (x, y, size, color, alpha = 1) => {
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = color;
+    for (const [ox, oy] of WRAP) ctx.fillRect(x + ox, y + oy, size, size);
+    ctx.globalAlpha = 1;
+  };
+
+  // 1. mottle: soft tonal zones (7-18 px radius, ~18% peak alpha) crossing
+  //    tile edges seamlessly — the mid-scale variation the flat fill lacked
+  const mottle = ['#a8865c', '#bb9769', '#ad8a5f', '#c2a071', '#9c7b55'];
+  for (let i = 0; i < 12; i++) {
+    const x = rnd() * w, y = rnd() * h;
+    const r = 7 + rnd() * 11;
+    const c = mottle[Math.floor(rnd() * mottle.length)];
+    for (const [ox, oy] of WRAP) {
+      const g = ctx.createRadialGradient(x + ox, y + oy, 0, x + ox, y + oy, r);
+      g.addColorStop(0, rgba(c, 0.18));
+      g.addColorStop(1, rgba(c, 0));
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(x + ox, y + oy, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // 2. wind ripples: faint diagonal bands (slope 1, spacing 8 — divides the
+  //    64 px tile, so the family {x - y = 8k} is invariant under tiling).
+  //    A darker and a lighter stroke one texel apart read as wind-carved
+  //    relief: close-up it sells the desert, from far it disappears.
+  ctx.globalAlpha = 0.05;
+  ctx.strokeStyle = '#7d6344';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  for (let k = -8; k <= 8; k++) {
+    ctx.moveTo(k * 8, 0);
+    ctx.lineTo(k * 8 + h, h);
+  }
+  ctx.stroke();
+  ctx.globalAlpha = 0.04;
+  ctx.strokeStyle = '#cda87a';
+  ctx.beginPath();
+  for (let k = -8; k <= 8; k++) {
+    ctx.moveTo(k * 8 + 1, 0);
+    ctx.lineTo(k * 8 + 1 + h, h);
+  }
+  ctx.stroke();
+  ctx.globalAlpha = 1;
+
+  // 3. grain: 1-texel dither in dark and light pairs — the fine noise that
+  //    stops the fill from reading as plastic
+  for (let i = 0; i < 450; i++) {
+    dot(Math.floor(rnd() * w), Math.floor(rnd() * h), 1,
+      rnd() < 0.5 ? '#8f7050' : '#c6a678', 0.07);
+  }
+
+  // 4. speckle: gravel in clustered runs (real dirt speckles in patches,
+  //    not uniform scatter) plus a light sprinkle of singles
+  for (let i = 0; i < 7; i++) {
+    const cx = rnd() * w, cy = rnd() * h;
+    const n = 8 + Math.floor(rnd() * 7);
+    for (let j = 0; j < n; j++) {
+      const a = rnd() * Math.PI * 2, d = rnd() * 5;
+      dot(Math.floor(cx + Math.cos(a) * d), Math.floor(cy + Math.sin(a) * d),
+        rnd() < 0.3 ? 2 : 1,
+        SAND_PALETTE.specks[Math.floor(rnd() * SAND_PALETTE.specks.length)]);
+    }
+  }
+  for (let i = 0; i < 24; i++) {
+    dot(Math.floor(rnd() * w), Math.floor(rnd() * h), rnd() < 0.25 ? 2 : 1,
+      SAND_PALETTE.specks[Math.floor(rnd() * SAND_PALETTE.specks.length)]);
+  }
+
+  // 5. pebbles: a two-texel stone with a one-texel sun-hit highlight
+  for (let i = 0; i < 5; i++) {
+    const x = Math.floor(rnd() * w), y = Math.floor(rnd() * h);
+    dot(x, y, 2, '#7c6247');
+    dot(x, y, 1, '#d8bb8e');
+  }
+}
+
+// ---- §45 dirt patch blob ----
+// One soft, irregular white blob: 5-7 overlapping radial lobes whose radii
+// wobble, so no two patches share an outline. Baked at full white and
+// tinted per instance by the buildWorld scatter (a white base keeps one
+// texture reusable across the whole tint family).
+function drawSandBlob(ctx, w, h, rnd) {
+  const lobes = 5 + Math.floor(rnd() * 3);
+  for (let i = 0; i < lobes; i++) {
+    const x = w * (0.32 + rnd() * 0.36);
+    const y = h * (0.32 + rnd() * 0.36);
+    const r = w * (0.16 + rnd() * 0.14);
+    const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+    g.addColorStop(0, 'rgba(255,255,255,0.55)');
+    g.addColorStop(0.55, 'rgba(255,255,255,0.30)');
+    g.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
 }
 
 // ---- asphalt road tile (the race loop; edge/centre lines are drawn by the
@@ -904,6 +1033,14 @@ function generateTextures(game) {
   drawSand(sct, 64, 64);
   game.textures.addCanvas('sand', sand);
 
+  // §45 dirt patches: three soft irregular blobs baked white, tinted and
+  // alphaed per instance by the buildWorld scatter (js/main.js)
+  for (let v = 0; v < 3; v++) {
+    const { canvas: blob, ctx: bct } = texCanvas(96, 96);
+    drawSandBlob(bct, 96, 96, mulberry32(450046 + v));
+    game.textures.addCanvas(`sandPatch${v}`, blob);
+  }
+
   // race-loop asphalt tile
   const { canvas: road, ctx: rct } = texCanvas(64, 64);
   drawRoad(rct, 64, 64);
@@ -1115,6 +1252,14 @@ function generateTextures(game) {
   for (const key of ['sand', 'road', 'wall']) {
     const tex = game.textures.get(key);
     if (tex && tex.setWrap) tex.setWrap(Phaser.Textures.WrapMode.REPEAT);
+  }
+  // §45 dirt patches: soft blobs scaled 0.8-2.0x at placement — LINEAR so
+  // the upscaled falloff stays smooth instead of stepping on texel edges
+  // (the same per-texture override the car family uses; survives the
+  // pixelArt config).
+  for (const key of ['sandPatch0', 'sandPatch1', 'sandPatch2']) {
+    const tex = game.textures.get(key);
+    if (tex && tex.setFilter) tex.setFilter(LINEAR);
   }
 }
 

@@ -72,6 +72,18 @@
 //  23. The DVFX master switch gates the sub-switch: FX off hides the BLOOM
 //      button and silences the halos without touching DVBLOOM's own state;
 //      FX back on resumes them with no rebuild.
+//
+// §45 realistic-dirt invariants (both renderers — baked canvas art, zero
+// post-FX, never touched by the DVFX switch):
+//  24. The sand tile bakes multi-octave detail from SAND_PALETTE: a brown
+//      family base with the shared palette colour dominant, grain/ripples/
+//      speckle/pebble detail on top of the old flat fill.
+//  25. The patch layer scatters 84 seeded soft blobs at depth -29.5 (above
+//      the sand tileSprite at -30, below the roads) — static images,
+//      reproducible from mulberry32(450046) in buildWorld's call order.
+//  26. One palette: SAND_PALETTE stays internally consistent (string/integer
+//      pairs), the patch tints all sit in the same brown family, and the
+//      three blob textures are baked.
 const { test, expect } = require('@playwright/test');
 const { startDedicatedServer, stopDedicatedServer } = require('./dedicated-server');
 
@@ -1118,4 +1130,150 @@ test('§44: the DVFX master switch gates the bloom sub-switch', async ({ page })
   expect(resumed.twins, 'nothing grew or shrank').toBe(2);
 
   expect(errors, 'no page errors').toEqual([]);
+});
+
+// §45 realistic-dirt invariants (both renderers — the art is renderer-
+// agnostic baked canvas work, zero post-FX):
+//  24. The sand tile bakes multi-octave detail from SAND_PALETTE: a brown
+//      family base with the shared palette colour dominant, grain/ripples/
+//      speckle/pebble detail on top of the old flat fill.
+//  25. The patch layer scatters 84 seeded soft blobs at depth -29.5 (above
+//      the sand tileSprite at -30, below the roads) — static images,
+//      reproducible from mulberry32(450046) in buildWorld's call order,
+//      untouched by the DVFX switch.
+//  26. One palette: SAND_PALETTE stays internally consistent (string/integer
+//      pairs), the patch tints all sit in the same brown family, and the
+//      three blob textures are baked.
+test('§45: the sand tile bakes real-dirt detail from the shared palette', async ({ page }) => {
+  const errors = [];
+  wireErrors(page, errors, 'sandtile');
+  await joinGame(page, 'SandNoir');
+
+  const tile = await page.evaluate(() => {
+    const tex = window.dustValley.textures.get('sand');
+    const src = tex.getSourceImage();
+    const { data } = src.getContext('2d')
+      .getImageData(0, 0, src.width, src.height);
+    const counts = new Map();
+    let notBrown = false;
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i + 3] < 255) continue;
+      const key = `${data[i]},${data[i + 1]},${data[i + 2]}`;
+      counts.set(key, (counts.get(key) || 0) + 1);
+      if (data[i + 2] > data[i]) notBrown = true; // b > r: not a dirt tone
+    }
+    const top = [...counts.entries()].sort((a, b) => b[1] - a[1]);
+    return {
+      distinct: counts.size,
+      topColor: top[0][0],
+      topShare: top[0][1] / (src.width * src.height),
+      secondShare: top[1][1] / (src.width * src.height),
+      notBrown,
+      want: SAND_PALETTE.base,
+    };
+  });
+
+  // the bake reads the shared constant — its colour dominates the tile...
+  expect(tile.topColor, 'the SAND_PALETTE base dominates the tile')
+    .toBe(tile.want.slice(1).match(/../g).map((x) => parseInt(x, 16)).join(','));
+  // the ripple strokes concentrate into one blend colour each (~1/4 of the
+  // tile), so base wins by ~2x rather than by an order of magnitude
+  expect(tile.topShare / tile.secondShare, '...and beats every blend colour')
+    .toBeGreaterThan(1.5);
+  // ...over multi-octave detail, not the old flat 5-colour fill
+  expect(tile.distinct, 'grain, ripples, mottle, speckle and pebbles all show')
+    .toBeGreaterThan(10);
+  expect(tile.notBrown, 'every texel stays in the brown family').toBe(false);
+
+  expect(errors, 'no page errors').toEqual([]);
+});
+
+test('§45: the patch layer scatters seeded blobs above the sand, under the roads', async ({ page }) => {
+  const errors = [];
+  wireErrors(page, errors, 'patches');
+  await joinGame(page, 'PatchNoir');
+
+  const layer = await page.evaluate(() => {
+    const s = window.dustValley.scene.scenes[0];
+    const patches = s.sandPatches || [];
+    // recompute the buildWorld scatter in its exact call order
+    const rnd = mulberry32(450046);
+    const TINTS = [0xa5825a, 0x8a6f4e, 0xc2a071, 0x96754e, 0xb8946a];
+    const expected = [];
+    for (let i = 0; i < 84; i++) {
+      expected.push({
+        x: rnd() * WORLD.width,
+        y: rnd() * WORLD.height,
+        v: Math.floor(rnd() * 3),
+        scale: (0.8 + rnd() * 1.2) / TEX_SCALE,
+        rot: rnd() * Math.PI * 2,
+        alpha: 0.06 + rnd() * 0.04,
+        tint: TINTS[Math.floor(rnd() * TINTS.length)],
+      });
+    }
+    const actual = patches.map((p) => ({
+      x: p.x,
+      y: p.y,
+      v: parseInt(p.texture.key.replace('sandPatch', ''), 10),
+      scale: p.scaleX,
+      rot: p.rotation,
+      alpha: p.alpha,
+      tint: p.tint, // a plain number in Phaser 3.90
+    }));
+    // Phaser normalizes rotation into [-pi, pi]; wrap both sides the same
+    const wrapRot = (r) =>
+      ((r + Math.PI) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI) - Math.PI;
+    return {
+      count: patches.length,
+      allImages: patches.every((p) => p.type === 'Image'),
+      allVisible: patches.every((p) => p.visible),
+      allDepth: patches.every((p) => p.depth === -29.5),
+      sandBelow: s.children.list.some((c) =>
+        c.type === 'TileSprite' && c.depth === -30),
+      blobsBaked: ['sandPatch0', 'sandPatch1', 'sandPatch2']
+        .every((k) => window.dustValley.textures.exists(k)),
+      match: actual.length === expected.length && actual.every((a, i) => {
+        const e = expected[i];
+        return Math.abs(a.x - e.x) < 0.001 && Math.abs(a.y - e.y) < 0.001 &&
+          a.v === e.v && Math.abs(a.scale - e.scale) < 1e-9 &&
+          Math.abs(wrapRot(a.rot) - wrapRot(e.rot)) < 1e-6 &&
+          Math.abs(a.alpha - e.alpha) < 1e-9 && a.tint === e.tint;
+      }),
+    };
+  });
+  expect(layer.count, '84 patches scattered').toBe(84);
+  expect(layer.allImages, 'all static images').toBe(true);
+  expect(layer.allVisible, 'the DVFX switch never hides the ground').toBe(true);
+  expect(layer.allDepth, 'all riding at -29.5').toBe(true);
+  expect(layer.sandBelow, '...above the real sand tileSprite').toBe(true);
+  expect(layer.blobsBaked, 'the three blob textures are baked').toBe(true);
+  expect(layer.match, 'the placement is seeded and reproducible').toBe(true);
+
+  expect(errors, 'no page errors').toEqual([]);
+});
+
+test('§45: one palette — strings, integers and tints agree everywhere', async ({ page }) => {
+  await joinGame(page, 'PaletteNoir');
+
+  const pal = await page.evaluate(() => {
+    const s = window.dustValley.scene.scenes[0];
+    const patches = s.sandPatches || [];
+    return {
+      hexMatches: SAND_PALETTE.baseHex ===
+        parseInt(SAND_PALETTE.base.slice(1), 16),
+      specksParallel: SAND_PALETTE.specks.length === SAND_PALETTE.speckHexes.length,
+      specksMatch: SAND_PALETTE.specks.every((c, i) =>
+        SAND_PALETTE.speckHexes[i] === parseInt(c.slice(1), 16)),
+      tintsBrown: (patches || []).every((p) => {
+        const n = p.tint;
+        const r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+        return r > g && g > b; // every patch tint sits in the dirt family
+      }),
+    };
+  });
+  expect(pal.hexMatches, 'baseHex is the base string as an integer').toBe(true);
+  expect(pal.specksParallel, 'the speck arrays stay parallel').toBe(true);
+  expect(pal.specksMatch, 'every speck hex matches its string').toBe(true);
+  expect(pal.tintsBrown, 'the scatter tints all read the same family')
+    .toBe(true);
 });
