@@ -257,10 +257,18 @@ empirically before writing a line of game code:
   needed. Cross-ignores register both ways (`layoutSplit()` and a late
   `buildDusk()` when cam2 exists).
 
-### §42 — Lighting overhaul II: town life [planned]
+### §42 — Lighting overhaul II: town life [shipped]
 
 - Neon diner/motel/gas-station signs with subtle flicker, streetlamps,
   doorway spill glow; bloom × light interplay tuned together.
+- **Shipped (see PLAN.md §42):** tube-text signs baked
+  with stacked shadow-blur halos (no GlowFX, no emitter post FX — the
+  §40 cost model still holds; "bloom × light interplay" reads as halos
+  authored against the §40 −0.18 desaturation grade), seeded dual-sine +
+  dip flicker clamped to [0.30, 1.0], `townLampSpots()` shoulder lamps
+  derived from the live road bands (capped 24), doorway spills on
+  authored faces, and a per-seat town blob pool joining the §41 batched
+  erase. Built renderer-agnostic; hidden whole by the DVFX switch.
 
 ### §43 — Day/night cycle [on hold]
 

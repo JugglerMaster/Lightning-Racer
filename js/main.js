@@ -68,6 +68,72 @@ const DUSK_BLOB_POOL = 8;           // dance strobe + up to 6 crash flashes
 const DUSK_RT_W = GAME_WIDTH / TEX_SCALE + DUSK_MARGIN * 2;    // 800
 const DUSK_RT_H = GAME_HEIGHT / TEX_SCALE + DUSK_MARGIN * 2;  // 560
 
+// §42 town life: neon roofline signs, road-shoulder streetlamps and doorway
+// spills. Static additive art — no emitter post FX anywhere (§40's cost
+// model rejects persistent full-canvas RTs); the neon halos are baked into
+// the sign textures and authored saturated enough to survive §40's -0.18
+// desaturation grade. Built for every renderer (ADD blends work on Canvas2D
+// like the §39 statics); applyFx() hides the layer with the quality switch,
+// and the lamps/spills punch veil holes through updateDuskSeat's town pool.
+const TOWN_POOL_DEPTH = 2.9;    // lamp ground pool on sand: above the
+                                // tumbleweeds (2.4/2.5), below buildings (3)
+const TOWN_LAMP_DEPTH = 3.4;    // pole + head: above the buildings, cars
+                                // (5/10) drive past in front of them
+const TOWN_SPILL_DEPTH = 3.5;   // doorway spill: grazes the facade + ground
+const TOWN_SIGN_DEPTH = 11.7;   // signs + lamp head glows: above the §41
+                                // veil (11.5), below the crash flash (12)
+const TOWN_SIGN_BASE = 0.94;    // steady-state tube alpha (max with wobble: 1)
+const TOWN_SIGN_WOBBLE = 0.06;  // dual-sine flicker amplitude
+const TOWN_LAMP_SPACING = 620;  // world px between lamps along a band
+const TOWN_LAMP_CAP = 24;       // veil-budget cap for a pathological course
+
+// Neon sign recipes: key is the BUILDINGS entry the sign rides (derived, so
+// a published course that moves or drops a building moves its sign too);
+// halo + core are canvas colors — the core reads as the hot tube, the halo
+// as its glow. Authored pre-grade; the saturation survives §40's desaturate.
+const TOWN_SIGN_DEFS = [
+  { key: 'diner',       tex: 'neon_diner', text: 'DINER', halo: '#ff2d86', core: '#ffc4dd' },
+  { key: 'motel',       tex: 'neon_motel', text: 'MOTEL', halo: '#ff7a2a', core: '#ffe3c2' },
+  { key: 'gas_station', tex: 'neon_gas',   text: 'GAS',   halo: '#2aff9a', core: '#d2ffe9' },
+];
+
+// Doorway spills: which face of each lit building the warm pool sits on.
+// Diner/motel face the plaza axis; gas/burger face their service aprons.
+const TOWN_SPILL_FACES = {
+  diner: 'east', motel: 'west', gas_station: 'north', burger_dog: 'north',
+};
+
+// §42 streetlamp placement: lamps at ~TOWN_LAMP_SPACING along each road
+// band's shoulders, alternating sides, capped so a pathological road
+// network can't inflate the per-frame veil budget. Derived from the live
+// roadBands() so published courses get a lit ring road too; short pads and
+// drives stay unlit, and a shoulder that lands inside another band (a
+// driveway mouth, say) is skipped so no lamp stands mid-road.
+function townLampSpots() {
+  const bands = roadBands();
+  const spots = [];
+  const inBand = (x, y, pad) => bands.some((b) =>
+    x > b.x - pad && x < b.x + b.w + pad &&
+    y > b.y - pad && y < b.y + b.h + pad);
+  for (const b of bands) {
+    if (spots.length >= TOWN_LAMP_CAP) break;
+    const horiz = b.w >= b.h;
+    const len = horiz ? b.w : b.h;
+    if (len < 500) continue; // short pads/drives stay unlit
+    const n = Math.min(Math.round(len / TOWN_LAMP_SPACING),
+      TOWN_LAMP_CAP - spots.length);
+    for (let i = 0; i < n; i++) {
+      const t = (i + 0.5) / n;
+      // 12 px off the band edge: clear of the asphalt, but still inside the
+      // 8 px inBand pad so a shoulder that clips another band gets dropped
+      const x = horiz ? b.x + t * b.w : (i % 2 === 0 ? b.x + b.w + 12 : b.x - 12);
+      const y = horiz ? (i % 2 === 0 ? b.y + b.h + 12 : b.y - 12) : b.y + t * b.h;
+      if (!inBand(x, y, 8)) spots.push({ x, y });
+    }
+  }
+  return spots;
+}
+
 function joinOverlayOpen() {
   const el = document.getElementById('join');
   return !!el && !el.classList.contains('hidden');
@@ -1272,6 +1338,10 @@ class DustValleyScene extends Phaser.Scene {
     // the onNetCrash bystander relay)
     this.flashPool = [];
 
+    // §42 town life: neon signs, streetlamps, doorway spills — static art
+    // built once, before the DVFX wiring below so applyFx() can hide it
+    this.buildTownLife();
+
     // §39 quality switch wiring: pause-menu button (live toggle) + ?fx= URL
     // override + localStorage persistence. applyFx handles the static layer;
     // the per-frame emitters consult DVFX.enabled() at their emit sites;
@@ -2457,6 +2527,7 @@ class DustValleyScene extends Phaser.Scene {
     this.duskRTs = [null, null];
     this.duskCones = [[], []];
     this.duskBlobs = [[], []];
+    this.townBlobs = [[], []];
     for (let seat = 0; seat < 2; seat++) {
       const rt = this.add.renderTexture(0, 0, DUSK_RT_W, DUSK_RT_H)
         .setOrigin(0).setDepth(DUSK_DEPTH).setVisible(false);
@@ -2469,6 +2540,12 @@ class DustValleyScene extends Phaser.Scene {
         // the danceGlow radial doubles as the blob light: erase reads alpha
         // only, so its tint is irrelevant here
         this.duskBlobs[seat].push(this.make.image({ key: 'danceGlow', add: false }));
+      }
+      // §42: one erase entry per static town light (lamps + doorway spills)
+      // — buildTownLife ran before the first syncPostFx, so the count is
+      // known here and the pool never resizes
+      for (let i = 0; i < (this.townLights || []).length; i++) {
+        this.townBlobs[seat].push(this.make.image({ key: 'danceGlow', add: false }));
       }
     }
     this.duskBuilt = true;
@@ -2577,11 +2654,153 @@ class DustValleyScene extends Phaser.Scene {
       e.setAlpha(f.img.alpha);
     }
 
+    // §42 town lights: every streetlamp pool + doorway spill punches a hole
+    // too. Static and few (capped at build time), so no bounds filter or
+    // distance sort — anything outside the RT clips against the FBO for free
+    const town = this.townBlobs[seat];
+    let nTown = 0;
+    for (const L of this.townLights || []) {
+      if (nTown >= town.length) break;
+      const e = town[nTown++];
+      e.setPosition(L.x - left, L.y - top);
+      e.setScale(L.sx, L.sy);
+      e.setAlpha(L.a);
+    }
+
     // one batched erase punches every hole; fill() leaves the renderer on
     // NORMAL blend, which batchGameObject relies on in erase mode (it skips
     // per-entry setBlendMode there)
-    if (nCones > 0 || nBlobs > 0) {
-      rt.erase(cones.slice(0, nCones).concat(blobs.slice(0, nBlobs)));
+    if (nCones > 0 || nBlobs > 0 || nTown > 0) {
+      rt.erase(cones.slice(0, nCones).concat(
+        blobs.slice(0, nBlobs), town.slice(0, nTown)));
+    }
+  }
+
+  // §42 town life: bake the sign + lamp textures, then place the three
+  // static layers — neon roofline signs, road-shoulder streetlamps (pole +
+  // head glow + ground pool), and doorway spills. Everything is additive
+  // except the poles, so the layer reads on Canvas2D too; the only
+  // per-frame cost is the sign flicker (updateTownLife) and the veil holes
+  // updateDuskSeat reads from this.townLights. Positions derive from the
+  // live course data (BUILDINGS + roadBands), so published courses get
+  // signs and lamps too — buildings that aren't in the course simply skip.
+  buildTownLife() {
+    this.townImages = [];
+    this.townSigns = [];
+    this.townLights = [];
+    this.townTime = 0;
+
+    // ---- neon signs: tube text + baked halo. No GlowFX — a persistent
+    // emitter is exactly what §40's cost model rejects; the halo lives in
+    // the texture, stacked shadow-blur passes build its density ----
+    for (let i = 0; i < TOWN_SIGN_DEFS.length; i++) {
+      const def = TOWN_SIGN_DEFS[i];
+      const b = (BUILDINGS || []).find((x) => x.key === def.key);
+      if (!b) continue;
+      if (!this.textures.exists(def.tex)) {
+        const tex = this.textures.createCanvas(def.tex, 160, 72);
+        const c = tex.context;
+        c.textAlign = 'center';
+        c.textBaseline = 'middle';
+        c.font = 'bold 36px monospace';
+        c.shadowColor = def.halo;
+        c.shadowBlur = 15;
+        c.fillStyle = def.halo;
+        for (let p = 0; p < 3; p++) c.fillText(def.text, 80, 37);
+        // hot core: the near-white tube center over a tight glow
+        c.shadowBlur = 5;
+        c.shadowColor = def.core;
+        c.fillStyle = def.core;
+        c.fillText(def.text, 80, 37);
+        tex.refresh();
+      }
+      // origin (0.5, 1): the sign's bottom edge rides the roofline
+      const img = this.add.image(b.x, b.y - b.h / 2, def.tex)
+        .setOrigin(0.5, 1).setScale(1 / TEX_SCALE)
+        .setDepth(TOWN_SIGN_DEPTH).setBlendMode(Phaser.BlendModes.ADD);
+      this.townImages.push(img);
+      const rnd = mulberry32(0x42c0de + i * 0x9e37);
+      this.townSigns.push({
+        img,
+        phase: rnd() * Math.PI * 2,
+        dipAt: 2 + rnd() * 6, // first flicker-dip inside the opening seconds
+        dipFor: 0,
+        rnd,
+      });
+    }
+
+    // ---- streetlamps: one texture, then pole + head glow + ground pool
+    // per spot. The head glow rides above the veil (TOWN_SIGN_DEPTH) so the
+    // lamp reads as a light source; the ground pool is what the lamp
+    // actually lights, and its veil hole lands in updateDuskSeat ----
+    if (!this.textures.exists('street_lamp')) {
+      const tex = this.textures.createCanvas('street_lamp', 28, 88);
+      const c = tex.context;
+      c.fillStyle = '#241a12';
+      c.fillRect(9, 82, 10, 6);   // base plate
+      c.fillRect(12, 10, 4, 74);  // pole
+      c.fillStyle = '#33241a';
+      c.fillRect(7, 4, 14, 9);    // head housing
+      c.shadowColor = '#ffd9a0';
+      c.shadowBlur = 8;
+      c.fillStyle = '#ffe9b8';
+      c.fillRect(9, 11, 10, 4);   // lit bulb
+      tex.refresh();
+    }
+    for (const spot of townLampSpots()) {
+      const pole = this.add.image(spot.x, spot.y, 'street_lamp')
+        .setOrigin(0.5, 1).setScale(1 / TEX_SCALE).setDepth(TOWN_LAMP_DEPTH);
+      const glow = this.add.image(spot.x, spot.y - 37, 'danceGlow')
+        .setScale(0.3).setTint(0xffd9a0).setAlpha(0.8)
+        .setDepth(TOWN_SIGN_DEPTH).setBlendMode(Phaser.BlendModes.ADD);
+      const pool = this.add.image(spot.x, spot.y + 4, 'danceGlow')
+        .setScale(0.85).setTint(0xffb877).setAlpha(0.5)
+        .setDepth(TOWN_POOL_DEPTH).setBlendMode(Phaser.BlendModes.ADD);
+      this.townImages.push(pole, glow, pool);
+      // the erase entry mirrors the ground pool: same footprint, near-full
+      // strength so the lit sand reads bright under the veil
+      this.townLights.push({ x: spot.x, y: spot.y + 4, sx: 0.85, sy: 0.85, a: 0.85 });
+    }
+
+    // ---- doorway spills: warm light under the diner/motel/gas/burger
+    // doors, on the authored face of each building ----
+    for (const key of Object.keys(TOWN_SPILL_FACES)) {
+      const b = (BUILDINGS || []).find((x) => x.key === key);
+      if (!b) continue;
+      const face = TOWN_SPILL_FACES[key];
+      const x = b.x + (face === 'east' ? b.w / 2 + 6 : face === 'west' ? -b.w / 2 - 6 : 0);
+      const y = b.y + (face === 'north' ? -b.h / 2 - 4 : 0);
+      const img = this.add.image(x, y, 'danceGlow')
+        .setScale(0.55, 0.32).setTint(0xffc98a).setAlpha(0.5)
+        .setDepth(TOWN_SPILL_DEPTH).setBlendMode(Phaser.BlendModes.ADD);
+      this.townImages.push(img);
+      this.townLights.push({ x, y, sx: 0.55, sy: 0.32, a: 0.7 });
+    }
+  }
+
+  // §42 sign flicker, once per frame from update(): a subtle dual-sine
+  // wobble over the steady base, plus rare short "struggling tube" dips on
+  // a seeded per-sign schedule (deterministic placement discipline; the
+  // timing itself is decorative and framerate-tolerant). Alphas stay
+  // inside [0.30, 1.0] so the ADD blend never blows out the grade.
+  updateTownLife(dt) {
+    if (!this.townSigns || !this.townSigns.length) return;
+    this.townTime += dt;
+    const t = this.townTime;
+    for (const s of this.townSigns) {
+      let a = TOWN_SIGN_BASE + TOWN_SIGN_WOBBLE *
+        Math.sin(t * 2.3 + s.phase) * Math.sin(t * 6.1 + s.phase * 1.7);
+      if (s.dipFor > 0) {
+        s.dipFor -= dt;
+        // stuttering dim while the tube struggles, then a fresh schedule
+        a *= 0.34 + 0.22 * Math.abs(Math.sin(t * 43 + s.phase));
+        if (s.dipFor <= 0) s.dipAt = t + 3.5 + s.rnd() * 7.5;
+      } else if (t >= s.dipAt) {
+        s.dipFor = 0.07 + s.rnd() * 0.11;
+      }
+      // clamp, not just by construction: the dip's stutter can graze the
+      // envelope floor, and the ADD blend must never read below it
+      s.img.setAlpha(Math.min(1, Math.max(0.3, a)));
     }
   }
 
@@ -2660,6 +2879,9 @@ class DustValleyScene extends Phaser.Scene {
       w.shadow.setVisible(on);
     }
     if (this.windDust) this.windDust.setVisible(on);
+    // §42: the whole town-light layer hides with the switch (static art,
+    // built once at create(); the veil holes ride updateDuskSeat)
+    for (const o of this.townImages || []) o.setVisible(on);
     // §41: the dusk veils hide/show with the switch (they only exist on
     // WebGL + FX-on; syncDuskVisibility no-ops before the first build)
     this.syncDuskVisibility();
@@ -2816,6 +3038,7 @@ class DustValleyScene extends Phaser.Scene {
     if (this.state.mode === 'title') {
       DustKeys.clearPresses();
       if (!this.multiplayer) updateTraffic(this, this.traffic, this.locals, simTotal);
+      this.updateTownLife(simTotal);
       this.updateDusk();
       return;
     }
@@ -2860,6 +3083,8 @@ class DustValleyScene extends Phaser.Scene {
     this.updateRaceBeeps();
     this.updateDanceFx(time);
     this.updateAmbient(simTotal);
+    // §42: the sign flicker runs before the veil reads the town-light state
+    this.updateTownLife(simTotal);
     // §41: after both — the veil reads danceGlow + flash state they just set
     this.updateDusk();
 

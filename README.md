@@ -200,13 +200,18 @@ reachable via the fountain plaza menu.
 - **Dusk lighting** — on WebGL, a cool twilight veil settles over the
   valley and every car carries a headlight cone that burns through it;
   crash flashes and the dance-floor strobe light the sand too.
+- **Town life** — after dark the valley lights up: neon DINER / MOTEL /
+  GAS signs flicker over their rooflines, streetlamps pool warm light on
+  the road shoulders, and doorway spills graze the facades — all of it
+  burning holes through the dusk veil.
 - **WebGL required** — the game renders with WebGL; a browser that can't
   provide it gets a styled boot notice instead of a broken canvas.
 - **FX toggle** — the pause-menu **FX** button (or `?fx=off` in the URL)
   drops the atmosphere layer — raked shadows, tumbleweeds, wind dust,
-  exhaust puffs, speed lines, crash sparks — and the whole post-FX stack
-  (grade, vignette, glow, dusk veil), for low-end machines. The baked
-  world wear stays; your choice is remembered between visits.
+  exhaust puffs, speed lines, crash sparks, neon signs and streetlamps —
+  and the whole post-FX stack (grade, vignette, glow, dusk veil), for
+  low-end machines. The baked world wear stays; your choice is remembered
+  between visits.
 
 ### Multiplayer
 

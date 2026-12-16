@@ -3118,6 +3118,76 @@ GRAPHICS-PLAN.md §41; this section records what shipped.
 
 ---
 
+## 42. Town life `[x]`
+
+Fourth committed stage of the graphics arc (GRAPHICS-PLAN.md §42): the
+valley lights up after dark — neon roofline signs, streetlamps on the
+road shoulders and warm doorway spills, each punching a hole through the
+§41 dusk veil. Design research and the veil mechanics live in
+GRAPHICS-PLAN.md §41/§42; this section records what shipped.
+
+### What changed
+
+- **Neon signs, no GlowFX (`buildTownLife`):** DINER / MOTEL / GAS are
+  baked tube-text boards (160×72 inline canvas: three stacked shadow-blur
+  halo passes + a near-white core), ADD-blended at depth 11.7 — above the
+  veil (11.5), below the crash flash (12) — with origin (0.5, 1) so the
+  bottom edge rides each roofline. Positions derive from the live BUILDINGS
+  table by key, so a published course that moves or drops a building moves
+  its sign too. The spec's "bloom × light interplay" reads against the
+  §40 grade as baked halos authored saturated enough to survive its
+  −0.18 desaturation; true particle bloom stays in the backlog and
+  emitter post FX stays banned (§40's cost model).
+- **Seeded flicker (`updateTownLife`):** a per-sign mulberry32 schedule
+  (seed 0x42c0de + i·0x9e37) drives a subtle dual-sine wobble over the
+  0.94 tube base plus rare short "struggling tube" dips; alphas clamp into
+  [0.30, 1.0] so the ADD blend never blows out the grade. Runs once per
+  frame from both `update()` branches, before `updateDusk()` reads the
+  state.
+- **Streetlamps:** `townLampSpots()` places lamps at ~620 px along each
+  road band's shoulders (alternating sides, 12 px off the asphalt),
+  skipping bands under 500 px and any shoulder that lands inside another
+  band, capped at 24 for a pathological course. Each spot is a baked
+  pole+head sprite (`street_lamp`, depth 3.4 — cars drive past in front),
+  an additive head glow at depth 11.7 so the lamp reads as a light source,
+  and an additive warm ground pool at depth 2.9 — above the tumbleweeds,
+  below the buildings. Twelve lamps on the default map.
+- **Doorway spills:** one warm danceGlow gradient per authored face —
+  diner east / motel west toward the plaza axis, gas + burger north onto
+  their service aprons — at depth 3.5, grazing facade and ground.
+- **Veil integration:** a per-seat town blob pool (one erase entry per
+  static light, built once in `buildDusk`) joins the batched
+  `erase(cones + blobs + town)`. The town entries are static and few, so
+  no bounds filter or distance sort — anything off-view clips against the
+  FBO for free. The ground pool is what the lamp actually lights; its
+  erase mirror carries the same footprint at near-full strength.
+- **Gating:** the layer is renderer-agnostic — built in `create()` next
+  to the §39 ambient block (ADD blends work on Canvas2D), and `applyFx()`
+  hides the whole `townImages` list with the DVFX switch. The veil holes
+  ride `updateDuskSeat`, so they exist only on the WebGL path.
+
+### Verified
+
+- `tests/fx-noir-probe.spec.js` grew from seven tests to eight: the layer
+  test asserts derived counts (one sign per lit key, one pole+glow+pool
+  per lamp spot, one spill per authored face, both textures baked), the
+  DVFX test asserts the layer hides/returns with the switch, the 2P test
+  asserts one town blob pool per seat sized to the light count, the §41
+  pixel test asserts every town hole sits exactly at light − veil origin,
+  and a new flicker test polls the seeded envelope (alphas move off
+  baseline and stay inside [0.30, 1.0], depth 11.7, ADD blend); `?fx=off`
+  asserts the static art still builds but boots hidden.
+- Full suite green (99 tests; see AGENT_NOTES.md canary for wall time —
+  the town layer is static art plus a handful of erase entries, so the
+  per-frame cost is noise next to §41's fill+erase).
+- Screenshot check: DINER/MOTEL/GAS signs read as hot tube text on their
+  rooflines with doorway spill grazing the facades; the shoulder lamp
+  reads as a lit head over a warm pool with its pole behind passing cars;
+  the fx=off diner shows the bare pixel art with the layer fully hidden.
+- `node --check js/main.js` + the probe spec: clean.
+
+---
+
 ## Build order
 
 1. ~~**0.1 boost**~~ — done (verified: browser probes + user driving test)
@@ -3182,7 +3252,9 @@ GRAPHICS-PLAN.md §41; this section records what shipped.
     veils, erase-blend headlight cones on players + traffic + remotes,
     explosion flash + dance-floor blob lights, DVFX-gated with zero
     disposal; dedicated :8252 fx probe pixel test)
-29. **42 lighting overhaul II** — planned (neon, streetlamps, flicker)
+29. ~~**42 lighting overhaul II**~~ — done (neon roofline signs with
+    seeded flicker, shoulder streetlamps, doorway spills, per-seat town
+    veil holes; dedicated :8252 fx probe)
 30. **43 day/night cycle** — on hold (only if §42 leaves room)
 
 ## Verification checklist (per feature)

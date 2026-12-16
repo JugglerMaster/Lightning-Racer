@@ -41,6 +41,15 @@
 //  14. Split-screen gets one veil per seat, and each camera cross-ignores
 //      the other seat's veil via the cameraFilter bitmask.
 //  15. ?fx=off never builds a veil — zero render-target VRAM.
+//
+// §42 town-life invariants (both renderers — the art is renderer-agnostic):
+//  16. The layer exists with derived placements: one neon sign per lit
+//      BUILDINGS key, streetlamps on the road shoulders (bounded, none
+//      mid-road), doorway spills on the authored faces — and the flicker
+//      keeps every sign alpha inside [0.30, 1.0] while it moves.
+//  17. The veil erase pass carries one town blob per static light, placed
+//      exactly at light − veil origin.
+//  18. The DVFX switch hides/shows the whole layer; ?fx=off boots it hidden.
 const { test, expect } = require('@playwright/test');
 const { startDedicatedServer, stopDedicatedServer } = require('./dedicated-server');
 
@@ -122,6 +131,15 @@ test('real users get WEBGL; the ambient layer exists, is seeded, and toggles', a
       exhaustPuff: !!s.exhaustPuff,
       speedLines: (s.speedLines || []).length,
       flashPool: (s.flashPool || []).length,
+      // §42: the town-light layer
+      townSigns: (s.townSigns || []).length,
+      townLights: (s.townLights || []).length,
+      townImages: (s.townImages || []).length,
+      townSpills: Object.keys(TOWN_SPILL_FACES)
+        .filter((k) => BUILDINGS.some((b) => b.key === k)).length,
+      townLampTex: s.textures.exists('street_lamp'),
+      townSignTex: s.textures.exists('neon_diner') &&
+        s.textures.exists('neon_motel') && s.textures.exists('neon_gas'),
     };
   });
   expect(layer.buildingShadows, 'one raked shadow per building')
@@ -136,6 +154,23 @@ test('real users get WEBGL; the ambient layer exists, is seeded, and toggles', a
   expect(layer.exhaustPuff, 'the exhaust-puff emitter exists').toBe(true);
   expect(layer.speedLines, 'one speed-line graphics per seat').toBe(2);
   expect(layer.flashPool, 'the flash pool starts empty').toBe(0);
+
+  // §42: the town-light layer — derived from the live course data, so the
+  // counts are structural rather than a hard-coded list: one sign per lit
+  // building key (3 on the default map), one pole + head glow + ground pool
+  // per lamp spot, one spill per lit building face
+  expect(layer.townSignTex, 'the neon sign textures bake').toBe(true);
+  expect(layer.townLampTex, 'the street-lamp texture bakes').toBe(true);
+  expect(layer.townSigns, 'one neon sign per lit building').toBe(3);
+  expect(layer.townSpills, 'the four doorway spills all find their buildings')
+    .toBe(4);
+  expect(layer.townLights, 'lamps + doorway spills punch veil holes')
+    .toBeGreaterThanOrEqual(14);
+  // every lamp spot owns a pole + head glow + ground pool; every spill is a
+  // single image; signs are one image each
+  expect(layer.townImages, 'every town light owns its sprites')
+    .toBe(layer.townSigns +
+      (layer.townLights - layer.townSpills) * 3 + layer.townSpills);
 
   // ---- seeded spawns: recompute mulberry32(39039) and compare ----
   // (the spawn loop draws seven values per weed — x, y, speed, wobblePhase,
@@ -235,6 +270,9 @@ test('real users get WEBGL; the ambient layer exists, is seeded, and toggles', a
       // §41: the veil hides but is never disposed (context-loss safety)
       duskHidden: !!(s.duskRTs && s.duskRTs[0] && s.duskRTs[0].visible === false),
       duskSurvives: !!s.duskBuilt,
+      // §42: the whole town-light layer hides with the switch
+      townHidden: (s.townImages || []).length > 0 &&
+        s.townImages.every((o) => !o.visible),
     };
   });
   expect(fxOff.enabled, 'the button turns FX off').toBe(false);
@@ -246,6 +284,7 @@ test('real users get WEBGL; the ambient layer exists, is seeded, and toggles', a
   expect(fxOff.wearStays, 'the baked wear stays (zero per-frame cost)').toBe(true);
   expect(fxOff.duskHidden, 'the dusk veil hides with the switch').toBe(true);
   expect(fxOff.duskSurvives, 'the veil is never disposed').toBe(true);
+  expect(fxOff.townHidden, 'the town lights hide with the switch').toBe(true);
 
   const fxOn = await page.evaluate(() => {
     document.getElementById('pauseFx').click();
@@ -255,12 +294,14 @@ test('real users get WEBGL; the ambient layer exists, is seeded, and toggles', a
       label: document.getElementById('pauseFx').textContent,
       buildingShadowShown: s.buildingShadows[0].visible === true,
       duskShown: !!(s.duskRTs && s.duskRTs[0] && s.duskRTs[0].visible === true),
+      townShown: (s.townImages || []).every((o) => o.visible),
     };
   });
   expect(fxOn.enabled, 'the button turns FX back on').toBe(true);
   expect(fxOn.label, 'the button says so').toBe('FX: ON');
   expect(fxOn.buildingShadowShown, 'building shadows return').toBe(true);
   expect(fxOn.duskShown, 'the dusk veil returns').toBe(true);
+  expect(fxOn.townShown, 'the town lights return').toBe(true);
 
   expect(errors, 'no page errors').toEqual([]);
 });
@@ -288,12 +329,18 @@ test('the FORCE_CANVAS hook forces CANVAS even when WebGL exists', async ({ page
       expected: BUILDINGS.length + DESERT_PROPS.length,
       weeds: (s.tumbleweeds || []).length,
       wear: !!s.roadWear,
+      // §42: the town-light layer is renderer-agnostic too
+      townSigns: (s.townSigns || []).length,
+      townLights: (s.townLights || []).length,
     };
   });
   expect(ambient.shadows, 'the shadow layer builds under Canvas2D')
     .toBe(ambient.expected);
   expect(ambient.weeds, 'tumbleweeds build under Canvas2D').toBe(7);
   expect(ambient.wear, 'the wear decals build under Canvas2D').toBe(true);
+  expect(ambient.townSigns, 'the neon signs build under Canvas2D').toBe(3);
+  expect(ambient.townLights, 'the streetlamps build under Canvas2D')
+    .toBeGreaterThanOrEqual(14);
 
   expect(errors, 'no page errors').toEqual([]);
 });
@@ -431,6 +478,9 @@ test('split-screen 2P and touch both render with the FX layer', async ({ page })
       secondVisible: second ? second.visible : false,
       conePools: (s.duskCones || []).map((p) => p.length),
       blobPools: (s.duskBlobs || []).map((p) => p.length),
+      // §42: one erase entry per static town light, per seat
+      townPools: (s.townBlobs || []).map((p) => p.length),
+      townLights: (s.townLights || []).length,
       firstFilter: s.duskRTs ? s.duskRTs[0].cameraFilter : 0,
       secondFilter: second ? second.cameraFilter : 0,
       mainId: s.cameras.main.id,
@@ -442,6 +492,8 @@ test('split-screen 2P and touch both render with the FX layer', async ({ page })
   expect(dusk.firstVisible && dusk.secondVisible, 'both veils are live').toBe(true);
   expect(dusk.conePools, 'each seat owns a capped cone pool').toEqual([10, 10]);
   expect(dusk.blobPools, 'blob pools cover the dance strobe + flash pool').toEqual([8, 8]);
+  expect(dusk.townPools, '§42: each seat owns one erase entry per town light')
+    .toEqual([dusk.townLights, dusk.townLights]);
   expect(dusk.secondFilter & dusk.mainId, 'the P1 camera ignores the seat-2 veil')
     .toBeTruthy();
   expect(dusk.secondFilter & dusk.cam2Id, '...and only it — P2 renders its own veil')
@@ -548,6 +600,10 @@ test('§40: ?fx=off never allocates a render target', async ({ page }) => {
       // §41: the dusk layer rides the same build gate
       duskBuilt: !!s.duskBuilt,
       duskRTs: s.duskRTs ? s.duskRTs.filter(Boolean).length : 0,
+      // §42: the town layer still builds (static art, zero per-frame cost)
+      // but boots hidden with the switch
+      townBuilt: (s.townImages || []).length > 0,
+      townHidden: (s.townImages || []).every((o) => !o.visible),
     };
   });
   expect(state.enabled, '?fx=off wins over the default').toBe(false);
@@ -555,6 +611,8 @@ test('§40: ?fx=off never allocates a render target', async ({ page }) => {
   expect(state.registered, 'zero post-FX instances, zero render-target VRAM').toBe(0);
   expect(state.duskBuilt, 'no dusk veil is ever built').toBe(false);
   expect(state.duskRTs, 'zero veil render targets').toBe(0);
+  expect(state.townBuilt, 'the static town art still builds').toBe(true);
+  expect(state.townHidden, '...but boots hidden with the switch').toBe(true);
   expect(errors, 'no page errors').toEqual([]);
 });
 
@@ -624,6 +682,70 @@ test('§41: the dusk veil renders per seat and lights punch holes', async ({ pag
   const maxCorner = Math.max(...veil.corners.map((c) => c.a));
   expect(veil.beam.a, 'the headlight punches a hole in the veil')
     .toBeLessThanOrEqual(maxCorner - 30);
+
+  // §42: the static town lights ride the same erase pass — every entry sits
+  // exactly at light − veil origin. Both values are rewritten together each
+  // frame (same `left`/`top`), so the sum is exact even while the camera
+  // eases toward a stopped car
+  const town = await page.evaluate(() => {
+    const s = window.dustValley.scene.scenes[0];
+    const rt = s.duskRTs[0];
+    return {
+      pool: s.townBlobs && s.townBlobs[0] ? s.townBlobs[0].length : -1,
+      lights: (s.townLights || []).length,
+      placed: (s.townLights || []).map((L, i) => {
+        const e = s.townBlobs[0][i];
+        return Math.abs(e.x + rt.x - L.x) + Math.abs(e.y + rt.y - L.y);
+      }),
+    };
+  });
+  expect(town.pool, 'one erase entry per town light').toBe(town.lights);
+  expect(Math.max(...town.placed), 'the town holes sit exactly at light − veil origin')
+    .toBeLessThan(0.01);
+
+  expect(errors, 'no page errors').toEqual([]);
+});
+
+test('§42: the neon signs flicker inside their bounded envelope', async ({ page }) => {
+  const errors = [];
+  wireErrors(page, errors, 'town-flicker');
+  await joinGame(page, 'TownNoir');
+
+  // capture a baseline, then poll until the clock has advanced enough to
+  // prove motion (the dip schedule fires within the opening seconds, and
+  // the dual-sine wobble moves every frame regardless) — software-GL frames
+  // are slow, so poll for the end state instead of a fixed wait
+  await page.waitForFunction(() => {
+    const s = window.dustValley.scene.scenes[0];
+    const w = window;
+    if (!w.__fxA0) {
+      w.__fxA0 = s.townSigns.map((x) => x.img.alpha);
+      w.__fxT0 = s.townTime;
+      return false;
+    }
+    const moved = s.townSigns.some((x, i) =>
+      Math.abs(x.img.alpha - w.__fxA0[i]) > 1e-4);
+    return s.townTime - w.__fxT0 > 0.4 && moved;
+  }, null, { timeout: 20000 });
+
+  const flicker = await page.evaluate(() => {
+    const s = window.dustValley.scene.scenes[0];
+    return {
+      signs: s.townSigns.length,
+      alphas: s.townSigns.map((x) => x.img.alpha),
+      base: window.__fxA0,
+      depth: s.townSigns[0].img.depth,
+      blend: s.townSigns[0].img.blendMode,
+      add: window.Phaser.BlendModes.ADD,
+    };
+  });
+  expect(flicker.signs, 'the three neon signs are live').toBe(3);
+  expect(flicker.alphas.every((a) => a >= 0.30 && a <= 1.0),
+    'every sign stays inside the flicker envelope').toBe(true);
+  expect(flicker.alphas.some((a, i) => Math.abs(a - flicker.base[i]) > 1e-4),
+    'at least one sign moved off its baseline').toBe(true);
+  expect(flicker.depth, 'the signs ride above the §41 veil').toBe(11.7);
+  expect(flicker.blend, 'the signs are additive — no emitter post FX').toBe(flicker.add);
 
   expect(errors, 'no page errors').toEqual([]);
 });
