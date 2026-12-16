@@ -238,7 +238,7 @@ function createPlayer(scene, local) {
     heading: Math.PI / 2,
     vx: 0, vy: 0, speed: 0,
     radius: 14,
-    skidTimer: 0, dustTimer: 0, smokeTimer: 0,
+    skidTimer: 0, dustTimer: 0, smokeTimer: 0, puffTimer: 0,
     crashCooldown: 0,
     chargeGrace: 0,     // CHARGE-end damage immunity window (Boulder, §6.6)
     startGrace: 0,      // race-start grace seconds left — phase-through while
@@ -786,15 +786,28 @@ function updatePlayer(scene, local, dt) {
     player.shadow.y = -wx * sin + wy * cos;
     player.shadow.setScale(1 - lift * 0.35);
     player.shadow.setAlpha(0.20 * (1 - lift * 0.65));
-  } else if (player.sprite.scale !== CAR_BASE_SCALE || player.shadow.alpha !== 0.2 || player.wings) {
-    // back on the ground: everything snaps home
-    player.sprite.setScale(CAR_BASE_SCALE);
-    player.shadow.rotation = 0;
-    player.shadow.x = 1;
-    player.shadow.y = 3;
+  } else {
+    // Back on the ground: sprite scale and wings snap home, and the contact
+    // shadow rides a modest sun rake (§39): the sun sits upper-left, so the
+    // ellipse is pulled a couple of pixels down-and-right — enough to read
+    // as raked light, little enough to keep the racing line readable. The
+    // offset is world-space, counter-rotated into the spinning container's
+    // local space (the same pattern as the flight shadow above); FX off
+    // tucks it back to the classic position.
+    if (player.sprite.scale !== CAR_BASE_SCALE || player.wings) {
+      player.sprite.setScale(CAR_BASE_SCALE);
+      if (player.wings) player.wings.setVisible(false);
+    }
+    const th = player.container.rotation;
+    const cos = Math.cos(th), sin = Math.sin(th);
+    const rake = window.DVFX && DVFX.enabled() ? 2 : 0;
+    const wx = 1 + SUN_RAKE.x * rake;
+    const wy = 3 + SUN_RAKE.y * rake;
+    player.shadow.rotation = -th;
+    player.shadow.x = wx * cos + wy * sin;
+    player.shadow.y = -wx * sin + wy * cos;
     player.shadow.setScale(1);
     player.shadow.setAlpha(0.2);
-    if (player.wings) player.wings.setVisible(false);
   }
   carEffects(scene, player, car, terrain, handbrake, dt);
 }
@@ -843,6 +856,20 @@ function carEffects(scene, player, car, terrain, handbrake, dt) {
     const bx = -Math.sin(player.heading);
     const by = Math.cos(player.heading);
     scene.dust.emitParticleAt(player.container.x + bx * 15, player.container.y + by * 15, 1);
+  }
+
+  // §39: exhaust puff — faint grit off the tailpipe. Slow and visible at
+  // idle, quick and thin at speed. FX-gated (js/fx.js); the terrain-driven
+  // sand plume above stays as it is.
+  player.puffTimer -= dt;
+  if (!airborne && player.puffTimer <= 0 && scene.exhaustPuff &&
+      window.DVFX && DVFX.enabled()) {
+    player.puffTimer = speed < 60 ? 0.2 : 0.085;
+    const bx = -Math.sin(player.heading);
+    const by = Math.cos(player.heading);
+    scene.exhaustPuff.emitParticleAt(
+      player.container.x + bx * 16, player.container.y + by * 16,
+      speed < 60 ? 1 : 2);
   }
 
   // boost thruster flames: burst trailing behind the car, tinted to the car's
@@ -932,6 +959,13 @@ function crash(scene, local, player, impact, ix, iy) {
   const cx = ix === undefined ? player.container.x : ix;
   const cy = iy === undefined ? player.container.y : iy;
   if (scene.crashBurst) scene.crashBurst.emitParticleAt(cx, cy, 10);
+  // §39 desert-noir juice: the crash already shakes the camera and crunches —
+  // a spark shower + a warm flash sell the hit (FX-gated; the bystander relay
+  // in main.js onNetCrash carries the same pair)
+  if (window.DVFX && DVFX.enabled()) {
+    if (scene.blastBurst) scene.blastBurst.emitParticleAt(cx, cy, 6);
+    if (scene.spawnFlash) scene.spawnFlash(cx, cy);
+  }
   scene.cameraFor(local.seat).shake(90, Math.min(0.008, 0.002 + dmg * 0.03));
   if (dmg > 0.05 && scene.showPopup) scene.showPopup('CRUNCH!', local.seat);
 }

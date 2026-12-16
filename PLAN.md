@@ -2904,6 +2904,85 @@ impact from roaming AI has to still hurt.
 
 ---
 
+## 39. Force WebGL + the desert-noir base pass `[x]`
+
+User ask (2026-12-16): the canvas fallback "looks strange without phaser
+and confuses people… abilities just don't work like they should" — real
+players get WebGL, full stop (the test hook keeps the Canvas2D path).
+Alongside it, the first committed stage of the graphics arc (full arc in
+GRAPHICS-PLAN.md): a desert-noir look with the sun locked high upper-left,
+shadows raking down-right, and a DVFX quality switch so low-end PCs can
+drop the atmosphere layer with one binary switch.
+
+### What changed
+
+- **Renderer enforcement (`js/main.js`):** the game config's `type`
+  resolves to `Phaser.WEBGL` for real players; `window.FORCE_CANVAS`
+  (server.py's `DUSTVALLEY_FORCE_CANVAS` test hook) keeps
+  `Phaser.CANVAS` — the whole probe suite runs Canvas2D at ~60 fps, which
+  SwiftShader WebGL cannot match. A synchronous `webglSupported()` probe
+  gates boot: no WebGL *and* no hook → the styled `#noWebgl` overlay
+  shows and no `Phaser.Game` is ever constructed — never a silently
+  broken canvas.
+- **DVFX quality switch (`js/fx.js`, new):** one binary switch with three
+  inputs — the `?fx=off|on` URL override wins, then `localStorage dv_fx`,
+  then default-on. `enabled()/set()/toggle()/onChange()`, wired to a
+  pause-menu `FX: ON/OFF` button. "Off" hides the atmosphere layer
+  (shadow rake, tumbleweeds, wind dust, exhaust puffs, speed lines, crash
+  sparks/flash); the baked world wear stays — it costs zero per frame.
+- **Sun direction locked (`js/main.js`):** `SUN_RAKE = { x: 0.34, y: 1 }`
+  (upper-left sun, shadows rake down-right — the same read the flight
+  shadow already carried in cars.js), with `SUN_WIND` normalized from it.
+  Every shadow, the tumbleweed drift and the wind dust read from these.
+- **Desert-noir base pass (`js/main.js`, `js/textures.js`, `js/cars.js`):**
+  - **Road wear:** `buildRoadWear()` bakes seeded oil stains, cracks and
+    corner skid marks as static decals at depth −28.7 (over the road
+    paint on purpose). `mulberry32(193939)`; `scene.roadWearMarks` is the
+    manifest probes compare across boots.
+  - **Building weathering:** `weatherBuilding()` in textures.js — seeded
+    grime gradient, sun-bleached streaks and soot speckles on every
+    building texture as it is generated.
+  - **Sun-raked shadows:** the hard building-shadow rectangles are gone —
+    each building's footprint is swept toward the lower right as a
+    parallelogram (length scales with the building), cacti and rocks get
+    small raked pools they never had; all at depth 1.9, below their
+    casters. The car's contact shadow rides a modest rake (world-space
+    offset counter-rotated into the spinning container — the flight-shadow
+    pattern); FX off tucks it back to the classic position.
+  - **Tumbleweeds:** seven seeded (`mulberry32(39039)`) dried-brush balls
+    roll across the sand along `SUN_WIND` with lateral wobble, spin and
+    world-edge wrap; shadow 2.4 / weed 2.5 — behind buildings, under cars.
+  - **Air and impact:** wind dust emits inside each seat's camera view
+    (split-screen gets both halves), exhaust puffs sit behind every car
+    (slow at idle, quick at speed), speed lines slash behind cars past 60%
+    of top speed (per-seat world-space graphics), and crashes gain a spark
+    shower plus a warm ADD-blend flash from a pool capped at six images
+    (`spawnFlash`, shared by `crash()` and the `onNetCrash` bystander
+    relay).
+
+### Verified
+
+- `tests/fx-noir-probe.spec.js` (:8252, the suite's only real-WebGL page —
+  its dedicated server is spawned with `DUSTVALLEY_FORCE_CANVAS=''`, which
+  server.py reads as falsy): four tests covering the reviewer's invariants
+  — real-user config resolves to WEBGL while the hook forces CANVAS; a
+  mocked-no-WebGL browser gets the overlay and never a game instance; the
+  ambient layer's counts are bounded and 1:1 (one shadow per building and
+  prop, exactly 7 tumbleweeds, bounded wear manifest, flash pool ≤ 6 even
+  under 8 rapid spawns); seeded spawns recomputed from `mulberry32(39039)`
+  match and the wear manifest + spawns are byte-identical across a reload;
+  weeds actually roll; the pause button flips the layer and its label
+  while the baked wear stays; `?fx=off` boots with the layer already off;
+  split-screen 2P (second camera at the 640×800 half, both cars, both
+  speed-line layers) and the touch overlay render; zero console errors
+  throughout.
+- Full suite green (95 tests; the cannon-probe parallel-load flake is
+  pre-existing and passes in isolation).
+- `node --check` on all touched `js/*.js`, `python -m py_compile
+  server.py`: clean.
+
+---
+
 ## Build order
 
 1. ~~**0.1 boost**~~ — done (verified: browser probes + user driving test)
@@ -2955,6 +3034,16 @@ impact from roaming AI has to still hurt.
     remappable pad binds in CONTROLS; dedicated :8247 probe)
 25. ~~**30 race-start grace**~~ — done (2 s phase-through after GO, walls
     solid, client + server mirror; dedicated :8248 probe)
+26. ~~**39 force WebGL + desert-noir base pass**~~ — done (WebGL
+    enforced + #noWebgl boot overlay, DVFX switch + pause button, seeded
+    road wear + weathering, sun-raked shadows, tumbleweeds, wind dust,
+    exhaust/speed lines, crash sparks + flash; dedicated :8252 fx probe —
+    the suite's only real-WebGL page)
+27. **40 post-FX stack** — planned (grade, vignette, glow, heat shimmer)
+28. **41 lighting overhaul I** — planned (dusk darkness + headlights +
+    explosion light)
+29. **42 lighting overhaul II** — planned (neon, streetlamps, flicker)
+30. **43 day/night cycle** — on hold (only if §42 leaves room)
 
 ## Verification checklist (per feature)
 

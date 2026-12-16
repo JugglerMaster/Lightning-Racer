@@ -3555,7 +3555,9 @@ async def index(request):
         # makes Phaser's WebGL path ~5x slower than Canvas2D on CPU-only
         # boxes (measured 88 ms vs 17 ms per frame at identical scene load),
         # and that frame starvation is what drags the timing probes into
-        # flakiness. Real users keep Phaser's AUTO (WebGL) default.
+        # flakiness. Real users get the explicit WEBGL config (§39 of
+        # GRAPHICS-PLAN.md); a browser without WebGL sees the #noWebgl
+        # boot overlay instead of a canvas game.
         html = html.replace(
             "<head>",
             "<head>\n  <script>window.FORCE_CANVAS = true;</script>", 1)

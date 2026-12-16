@@ -10,6 +10,16 @@ const GAME_HEIGHT = 800;
 const VIEW_W = 640;
 const VIEW_H = 400;
 
+// §39 desert noir: the sun sits high upper-left, so every shadow and the
+// wind rake down-and-right — the same read the flight shadow already carries
+// in js/cars.js ("as if lit from the upper left"). SUN_RAKE is the world-space
+// direction; each object scales it by its own height for shadow length.
+const SUN_RAKE = { x: 0.34, y: 1 };
+const SUN_WIND = (() => {
+  const n = Math.hypot(SUN_RAKE.x, SUN_RAKE.y);
+  return { x: SUN_RAKE.x / n, y: SUN_RAKE.y / n };
+})();
+
 function joinOverlayOpen() {
   const el = document.getElementById('join');
   return !!el && !el.classList.contains('hidden');
@@ -28,6 +38,105 @@ function flameTints(hex) {
     pack(r, g, b),
     pack(toward(r, 0, 0.35), toward(g, 0, 0.35), toward(b, 0, 0.35)),
   ];
+}
+
+// §39 desert-noir road wear: oil stains, cracks and corner skid marks,
+// baked once as static decals at depth -28.7 — above the road bands (-29);
+// the stains deliberately overlap the paint (-28.9) the way real wear does,
+// and the plaza circle (-28.5) covers whatever falls inside it. Placement is
+// seeded (mulberry32): every boot lays the same wear, and the scene.roadWear
+// manifest is what the fx probe compares across loads (determinism) — the
+// graphics object just draws it.
+function buildRoadWear(scene) {
+  const rnd = mulberry32(193939);
+  const g = scene.add.graphics().setDepth(-28.7);
+  scene.roadWear = g;
+  scene.roadWearMarks = [];
+
+  // corner skid marks: the four ring corners are where cars slide, and the
+  // tarmac shows it — two dark arcs per corner, swept along the inner
+  // diagonal (towards the town centre)
+  const TCX = 1650, TCY = 1050;
+  for (const [cx, cy] of [[350, 400], [2950, 400], [350, 1800], [2950, 1800]]) {
+    const mid = Math.atan2(TCY - cy, TCX - cx);
+    for (let i = 0; i < 2; i++) {
+      const r = 24 + i * 10;
+      g.lineStyle(2.5, 0x1a1410, 0.16 - i * 0.05);
+      g.beginPath();
+      g.arc(cx, cy, r, mid - 0.65 + rnd() * 0.2, mid + 0.65 + rnd() * 0.2);
+      g.strokePath();
+    }
+  }
+
+  for (const band of roadBands()) {
+    const horiz = band.w >= band.h;
+    const long = horiz ? band.w : band.h;
+    // oil stains — a few per band, biased to the middle lanes where the
+    // racing line sits
+    const stains = Math.max(2, Math.round(long / 240));
+    for (let i = 0; i < stains; i++) {
+      const t = 0.06 + rnd() * 0.88;
+      const lane = 0.3 + rnd() * 0.4;
+      const x = horiz ? band.x + long * t : band.x + band.w * lane;
+      const y = horiz ? band.y + band.h * lane : band.y + long * t;
+      const rx = 5 + rnd() * 8;
+      const ry = rx * (0.55 + rnd() * 0.3);
+      g.fillStyle(0x1a1410, 0.10 + rnd() * 0.07);
+      g.fillEllipse(x, y, rx * 2, ry * 2);
+      scene.roadWearMarks.push({ kind: 'stain', x, y, rx, ry });
+    }
+    // cracks — one jagged stroke per ~420 px of band, meandering along it
+    const cracks = Math.max(1, Math.round(long / 420));
+    for (let i = 0; i < cracks; i++) {
+      const t = 0.1 + rnd() * 0.8;
+      let x = horiz ? band.x + long * t : band.x + band.w * (0.25 + rnd() * 0.5);
+      let y = horiz ? band.y + band.h * (0.25 + rnd() * 0.5) : band.y + long * t;
+      const pts = [{ x, y }];
+      const segs = 3 + Math.floor(rnd() * 3);
+      const dx = (horiz ? 1 : 0) * (rnd() < 0.5 ? -1 : 1);
+      const dy = (horiz ? 0 : 1) * (rnd() < 0.5 ? -1 : 1);
+      for (let s = 0; s < segs; s++) {
+        const step = 5 + rnd() * 9;
+        x += dx * step + (rnd() - 0.5) * 6;
+        y += dy * step + (rnd() - 0.5) * 6;
+        pts.push({ x, y });
+      }
+      g.lineStyle(1, 0x2a2018, 0.3);
+      g.beginPath();
+      g.moveTo(pts[0].x, pts[0].y);
+      for (let s = 1; s < pts.length; s++) g.lineTo(pts[s].x, pts[s].y);
+      g.strokePath();
+      scene.roadWearMarks.push({ kind: 'crack', pts });
+    }
+  }
+}
+
+// §39 ambient life: a handful of dried-brush balls riding the wind across
+// the sand. Seeded spawns (the fx probe recomputes them from mulberry32 and
+// compares across boots); they drift along SUN_WIND with a lateral wobble,
+// spin, and wrap at the world edge. Depth: shadow 2.4, weed 2.5 — above the
+// cacti/rocks (2), below the buildings (3) and cars (10), so a weed passing
+// a building slides behind it instead of over its roof.
+function buildTumbleweeds(scene) {
+  const rnd = mulberry32(39039);
+  scene.tumbleweeds = [];
+  for (let i = 0; i < 7; i++) {
+    const x = rnd() * WORLD.width;
+    const y = rnd() * WORLD.height;
+    const shadow = scene.add.ellipse(x + 2, y + 2, 13, 5, 0x3a2a1c, 0.14)
+      .setDepth(2.4);
+    const weed = scene.add.image(x, y, 'tumbleweed').setDepth(2.5)
+      .setScale(1 / TEX_SCALE);
+    // sx/sy: the seeded spawn — the probe's determinism reference
+    scene.tumbleweeds.push({
+      weed, shadow, sx: x, sy: y,
+      speed: 24 + rnd() * 30,
+      wobblePhase: rnd() * Math.PI * 2,
+      wobbleAmp: 5 + rnd() * 9,
+      spin: (rnd() - 0.5) * 2.6,
+      t: rnd() * 50,
+    });
+  }
 }
 
 function buildWorld(scene) {
@@ -213,14 +322,51 @@ function buildWorld(scene) {
   scene.add.tileSprite(0, W, W, WORLD.height - W * 2, 'wall').setOrigin(0, 0).setDepth(-28);
   scene.add.tileSprite(WORLD.width - W, W, W, WORLD.height - W * 2, 'wall').setOrigin(0, 0).setDepth(-28);
 
-  // town + desert props
+  // §39 desert-noir road wear: oil stains, cracks and corner skid marks,
+  // baked once as static decals. Seeded — every boot lays the same wear and
+  // the fx probe can assert on it. See buildRoadWear() below.
+  buildRoadWear(scene);
+
+  // town + desert props (§39: long shadows raked along the sun direction
+  // replace the hard offset rectangles — the footprint's hull swept toward
+  // the lower right, length scaling with the building's size; cacti and
+  // rocks, which had no shadow at all, get a small raked pool). Shadows draw
+  // BELOW their casters (1.9 vs 2/3) and ABOVE the wear decals (-28.7).
+  // The DVFX quality switch hides them all via applyFx().
+  scene.buildingShadows = [];
+  scene.propShadows = [];
   for (const b of BUILDINGS) {
-    scene.add.rectangle(b.x + 3, b.y + 4, b.w, b.h, 0x3a2a1c, 0.22).setDepth(2);
+    const sh = scene.add.graphics().setDepth(1.9);
+    const rake = Math.max(b.w, b.h) * 0.32 + 8;
+    const rx = SUN_RAKE.x * rake, ry = SUN_RAKE.y * rake;
+    const x0 = b.x - b.w / 2, y0 = b.y - b.h / 2;
+    const x1 = b.x + b.w / 2, y1 = b.y + b.h / 2;
+    sh.fillStyle(0x3a2a1c, 0.20);
+    sh.beginPath();
+    sh.moveTo(x0, y0);          // footprint: near-left corner
+    sh.lineTo(x1, y0);          // near-right corner
+    sh.lineTo(x1 + rx, y0 + ry); // swept far-right corner
+    sh.lineTo(x1 + rx, y1 + ry); // far-right, far edge
+    sh.lineTo(x0 + rx, y1 + ry); // swept far-left corner
+    sh.lineTo(x0, y1);          // far-left of the footprint
+    sh.closePath();
+    sh.fillPath();
+    scene.buildingShadows.push(sh);
     scene.add.image(b.x, b.y, b.key).setDepth(3).setScale(1 / TEX_SCALE);
   }
   for (const p of DESERT_PROPS) {
+    const cactus = p.key === 'cactus';
+    const sh = scene.add.ellipse(
+      p.x + (cactus ? 4 : 3), p.y + (cactus ? 6 : 4),
+      cactus ? 10 : 16, cactus ? 6 : 9,
+      0x3a2a1c, 0.18).setDepth(1.9);
+    scene.propShadows.push(sh);
     scene.add.image(p.x, p.y, p.key).setDepth(2).setScale(1 / TEX_SCALE);
   }
+
+  // tumbleweeds ride the wind over everything ground-level (§39) —
+  // updated in updateAmbient, hidden by applyFx() when FX is off
+  buildTumbleweeds(scene);
 
   // corner-jump ramps (§6.4, diagonal rework §27, attachment fix §31): launch
   // pads hug the road edges — drawn BETWEEN the sand (-30) and the road bands
@@ -1033,6 +1179,64 @@ class DustValleyScene extends Phaser.Scene {
       frequency: 130,
       emitZone: { type: 'random', source: new Phaser.Geom.Circle(0, 0, 26), quantity: 1 },
     }).setDepth(9);
+
+    // ---- §39 desert-noir ambient layer (all FX-gated; js/fx.js + applyFx) ----
+
+    // wind dust: motes drifting along the sun-rake wind direction through
+    // each seat's camera view — emitted per seat in updateAmbient, so 2P
+    // gets both halves for free
+    this.windDust = this.add.particles(0, 0, 'dust', {
+      lifespan: 700,
+      speed: { min: 22, max: 42 },
+      // the wind blows down-and-right (SUN_WIND, ~71° in screen degrees);
+      // a narrow fan around it reads as wind, not random sparkle
+      angle: { min: 55, max: 88 },
+      scale: { start: 0.5, end: 0 },
+      alpha: { start: 0.32, end: 0 },
+      tint: 0xd4a56a,
+      quantity: 1,
+      frequency: -1,
+    }).setDepth(9);
+
+    // exhaust puff: faint grit off the tailpipe — slow and visible at idle,
+    // quick at speed (emit rate set in cars.js carEffects)
+    this.exhaustPuff = this.add.particles(0, 0, 'dust', {
+      lifespan: 380,
+      speed: { min: 10, max: 26 },
+      angle: { min: 0, max: 360 },
+      scale: { start: 0.55, end: 0 },
+      alpha: { start: 0.4, end: 0 },
+      tint: 0xcbb28a,
+      quantity: 1,
+      frequency: -1,
+    }).setDepth(9);
+
+    // speed lines: short world-space slashes trailing each car past ~60% of
+    // top speed. One graphics object per seat, redrawn in updateAmbient —
+    // world-space, so split-screen needs no special handling
+    this.speedLines = [
+      this.add.graphics().setDepth(9),
+      this.add.graphics().setDepth(9),
+    ];
+
+    // crash flash pool: the danceGlow radial, ADD-blended and warm-tinted —
+    // a bounded set of images recycled by spawnFlash() (cars.js crash() and
+    // the onNetCrash bystander relay)
+    this.flashPool = [];
+
+    // §39 quality switch wiring: pause-menu button (live toggle) + ?fx= URL
+    // override + localStorage persistence. applyFx handles the static layer;
+    // the per-frame emitters consult DVFX.enabled() at their emit sites
+    if (window.DVFX) {
+      const pauseFx = document.getElementById('pauseFx');
+      const syncFxBtn = () => {
+        if (pauseFx) pauseFx.textContent = DVFX.enabled() ? 'FX: ON' : 'FX: OFF';
+      };
+      syncFxBtn();
+      if (pauseFx) pauseFx.addEventListener('click', () => DVFX.toggle());
+      DVFX.onChange((on) => { this.applyFx(on); syncFxBtn(); });
+      this.applyFx();
+    }
 
     this.traffic = createTraffic(this);
     this.parked = createParkedCars(this);
@@ -1998,9 +2202,12 @@ class DustValleyScene extends Phaser.Scene {
     // bystanders see the crash too (§5 of PLAN.md): impact-scaled burst.
     // The two parties are excluded by the server and already get their own
     // burst via onNetHit -> crash(), so this never double-fires.
-    if (this.crashBurst) {
-      const count = Math.min(14, 6 + Math.round((msg.impact || 120) / 40));
-      this.crashBurst.emitParticleAt(msg.x, msg.y, count);
+    const count = Math.min(14, 6 + Math.round((msg.impact || 120) / 40));
+    if (this.crashBurst) this.crashBurst.emitParticleAt(msg.x, msg.y, count);
+    // §39: the spark shower + flash ride along for bystanders too
+    if (window.DVFX && DVFX.enabled()) {
+      if (this.blastBurst) this.blastBurst.emitParticleAt(msg.x, msg.y, Math.min(8, count));
+      this.spawnFlash(msg.x, msg.y);
     }
   }
 
@@ -2079,6 +2286,124 @@ class DustValleyScene extends Phaser.Scene {
       if (window.DustAudio) {
         for (const local of this.locals) DustAudio.startEngine(local.seat);
       }
+    }
+  }
+
+  // §39 quality switch: show/hide the atmosphere layer. The static wear
+  // stays (baked once, zero per-frame cost); the per-frame emitters
+  // (exhaust puffs, speed lines, crash sparks/flash) consult DVFX.enabled()
+  // at their emit sites in cars.js and updateAmbient below, so nothing else
+  // needs toggling here.
+  applyFx(enabled) {
+    const on = enabled === undefined
+      ? !!(window.DVFX && DVFX.enabled()) : !!enabled;
+    for (const sh of this.buildingShadows || []) sh.setVisible(on);
+    for (const sh of this.propShadows || []) sh.setVisible(on);
+    for (const w of this.tumbleweeds || []) {
+      w.weed.setVisible(on);
+      w.shadow.setVisible(on);
+    }
+    if (this.windDust) this.windDust.setVisible(on);
+  }
+
+  // §39 crash flash: a warm ADD-blend radial at an impact point, grown and
+  // faded over ~0.3 s. Pooled (max 6 images, recycled) — the danceGlow
+  // texture does the work; cars.js crash() and onNetCrash both call it.
+  spawnFlash(x, y, tint, scale) {
+    if (!this.textures.exists('danceGlow')) return;
+    let slot = this.flashPool.find((f) => !f.on);
+    if (!slot) {
+      if (this.flashPool.length >= 6) return;
+      const img = this.add.image(0, 0, 'danceGlow')
+        .setDepth(12).setBlendMode(Phaser.BlendModes.ADD).setVisible(false);
+      slot = { img, t: 0, on: false, scale: 1 };
+      this.flashPool.push(slot);
+    }
+    slot.img.setPosition(x, y)
+      .setTint(tint === undefined ? 0xffe0a0 : tint)
+      .setScale(0.15).setAlpha(0.85).setVisible(true);
+    slot.t = 0;
+    slot.on = true;
+    slot.scale = scale === undefined ? 1 : scale;
+  }
+
+  // §39 ambient update, once per frame from the presentation section:
+  // tumbleweed drift + spin, wind dust through each seat's view, speed
+  // lines at high velocity, and the crash-flash fade. All FX-gated; flashes
+  // finish their fade even mid-toggle so nothing freezes on screen.
+  updateAmbient(dt) {
+    const fxOn = !!(window.DVFX && DVFX.enabled());
+
+    for (const w of this.tumbleweeds || []) {
+      if (!fxOn) continue;
+      w.t += dt;
+      w.weed.x += SUN_WIND.x * w.speed * dt;
+      w.weed.y += SUN_WIND.y * w.speed * dt;
+      // lateral wobble perpendicular to the wind, so the roll isn't a rail
+      const wob = Math.sin(w.t * 2.1 + w.wobblePhase) * w.wobbleAmp * dt;
+      w.weed.x += -SUN_WIND.y * wob;
+      w.weed.y += SUN_WIND.x * wob;
+      w.weed.rotation += w.spin * dt;
+      // wrap at the world edge with a margin so the weed pops in off-screen
+      const m = 30;
+      if (w.weed.x > WORLD.width + m) w.weed.x = -m;
+      else if (w.weed.x < -m) w.weed.x = WORLD.width + m;
+      if (w.weed.y > WORLD.height + m) w.weed.y = -m;
+      else if (w.weed.y < -m) w.weed.y = WORLD.height + m;
+      w.shadow.x = w.weed.x + 2;
+      w.shadow.y = w.weed.y + 2;
+    }
+
+    if (fxOn) {
+      // wind dust: a mote or two per seat per frame, scattered inside the
+      // camera's world view (per-seat, so split-screen gets both halves)
+      for (const local of this.locals) {
+        const v = this.cameraFor(local.seat).worldView;
+        if (Math.random() < 0.5) {
+          this.windDust.emitParticleAt(
+            v.x + Math.random() * v.width,
+            v.y + Math.random() * v.height, 1);
+        }
+      }
+
+      // speed lines: slash marks trailing each car past ~60% of top speed
+      for (let s = 0; s < this.speedLines.length; s++) {
+        const g = this.speedLines[s];
+        g.clear();
+        const local = this.locals[s];
+        if (!local) continue;
+        const player = local.player;
+        const max = (local.roster[local.current].maxSpeed || 200);
+        if (player.flying || player.speed < max * 0.6) continue;
+        const fade = Math.min(1, (player.speed - max * 0.6) / (max * 0.4));
+        // carEffects' own basis: rear = (-sin h, cos h), right = (cos h, sin h)
+        const bx = -Math.sin(player.heading);
+        const by = Math.cos(player.heading);
+        const rx = Math.cos(player.heading);
+        const ry = Math.sin(player.heading);
+        g.lineStyle(1.5, 0xe8d8b8, 0.30 * fade);
+        for (const off of [-8, 0, 8]) {
+          const len = 12 + 16 * fade + (off === 0 ? 5 : 0);
+          const x0 = player.container.x + bx * 17 + rx * off;
+          const y0 = player.container.y + by * 17 + ry * off;
+          g.lineBetween(x0, y0, x0 + bx * len, y0 + by * len);
+        }
+      }
+    } else {
+      for (const g of this.speedLines) g.clear();
+    }
+
+    for (const f of this.flashPool) {
+      if (!f.on) continue;
+      f.t += dt;
+      const k = f.t / 0.3;
+      if (k >= 1) {
+        f.on = false;
+        f.img.setVisible(false);
+        continue;
+      }
+      f.img.setScale((0.15 + k * 0.55) * f.scale);
+      f.img.setAlpha(0.85 * (1 - k) * (1 - k));
     }
   }
 
@@ -2169,6 +2494,7 @@ class DustValleyScene extends Phaser.Scene {
     this.drawGantry();
     this.updateRaceBeeps();
     this.updateDanceFx(time);
+    this.updateAmbient(simTotal);
 
     for (const local of this.locals) {
       if (window.DustAudio) {
@@ -2197,7 +2523,12 @@ class DustValleyScene extends Phaser.Scene {
 }
 
 const config = {
-  type: Phaser.AUTO,
+  // §39: real players get WebGL — the Canvas2D fallback reads "strange" and
+  // muddles the abilities (user report, 2026-12-16). The test hook keeps the
+  // old path: server.py injects window.FORCE_CANVAS under
+  // DUSTVALLEY_FORCE_CANVAS (headless SwiftShader renders WebGL ~5x slower
+  // than Canvas2D, and the timing probes need those frames).
+  type: window.FORCE_CANVAS ? Phaser.CANVAS : Phaser.WEBGL,
   parent: 'game',
   width: GAME_WIDTH,
   height: GAME_HEIGHT,
@@ -2217,7 +2548,28 @@ const config = {
 // chosen via the join form's map list) or the first entry, and fetch + parse
 // its .ldtk before the first scene runs; on any failure the built-in
 // constants in js/world.js stand in.
+// §39 boot gate: a synchronous WebGL capability probe — bootGame decides
+// between WebGL, the FORCE_CANVAS test path and the no-WebGL overlay before
+// constructing any game.
+function webglSupported() {
+  try {
+    const c = document.createElement('canvas');
+    return !!(window.WebGLRenderingContext &&
+      (c.getContext('webgl') || c.getContext('experimental-webgl')));
+  } catch (err) {
+    return false;
+  }
+}
+
 async function bootGame() {
+  // §39: WebGL for real players, CANVAS for the test hook, and a styled
+  // overlay — never a silently broken game — when neither is possible.
+  if (!window.FORCE_CANVAS && !webglSupported()) {
+    const overlay = document.getElementById('noWebgl');
+    if (overlay) overlay.classList.remove('hidden');
+    console.warn('[boot] no WebGL context and no FORCE_CANVAS hook — showing the boot notice');
+    return;
+  }
   let file = 'dust-valley.ldtk';
   try {
     const res = await fetch('assets/courses/courses.json');

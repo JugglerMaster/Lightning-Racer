@@ -805,6 +805,33 @@
     #glToast.hidden { display: none; }
     #glToast.fading { opacity: 0; }
 
+    /* WebGL boot guard (§39): a browser that can't hand out a WebGL context
+       gets this styled notice instead of a silently broken canvas game */
+    #noWebgl {
+      position: fixed; inset: 0; z-index: 70;
+      display: flex; align-items: center; justify-content: center;
+      background: radial-gradient(ellipse at 50% 35%, #2a1c12 0%, #1a1410 65%);
+    }
+    #noWebgl.hidden { display: none; }
+    #noWebgl .noWebglCard {
+      max-width: 440px;
+      padding: 18px 22px;
+      text-align: center;
+      font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+      background: rgba(26, 20, 16, 0.92);
+      border: 1px solid #8a4a37;
+    }
+    #noWebgl h1 {
+      margin: 0 0 10px;
+      font-size: 15px; letter-spacing: 4px;
+      color: #f5dfa0;
+    }
+    #noWebgl p {
+      margin: 6px 0;
+      font-size: 10px; line-height: 1.7; letter-spacing: 1px;
+      color: #c8a878;
+    }
+
     /* button row shown on the pause screen */
     #pauseButtons {
       position: fixed; left: 50%; top: 72%; transform: translateX(-50%);
@@ -956,6 +983,7 @@
   <div id="pauseButtons" class="hidden">
     <button id="pauseResume" type="button">RESUME</button>
     <button id="pauseControls" type="button">CONTROLS</button>
+    <button id="pauseFx" type="button">FX: ON</button>
     <button id="pauseMenu" type="button">EXIT TO MENU</button>
   </div>
 
@@ -1074,6 +1102,17 @@
        DOM toast when the GPU driver hangs and the WebGL canvas freezes -->
   <div id="glToast" class="hidden"></div>
 
+  <!-- WebGL boot guard (§39 of PLAN.md): real players get WebGL — the
+       Canvas2D fallback reads "strange" and muddles the abilities. A browser
+       without WebGL gets this notice instead of a broken game -->
+  <div id="noWebgl" class="hidden">
+    <div class="noWebglCard">
+      <h1>DUST VALLEY</h1>
+      <p>THIS GAME NEEDS WEBGL,<br>WHICH YOUR BROWSER CAN'T PROVIDE.</p>
+      <p>TRY A CURRENT CHROME, FIREFOX, EDGE OR SAFARI —<br>OR ENABLE HARDWARE ACCELERATION IN BROWSER SETTINGS.</p>
+    </div>
+  </div>
+
   <div id="touchUI">
     <div id="tcTop" data-seat="0">
       <div class="tcRow">
@@ -1113,6 +1152,7 @@
   </div>
 
   <script src="https://cdnjs.cloudflare.com/ajax/libs/phaser/3.90.0/phaser.min.js"></script>
+  <script src="js/fx.js"></script>
   <script src="js/car-sprites.js"></script>
   <script src="js/textures.js"></script>
   <script src="js/ldtk.js"></script>

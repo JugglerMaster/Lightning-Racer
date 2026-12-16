@@ -58,6 +58,20 @@ function speckles(ctx, w, h, colors, count, size) {
   }
 }
 
+// Small fast seeded PRNG (mulberry32): deterministic placement for the §39
+// desert-noir weathering and road wear, so every boot bakes the same art and
+// the fx probe can assert on it.
+function mulberry32(seed) {
+  let a = seed >>> 0;
+  return function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+
 // ---- sand tile ----
 function drawSand(ctx, w, h) {
   fill(ctx, 0, 0, w, h, '#d4a56a');
@@ -110,6 +124,36 @@ function drawRock(ctx, w, h) {
   fill(ctx, w / 2 - 4, h / 2 - 3, 7, 5, '#7a6a58');
   fill(ctx, w / 2 - 2, h / 2 - 2, 4, 3, '#8a7a68');
 }
+
+// ---- tumbleweed (§39) ----
+// A dried-brush ball riding the wind across the sand. Baked with the seeded
+// RNG so every boot rolls the same weed; the chords bow through the middle
+// so the silhouette reads as bent twigs, not a scribble circle.
+function drawTumbleweed(ctx, w, h) {
+  const rnd = mulberry32(20261216);
+  const cx = w / 2, cy = h / 2, r = w / 2 - 1;
+  const grass = ['#8a6a42', '#a5824f', '#6b4e2e', '#96744a'];
+  for (let i = 0; i < 14; i++) {
+    const a0 = rnd() * Math.PI * 2;
+    const a1 = a0 + Math.PI * (0.55 + rnd() * 0.9);
+    const r0 = r * (0.55 + rnd() * 0.45);
+    const r1 = r * (0.55 + rnd() * 0.45);
+    ctx.strokeStyle = grass[i % grass.length];
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(cx + Math.cos(a0) * r0, cy + Math.sin(a0) * r0);
+    const am = (a0 + a1) / 2, rm = r * (0.15 + rnd() * 0.3);
+    ctx.quadraticCurveTo(cx + Math.cos(am) * rm, cy + Math.sin(am) * rm,
+      cx + Math.cos(a1) * r1, cy + Math.sin(a1) * r1);
+    ctx.stroke();
+  }
+  for (let i = 0; i < 8; i++) {
+    ctx.fillStyle = grass[(i + 2) % grass.length];
+    const a = rnd() * Math.PI * 2, d = rnd() * r * 0.5;
+    ctx.fillRect(cx + Math.cos(a) * d, cy + Math.sin(a) * d, 1, 1);
+  }
+}
+
 
 // ---- corner-jump ramp (launch pad, §6.4, turnout §31) ----
 // A turnout switched off the west edge of the right straight: one continuous
@@ -818,9 +862,39 @@ function drawCarSprite(game, key, palette) {
   return game.textures.addCanvas(key, canvas);
 }
 
+// §39 desert-noir weathering: sun-bleached streaks off the roofline, a
+// ground-contact grime gradient and soot speckles, baked into every
+// building texture. The source-atop composite lands the wear only on
+// pixels the facade already drew — the water tower's transparent legs and
+// any cutout stay clean. Seeded: the same buildings every boot.
+function weatherBuilding(ctx, w, h) {
+  ctx.save();
+  ctx.globalCompositeOperation = 'source-atop';
+  const rnd = mulberry32((w * 73856093) ^ (h * 19349663));
+  const grad = ctx.createLinearGradient(0, h * 0.55, 0, h);
+  grad.addColorStop(0, 'rgba(58,42,28,0)');
+  grad.addColorStop(1, 'rgba(58,42,28,0.26)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, w, h);
+  for (let i = 0; i < 5; i++) {
+    const x = Math.floor(rnd() * w);
+    const len = 4 + Math.floor(rnd() * h * 0.5);
+    ctx.fillStyle = 'rgba(232,226,212,0.10)';
+    ctx.fillRect(x, 0, 1 + Math.floor(rnd() * 2), len);
+  }
+  for (let i = 0; i < 26; i++) {
+    const x = Math.floor(rnd() * w);
+    const y = Math.floor(h * 0.35 + rnd() * h * 0.65);
+    ctx.fillStyle = rnd() < 0.5 ? 'rgba(58,42,28,0.20)' : 'rgba(43,30,24,0.16)';
+    ctx.fillRect(x, y, 1 + Math.floor(rnd() * 2), 1);
+  }
+  ctx.restore();
+}
+
 function drawBuilding(game, key, drawFn, w, h) {
   const { canvas, ctx } = texCanvas(w, h);
   drawFn(ctx, w, h);
+  weatherBuilding(ctx, w, h);
   return game.textures.addCanvas(key, canvas);
 }
 
@@ -855,6 +929,11 @@ function generateTextures(game) {
   const { canvas: rock, ctx: rtk } = texCanvas(16, 16);
   drawRock(rtk, 16, 16);
   game.textures.addCanvas('rock', rock);
+
+  // tumbleweed (§39): the dried-brush ball the wind rolls across the sand
+  const { canvas: weed, ctx: wdx } = texCanvas(20, 20);
+  drawTumbleweed(wdx, 20, 20);
+  game.textures.addCanvas('tumbleweed', weed);
 
   // corner-jump ramp (launch pad, §6.4/§27): the 120x100 asphalt strip,
   // baked axis-aligned — the renderer rotates it by the ramp's angle field
