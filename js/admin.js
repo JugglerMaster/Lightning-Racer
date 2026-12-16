@@ -41,6 +41,8 @@
     fuel: $('adFuel'), damage: $('adDamage'), boost: $('adBoost'), apply: $('adApply'),
     drive: $('adDrive'), autopilot: $('adAutopilot'), tpMe: $('adTeleportMe'),
     aiSpeed: $('adAiSpeed'), aiSpeedSet: $('adAiSpeedSet'),
+    mode: $('adMode'), modeStart: $('adModeStart'),
+    modeStop: $('adModeStop'), modeRestart: $('adModeRestart'),
     log: $('adLog'), toast: $('adminToast'),
   };
 
@@ -57,18 +59,25 @@
   const net = () => window.DustNet;
 
   // ---- keyboard ownership ----
-  // The lock and the dock sit over a live game loop. While either is up, the
-  // keyboard belongs to the panel: typing coordinates or pressing Space on a
-  // button must not steer, refuel or car-swap the marshal's own car. Capture
-  // is dropped when the dock is collapsed (= "give me back the car") or hidden.
+  // The lock and the dock sit over a live game loop. While the lock is up the
+  // keyboard belongs to the panel (it's full-screen). The dock is a floating
+  // panel: it captures the keyboard while it is open AND the marshal's last
+  // pointer interaction was inside it, so clicking back on the game screen
+  // hands the driving keys straight back — no collapse round-trip needed.
+  // Clicking back into the dock re-captures. Capture is also dropped when the
+  // dock is collapsed (= "give me back the car") or hidden.
+  let dockPointerInside = true;
   function syncKeyboardCapture() {
     if (!window.DustKeys) return;
     const dockOpen = unlocked &&
       !els.dock.classList.contains('hidden') &&
       !els.dock.classList.contains('ad-collapsed');
     const lockOpen = !els.lock.classList.contains('hidden');
-    if (dockOpen || lockOpen) DustKeys.holdKeyboard('marshal');
-    else DustKeys.releaseKeyboard('marshal');
+    if (lockOpen || (dockOpen && dockPointerInside)) {
+      DustKeys.holdKeyboard('marshal');
+    } else {
+      DustKeys.releaseKeyboard('marshal');
+    }
   }
 
   // every show / hide / collapse goes through a class toggle, so one observer
@@ -76,6 +85,17 @@
   const visibilityObserver = new MutationObserver(syncKeyboardCapture);
   visibilityObserver.observe(els.dock, { attributes: true, attributeFilter: ['class'] });
   visibilityObserver.observe(els.lock, { attributes: true, attributeFilter: ['class'] });
+
+  // last pointer touch decides ownership: outside the dock (game canvas, HUD)
+  // releases the driving keys, inside re-captures them for the panel. The
+  // lock's own buttons are exempt — clicking UNLOCK shouldn't mark the dock
+  // as "outside".
+  document.addEventListener('pointerdown', (e) => {
+    if (!unlocked) return;
+    if (els.lock.contains(e.target)) return;
+    dockPointerInside = els.dock.contains(e.target);
+    syncKeyboardCapture();
+  }, true);
 
   // player-controlled strings go through here before touching innerHTML
   function esc(s) {
@@ -305,15 +325,28 @@
     cmdFor(targetId, 'teleport', { x: self.x, y: self.y });
   });
 
-  // room-wide AI traffic pace (§35): no target — it goes out direct, and the
-  // ack carries the new pct so the control stays in step with the server
+  // room-wide AI traffic pace (§35/§37): no target — it goes out direct, and
+  // the ack carries the new pct so the control stays in step with the server
   els.aiSpeedSet.addEventListener('click', () => {
     const pct = Number(els.aiSpeed.value);
-    if (!Number.isFinite(pct) || pct < 0 || pct > 200) {
-      addLog('ai speed must be 0..200', true);
+    if (!Number.isFinite(pct) || pct < 10 || pct > 200) {
+      addLog('ai speed must be 10..200', true);
       return;
     }
     send({ t: 'admin', cmd: 'ai_speed', pct });
+  });
+
+  // room mode controls (§37): same arbitration the fountain menu drives —
+  // START doubles as a switch (a running mode is stopped first), STOP ends
+  // any mode, RESTART replays the current one. All work from anywhere.
+  els.modeStart.addEventListener('click', () => {
+    send({ t: 'admin', cmd: 'mode', action: 'start', mode: els.mode.value });
+  });
+  els.modeStop.addEventListener('click', () => {
+    send({ t: 'admin', cmd: 'mode', action: 'stop' });
+  });
+  els.modeRestart.addEventListener('click', () => {
+    send({ t: 'admin', cmd: 'mode', action: 'restart' });
   });
 
   // ---- pick a spot on the map (click-to-teleport) ----
@@ -425,6 +458,10 @@
     } else {
       els.dock.classList.remove('hidden');
       els.dock.classList.remove('ad-collapsed');
+      // re-opening the panel from hidden is an explicit "I'm using the
+      // panel" signal — hand it the keyboard regardless of where the last
+      // pointer click landed (the unlock ack does the same)
+      dockPointerInside = true;
       applyDockPos();
       render();
     }
@@ -542,11 +579,18 @@
           // admin_login ack: the dock is unlocked
           unlocked = true;
           course = msg.course || course;
-          // the room's current AI pace seeds the control (0 is a valid
-          // value — only seed when the server actually sent one)
+          // the room's current AI pace seeds the control (10 is the floor —
+          // only seed when the server actually sent one)
           if (Number.isFinite(Number(msg.ai_speed))) {
             els.aiSpeed.value = Number(msg.ai_speed);
           }
+          // the running mode seeds the selector, if any
+          if (msg.mode === 'race' || msg.mode === 'tag' || msg.mode === 'dance') {
+            els.mode.value = msg.mode;
+          }
+          // unlocking came from the panel itself: the dock starts out owning
+          // the keyboard until the marshal clicks back on the game screen
+          dockPointerInside = true;
           closeLock();
           els.dock.classList.remove('hidden');
           els.dock.classList.remove('ad-collapsed');
@@ -557,6 +601,9 @@
           // room-wide setting: keep the input in step with the server's value
           els.aiSpeed.value = msg.pct;
           addLog('ai_speed → ' + Math.round(Number(msg.pct) || 0) + '%');
+        } else if (msg.action === 'mode') {
+          addLog(msg.mode ? 'mode → ' + msg.mode : 'mode → stopped');
+          if (msg.mode) els.mode.value = msg.mode;
         } else {
           addLog(msg.action + ' → ' + nameOf(msg.target));
           // a teleport landed: resume tracking the target's live position

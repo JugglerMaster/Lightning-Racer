@@ -1043,12 +1043,26 @@
         <div class="ad-target-head">ROOM — AI TRAFFIC PACE</div>
         <div class="ad-trow">
           <label for="adAiSpeed">SPEED</label>
-          <input id="adAiSpeed" type="number" min="0" max="200" step="5" value="80">
+          <input id="adAiSpeed" type="number" min="10" max="200" step="5" value="80">
           <label>%</label>
           <button id="adAiSpeedSet" type="button">SET</button>
         </div>
-        <div class="ad-hint">of the fastest car's top speed — every AI car
-        scales together, 0 parks them</div>
+        <div class="ad-hint">100% = the fastest car's top speed — every AI
+        car scales together</div>
+      </div>
+      <div class="ad-target">
+        <div class="ad-target-head">ROOM — GAME MODE</div>
+        <div class="ad-trow">
+          <select id="adMode">
+            <option value="race">race</option>
+            <option value="tag">tag</option>
+            <option value="dance">dance</option>
+          </select>
+          <button id="adModeStart" type="button">START</button>
+          <button id="adModeStop" type="button">STOP</button>
+          <button id="adModeRestart" type="button">RESTART</button>
+        </div>
+        <div class="ad-hint">start/stop from anywhere — no fountain trip</div>
       </div>
       <div id="adLog" class="ad-log"></div>
     </div>

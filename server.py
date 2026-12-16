@@ -192,13 +192,13 @@ START_GRACE = 2.0
 # Traffic pace knob (§35): ai_speed_pct is a percentage of the FASTEST player
 # car's top speed (AI_SPEED_REF — the Comet at 350 px/s), NOT of each AI's own
 # cruise. Every AI car shares one scale factor, so their spread (Boulder slow,
-# Comet quick) survives while the whole room rides together: at the default
-# 80% the fastest traffic car matches 80% of player pace — close enough that
-# users can genuinely race it. 0 parks the traffic, 200 turns it into a
-# rocket. Tuned live from the marshal dock (admin cmd ai_speed, room-wide).
+# Comet quick) survives while the whole room rides together: 100% puts the
+# fastest traffic car at exactly player pace (hard to pass), the default 80%
+# leaves a reachable lead. 10% crawls, 200% turns them into rockets. Tuned
+# live from the marshal dock (admin cmd ai_speed, room-wide).
 AI_SPEED_REF = 350.0
 AI_SPEED_DEFAULT = 80.0
-AI_SPEED_MIN = 0.0
+AI_SPEED_MIN = 10.0
 AI_SPEED_MAX = 200.0
 # Cars whose active ability phases them through traffic (§6.6 Mosey SILK
 # RIDE, §9 Blaze FLIGHT): the server skips all player <-> AI and player <->
@@ -1686,6 +1686,11 @@ class Game:
                                else -spawn_lane_off),
                 "laneTimer": 0.0,
             })
+            # §37: the stored cruise is the SCALED ceiling from the spawn —
+            # update_ai eases ai['speed'] toward it every tick, so leaving the
+            # raw base value here would drag the whole room down to the raw
+            # spread no matter what the dock's pace knob says
+            ai["cruise"] = self._ai_cruise(ai)
             self.ai.append(ai)
         self.next_id = 1
         self.used_slots: set[int] = set()
@@ -2127,7 +2132,7 @@ class Game:
                   f"marshal dock", flush=True)
             await self.send(player.ws, {
                 "t": "admin_ack", "action": "login", "course": self.course.id,
-                "ai_speed": self.ai_speed_pct,
+                "ai_speed": self.ai_speed_pct, "mode": self.mode,
             })
             return
         player.admin_strikes += 1
@@ -2164,10 +2169,11 @@ class Game:
         """{t:'admin', cmd, ...} — accepted only on admin-marked connections.
         Commands: set (fuel/damage/boost 0..1), teleport (x/y or landmark),
         repair, refuel, autopilot (manual/assist/kid, relayed to the target
-        client — the roster is authoritative on the client), kick. Fuel,
-        boost and damage live in the client rosters, so every state change
-        is relayed to the target as {t:'admin_apply'} (or force_drive) and
-        mirrored here for the dock's gauges; the target also gets a subtle
+        client — the roster is authoritative on the client), kick, ai_speed
+        (room-wide traffic pace %), mode (start/stop/restart race/tag/dance).
+        Fuel, boost and damage live in the client rosters, so every state
+        change is relayed to the target as {t:'admin_apply'} (or force_drive)
+        and mirrored here for the dock's gauges; the target also gets a subtle
         {t:'admin_note'} toast. Every action is console-logged."""
         if ADMIN_PASSWORD is None or not player.admin:
             await self.send(player.ws, {
@@ -2178,7 +2184,7 @@ class Game:
             return
         cmd = data.get("cmd")
         if cmd not in ("set", "teleport", "repair", "refuel", "autopilot",
-                       "kick", "ai_speed"):
+                       "kick", "ai_speed", "mode"):
             await self.send(player.ws, {
                 "t": "admin_error", "message": f"admin: unknown cmd {cmd!r}",
             })
@@ -2195,11 +2201,80 @@ class Game:
                 })
                 return
             self.ai_speed_pct = float(pct)
+            # live re-scale (§37): every traffic car's cruise ceiling follows
+            # the knob immediately — update_ai eases speed toward it at
+            # dt*2.5, so the room ramps to the new pace instead of teleporting
+            for ai in self.ai:
+                ai["cruise"] = self._ai_cruise(ai)
             print(f"[admin] AI_SPEED {player.name}: "
                   f"{self.ai_speed_pct:.0f}% of player pace", flush=True)
             await self.send(player.ws, {
                 "t": "admin_ack", "action": "ai_speed",
                 "pct": self.ai_speed_pct,
+            })
+            return
+        # fountain plaza modes from the dock (§37): same arbitration the
+        # fountain menu drives, minus the stand-at-the-fountain requirement —
+        # the marshal may start/stop/restart any mode from anywhere
+        if cmd == "mode":
+            action = data.get("action")
+            now = time.monotonic()
+            if action == "stop":
+                if self.mode is None:
+                    await self.send(player.ws, {
+                        "t": "admin_error",
+                        "message": "admin: no mode is running",
+                    })
+                    return
+                await self._end_mode(now)
+                await self.send(player.ws, {
+                    "t": "admin_ack", "action": "mode", "mode": None,
+                })
+                return
+            if action == "restart":
+                if self.mode is None:
+                    await self.send(player.ws, {
+                        "t": "admin_error",
+                        "message": "admin: no mode is running",
+                    })
+                    return
+                await self._restart_mode(now)
+                await self.send(player.ws, {
+                    "t": "admin_ack", "action": "mode", "mode": self.mode,
+                })
+                return
+            if action == "start":
+                mode = data.get("mode")
+                if mode not in ("race", "tag", "dance"):
+                    await self.send(player.ws, {
+                        "t": "admin_error",
+                        "message": "admin: mode must be race|tag|dance",
+                    })
+                    return
+                racers = self.joined_players()
+                if mode != "dance" and len(racers) < 2:
+                    await self.send(player.ws, {
+                        "t": "admin_error",
+                        "message": "admin: race and tag need 2+ players",
+                    })
+                    return
+                # START doubles as a switch: a running mode is stopped first
+                # so the selected one (or the same one again) takes over
+                if self.mode is not None:
+                    await self._end_mode(now)
+                if mode == "race":
+                    await self._start_race(now)
+                elif mode == "tag":
+                    await self._start_tag(now)
+                else:
+                    await self._start_dance(now)
+                await self.send(player.ws, {
+                    "t": "admin_ack", "action": "mode", "mode": self.mode,
+                })
+                return
+            await self.send(player.ws, {
+                "t": "admin_error",
+                "message": f"admin: unknown mode action {action!r}",
             })
             return
         target_id = data.get("target")
@@ -2481,7 +2556,7 @@ class Game:
         racers = self._racers()
         for p in racers:
             if self.mode_phase != "racing":
-                break   # first finisher ended it — no more gate checks
+                break   # the finish threshold closed the race
             if p.fin or now - p.last_gate_at < GATE_MIN_GAP:
                 continue
             # modulo: the gate presets below are 1, which is out of range on a
@@ -2507,12 +2582,20 @@ class Game:
                 if p.lap > LAPS:
                     p.fin = True
                     p.ft = now - self.go_at
-                    if self.mode_phase == "racing":
-                        await self._finish_race(now)
                 else:
                     p.gate = 1
             else:
                 p.gate = (p.gate + 1) % len(self.course.gates)
+
+        # §37: the race closes once enough drivers have finished — three in a
+        # full room, or every driver but one when four or fewer are racing (a
+        # two-car duel ends on its first finisher). Counted live each tick, so
+        # a mid-race disconnect lowers the bar instead of stranding the room
+        # waiting on a driver who left.
+        if self.mode_phase == "racing":
+            needed = max(1, min(3, len(racers) - 1))
+            if sum(1 for p in racers if p.fin) >= needed:
+                await self._finish_race(now)
 
         # live standings: finishers by time, then everyone by progress
         def standing(p):
@@ -3410,7 +3493,10 @@ async def no_cache_js(request, handler):
 
 
 async def index(request):
-    html = (BASE / "index.html").read_text()
+    # explicit UTF-8: read_text() would decode with the locale's preferred
+    # encoding (cp1252 on Windows), turning the em dashes into mojibake that
+    # the browser then renders as â€"
+    html = (BASE / "index.html").read_text(encoding="utf-8")
     # stale-build handshake (§26 addendum): stamp the page with the server's
     # build id; js/buildcheck.js polls /api/build and self-reloads on drift
     html = html.replace(

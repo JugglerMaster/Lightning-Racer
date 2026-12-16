@@ -17,6 +17,10 @@
 //   - a mid-race joiner's welcome carries the record (no client cache)
 //   - raceEnd results carry the per-lap times + the PB! flag
 //   - the race ends cleanly (modeEnd) and nothing errors on any tab
+// Plus the §37 additions:
+//   - the top-left standings roster paints one line per racer, leader first
+//   - the race closes only once min(3, racers-1) finishers are in — here the
+//     host's solo finish leaves it open until the rival laps too
 const { test, expect } = require('@playwright/test');
 const { startDedicatedServer, stopDedicatedServer } = require('./dedicated-server');
 const fs = require('fs');
@@ -195,6 +199,16 @@ test('best laps: server times the laps, records persist, results carry them', as
   // teleport isn't silently skipped
   await page.waitForTimeout(1400);
 
+  // §37 top-left live standings: one line per racer, leader first
+  await page.waitForFunction(
+    () => {
+      const s = window.dustValley.scene.scenes[0];
+      const vis = s.huds[0].rosterTexts.filter((t) => t.visible);
+      return vis.length >= 2 && /^1\./.test(vis[0].text);
+    },
+    null, { timeout: 10000 },
+  );
+
   // ---- lap 1: the record broadcast + the records file ----
   await driveLap(page, 1);
   const hostCar = (await rowState(page)).car;
@@ -242,11 +256,28 @@ test('best laps: server times the laps, records persist, results carry them', as
     key, { timeout: 30000 },
   );
 
-  // ---- laps 2-3 -> raceEnd with lap times + PB flag ----
+  // ---- laps 2-3 -> host finishes, but §37 needs 2 of 3 racers to close
+  // the race (min(3, racers-1)), so it stays open until the rival laps too
   await driveLap(page, 2);
   await driveLap(page, 3);
 
-  // the race ends on the first finisher; wait for the results payload
+  // one finisher is not enough in a 3-car room: the host's row says FIN
+  // while the phase is still 'racing'
+  await page.waitForTimeout(1500);
+  const stillRacing = await page.evaluate(() => {
+    const s = window.dustValley.scene.scenes[0];
+    const row = s.remotes.row(s.locals[0].net.playerId);
+    return !!(s.modeInfo && s.modeInfo.phase === 'racing' && row && row.fin);
+  });
+  expect(stillRacing, 'host finished but the race continues (2 of 3 needed)')
+    .toBe(true);
+
+  // the rival runs its three laps — the second finisher closes the race
+  await driveLap(rival, 1);
+  await driveLap(rival, 2);
+  await driveLap(rival, 3);
+
+  // wait for the results payload
   await page.waitForFunction(
     () => {
       const s = window.dustValley.scene.scenes[0];
@@ -264,10 +295,18 @@ test('best laps: server times the laps, records persist, results carry them', as
   for (const ms of hostRow.laps) expect(ms).toBeGreaterThan(0);
   expect(hostRow.pb, 'PB! flag on the record setter').toBeTruthy();
 
-  // the record on disk is the best of the race (the host lapped alone)
+  // the record on disk is the best lap of the race — the host's unless the
+  // rival happens to drive the same car faster (then the rival's record wins)
+  const rivalBest = await rival.evaluate((k) => {
+    const s = window.dustValley.scene.scenes[0];
+    const rec = s.bestLaps[k];
+    return rec && rec.ms > 0 ? rec.ms : null;
+  }, key);
   const disk2 = JSON.parse(fs.readFileSync(REC_FILE, 'utf8'));
-  expect(disk2[key].ms, 'record equals the best lap').toBe(
-    Math.min(...hostRow.laps),
+  expect(disk2[key].ms, 'record equals the race best').toBe(
+    rivalBest != null
+      ? Math.min(...hostRow.laps, rivalBest)
+      : Math.min(...hostRow.laps),
   );
 
   // the room closes the race on its own (results hold, then modeEnd)

@@ -408,7 +408,32 @@ test('teleport, tune, refuel, repair, driver mode and pick-spot all land on the 
 test('the open dock owns the keyboard and never rewrites typed coords', async () => {
   await ensureDock(adminPage);
 
-  // capture follows the panel: expanded ⇒ captured, collapsed ⇒ released
+  // §37: capture follows the marshal's last pointer interaction, not just
+  // the panel's state — test 3's pick-spot click landed on the game canvas,
+  // so the dock floats open but un-captured until the marshal clicks back
+  // into it (clicking the game screen is how the keys get handed back).
+  await adminPage.locator('#adLog').click();
+  await expect.poll(
+    () => adminPage.evaluate(() => window.DustKeys.keyboardCaptured),
+  ).toBe(true);
+
+  // the hand-back itself: a click on the game screen releases the driving
+  // keys with the dock still open; a click back into the dock re-captures.
+  // Re-anchor first: test 3 dragged the dock ~900px left and the spot
+  // persists, so double-click the header (the documented reset — away from
+  // the collapse button, hence the offset) to snap it back to the right edge
+  // before any fixed canvas point can be trusted.
+  await adminPage.locator('#adminDock .ad-head')
+    .dblclick({ position: { x: 40, y: 10 } });
+  const vp = adminPage.viewportSize();
+  const dockBox = await adminPage.locator('#adminDock').boundingBox();
+  expect(dockBox.x, 'the reset dock snaps back to the right edge')
+    .toBeGreaterThan(vp.width - 400);
+  await adminPage.mouse.click(vp.width * 0.25, vp.height * 0.4);
+  await expect.poll(
+    () => adminPage.evaluate(() => window.DustKeys.keyboardCaptured),
+  ).toBe(false);
+  await adminPage.locator('#adLog').click();
   await expect.poll(
     () => adminPage.evaluate(() => window.DustKeys.keyboardCaptured),
   ).toBe(true);

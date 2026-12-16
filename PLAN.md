@@ -2697,6 +2697,19 @@ be tunable room-wide from the marshal console — not per-car.
 - ai-driver probe (:8250) green — traffic rides live at the default pace.
 - Full suite 89/89 at workers=4.
 
+### Addendum (§37): the knob finally works
+
+The 80% default never rode at 80%: the pct scale was applied only to the
+spawn's initial `speed`, while `ai['cruise']` — the ceiling `update_ai` eases
+toward every tick — kept the RAW base cruise until a damage recompute
+happened to refresh it. Traffic therefore drifted back to the raw 115..175
+spread no matter what the dock said. Fixed by storing the SCALED cruise at
+spawn (`ai['cruise'] = _ai_cruise(ai)`, initial speed `cruise * 0.8`) and
+re-scaling every car inside the `ai_speed` handler, so the knob is genuinely
+live. `AI_SPEED_MIN` raised 0 → 10 (100% = the fastest player car's top
+speed is the point of the knob; sub-10% crawling is noise), dock input and
+client clamp follow.
+
 ---
 
 ## 36. G2 north of the pad — no backtrack for a checkpoint already cleared `[x]`
@@ -2735,6 +2748,59 @@ cleared.
   corner-brake already pins throttle at −0.5, masking the post brake's delta;
   at 220 the base throttle is 0, so the −0.3 brake floor is a clean delta.
 - Full suite 89/89 at workers=4.
+
+---
+
+## 37. Real AI pace, finish-line quorum, standings roster, and dock upgrades `[x]`
+
+Six user asks in one batch (2026-12-15): the pace knob that doesn't hold its
+setting, a race-end rule, a live roster in the HUD, mojibake in the dock
+header, mode controls in the marshal dock, and the dock stealing the driving
+keys.
+
+### What changed
+
+- **AI pace fix (§35 addendum):** scaled cruise stored at spawn + live
+  re-scale on every `ai_speed` command; range 10..200. 100% now genuinely
+  equals the fastest player car's top speed (AI_SPEED_REF 350, the Comet).
+- **Race-end quorum (`_tick_race`):** the race closes when
+  `min(3, racers - 1)` drivers have finished — a 2-car duel on its first
+  finisher, 3-car rooms on the second, full rooms on the third. Counted live
+  each tick from the joined roster, so a mid-race disconnect lowers the bar
+  instead of stranding the room on a driver who left. Replaces the old
+  first-finisher-closes-it rule.
+- **Top-left standings roster (`js/hud.js`, `js/remote.js`):** during the
+  racing phase every seat paints one line per racer — `1. NAME`, leader in
+  gold, this seat in cyan, finishers flagged FIN — sorted by the server's
+  pos. Data comes from the snapshot rows `remotes.row(id)` already carries
+  (new `playerIds()` accessor exposes the local seats too); a pooled Text
+  set, hidden outside racing / touch mode / <2 racers.
+- **Marshal dock — GAME MODE section (`index.html`, `js/admin.js`,
+  `server.py`):** new admin cmd `mode` with start/stop/restart for
+  race/tag/dance — the fountain menu's arbitration minus the stand-at-the-
+  fountain requirement. START doubles as a switch (a running mode is stopped
+  first), race/tag still need 2+ players, the running mode seeds the selector
+  via the login ack. RESTART during a dance is a no-op (nothing to restart).
+- **Dock focus hand-back (`js/admin.js`):** the dock no longer owns the
+  keyboard while it floats over the game. Capture follows the last pointer
+  interaction: clicking back on the game screen releases the driving keys
+  (no collapse round-trip), clicking back into the dock re-captures. The
+  full-screen lock still captures unconditionally, and unlocking hands the
+  dock the keyboard.
+- **Mojibake fix (`server.py` `index` handler):** the page shell was read
+  with `read_text()` and no encoding — on Windows Python decodes with the
+  locale (cp1252), turning the dock header's em dashes into `â€"` mojibake
+  before the browser ever saw them. Explicit `encoding="utf-8"`; every other
+  file I/O in the server was already explicit.
+
+### Verified
+
+- `python -m py_compile server.py`, `node --check` on admin/hud/remote: clean.
+- parity 9/9 green.
+- bestlap probe extended: the roster paints leader-first, the host's solo
+  finish leaves the race open (3 racers → 2 needed), and the rival's three
+  laps close it; the record assertion tolerates a same-car rival.
+- Full suite at workers=4.
 
 ---
 

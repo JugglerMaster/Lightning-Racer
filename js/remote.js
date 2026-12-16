@@ -612,6 +612,9 @@ function createRemoteManager(scene) {
     playerDots,
     playerList,
     row: (id) => (id ? latest.get(id) || null : null),
+    // every snapshot row's id, local seats included — the HUD standings
+    // roster (§37) reads pos/lap/fin out of row(id) for all of them
+    playerIds: () => [...latest.keys()],
     aiDots,
     aiBoxes,
     playerBoxes,

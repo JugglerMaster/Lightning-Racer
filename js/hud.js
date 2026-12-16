@@ -99,6 +99,7 @@ function createHud(scene, seat, twoPlayer) {
     scene,
     seat,
     compact,
+    touch,
     ox: OX,
     oy: OY,
     gfx: scene.add.graphics().setScrollFactor(0).setDepth(100).setPosition(OX, OY),
@@ -263,6 +264,28 @@ function createHud(scene, seat, twoPlayer) {
     fontStyle: 'bold', shadow: HUD_SHADOW,
   }).setOrigin(0.5).setScrollFactor(0).setDepth(110).setScale(US).setVisible(false);
   hud.objects.push(hud.raceText, hud.lapText, hud.stageText, hud.tagText, hud.countText);
+
+  // ---- top-left live standings (§37): one line per racer during a race ----
+  // pool of Texts, grown on demand; updateHud paints them from the snapshot
+  // rows (pos/lap/fin), leader in gold, this seat in cyan. Touch mode skips
+  // it entirely — the on-screen button row owns that corner.
+  hud.rosterTexts = [];
+  const mkRosterText = () => scene.add.text(OX + 8, OY + 62, '', {
+    fontFamily: HUD_FONT,
+    fontSize: (compact ? 7 : 8) * UI + 'px',
+    color: '#f0e2c0',
+    shadow: HUD_SHADOW,
+    backgroundColor: 'rgba(20,14,10,0.78)',
+    padding: { x: 4, y: 1 },
+  }).setOrigin(0, 0).setScrollFactor(0).setDepth(101).setScale(US).setVisible(false);
+  hud.mkRosterText = mkRosterText;
+  // pre-created pool covers a full room; updateHud grows it past 6 if a
+  // course ever allows more. In hud.objects so setHudVisible can hide them.
+  for (let i = 0; i < 6; i++) {
+    const t = mkRosterText();
+    hud.rosterTexts.push(t);
+    hud.objects.push(t);
+  }
 
   // ---- 2P only: seat tag in the top-right corner ----
   // touch 2P (§24): seat 0 (P1) owns the right half — the arrow-key player —
@@ -513,6 +536,48 @@ function updateHud(hud, local, traffic, dt, remotes, netInfo) {
     } else if (sc && (sc.goFlash || 0) > 0) {
       hud.countText.setText('GO!').setVisible(true);
     }
+  }
+
+  // ---- top-left live standings (§37): race phase only, one line per racer
+  // sorted by the server's pos. Leader in gold, this seat in cyan, finishers
+  // flagged FIN. Hidden outside the racing phase / touch mode / <2 racers. ----
+  {
+    const roster = hud.rosterTexts || [];
+    let shown = 0;
+    const info = hud.scene && hud.scene.modeInfo;
+    if (info && info.kind === 'race' && info.phase === 'racing' &&
+        !hud.touch && remotes) {
+      const rows = [];
+      for (const id of remotes.playerIds()) {
+        const r = remotes.row(id);
+        if (r) rows.push({ id, r });
+      }
+      if (rows.length >= 2) {
+        rows.sort((a, b) => ((a.r.pos || 999) - (b.r.pos || 999)) ||
+                            ((a.r.ft || 1e9) - (b.r.ft || 1e9)));
+        const y0 = hud.compact ? 42 : 62;
+        const lineH = hud.compact ? 10 : 11;
+        const myId = local.net && local.net.playerId;
+        for (let i = 0; i < rows.length; i++) {
+          let t = roster[i];
+          if (!t) {
+            t = hud.mkRosterText();
+            roster.push(t);
+            hud.objects.push(t);
+          }
+          const r = rows[i].r;
+          const name = String(r.name || '???').toUpperCase().slice(0, 10);
+          const txt = (i + 1) + '. ' + name + (r.fin ? ' FIN' : '');
+          if (t.__txt !== txt) { t.__txt = txt; t.setText(txt); }
+          const col = r.pos === 1 ? '#ffe066'
+                    : (rows[i].id === myId ? '#7fe0f0' : '#f0e2c0');
+          if (t.__col !== col) { t.__col = col; t.setColor(col); }
+          t.setPosition(hud.ox + 8, hud.oy + y0 + i * lineH).setVisible(true);
+          shown++;
+        }
+      }
+    }
+    for (let i = shown; i < roster.length; i++) roster[i].setVisible(false);
   }
 
   // ---- minimap (1P only — no room for it in split-screen; hidden for the
