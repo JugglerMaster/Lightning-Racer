@@ -16,6 +16,12 @@
 // listens for webglcontextlost / webglcontextrestored — so synthetic events
 // dispatched on the canvas exercise exactly the same code path a real driver
 // hang would, deterministically. ?glRecoverMs=1500 shortens the reload path.
+//
+// The second test covers the 2026-12-15 addendum: the browser "restored" a
+// hung context that then failed every texture upload (the silent corpse).
+// With no real WebGL here, the upload heartbeat is driven with scripted
+// mocks of the exact GL calls probeUpload makes — the decision logic
+// (one failure is a blip, two in a row reload once, then hold) is the same.
 const { test, expect } = require('@playwright/test');
 const { startDedicatedServer, stopDedicatedServer } = require('./dedicated-server');
 
@@ -124,4 +130,68 @@ test('context loss: toast shows, restore clears it, a dead driver reloads', asyn
   const after = await toastState(page);
   expect(after.hidden).toBe(true);
   expect(after.text).toBe('');
+});
+
+test('silent corpse: two failed upload heartbeats reload once, then hold', async ({ page }) => {
+  await page.addInitScript(LOAD_COUNTER);
+  await joinGame(page);
+
+  // Drive one heartbeat cycle with a scripted GL context — the suite has no
+  // real WebGL renderer, so the mock stands in for the exact calls
+  // probeUpload makes. A nonzero getError() is a failing upload.
+  const heartbeat = (broken) => page.evaluate((isBroken) => {
+    const gl = {
+      TEXTURE_BINDING_2D: 34966, RGBA: 6408, UNSIGNED_BYTE: 5121,
+      getError: function () { return isBroken ? 0x0505 : 0; }, // GL_OUT_OF_MEMORY
+      isContextLost: function () { return false; },
+      getParameter: function () { return null; },
+      createTexture: function () { return {}; },
+      bindTexture: function () {},
+      texImage2D: function () {},
+      deleteTexture: function () {},
+    };
+    return window.GlRecover.heartbeat(gl);
+  }, broken);
+
+  // 1. a living context probes clean, no toast
+  expect(await heartbeat(false)).toBe(true);
+  expect((await toastState(page)).hidden).toBe(true);
+
+  // 2. one failure is not enough — a single bad upload could be a blip
+  expect(await heartbeat(true)).toBe(false);
+  expect((await toastState(page)).hidden).toBe(true);
+
+  // 3. two in a row = corpse confirmed: "DEAD — RELOADING…" toast, then one
+  //    reload (the toast lands 600 ms before the navigation, so it is still
+  //    readable when the check runs)
+  expect(await heartbeat(true)).toBe(false);
+  await page.waitForFunction(
+    () => {
+      const t = document.getElementById('glToast');
+      return !!t && !t.classList.contains('hidden') && t.textContent.indexOf('DEAD') >= 0;
+    },
+    null, { timeout: 10000 },
+  );
+  await page.waitForFunction(
+    () => Number(sessionStorage.getItem('glLoads')) >= 2,
+    null, { timeout: 15000 },
+  );
+
+  // 4. fresh document: the sessionStorage flag survived, so a second corpse
+  //    does not reload-loop — the toast holds and explains instead
+  await page.waitForFunction(
+    () => !!window.dustValley && !!document.querySelector('canvas'),
+    null, { timeout: 20000 },
+  );
+  await heartbeat(true);
+  await heartbeat(true);
+  await page.waitForFunction(
+    () => {
+      const t = document.getElementById('glToast');
+      return !!t && !t.classList.contains('hidden') && t.textContent.indexOf('RELOAD THE PAGE') >= 0;
+    },
+    null, { timeout: 10000 },
+  );
+  await page.waitForTimeout(2500);
+  expect(await page.evaluate(() => Number(sessionStorage.getItem('glLoads')))).toBe(2);
 });

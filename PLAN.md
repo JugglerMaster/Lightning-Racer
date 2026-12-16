@@ -2614,6 +2614,47 @@ engine nor this game surfaced the state at all.
   the fresh document boots clean with no stale toast.
 - Full suite 89/89 at workers=4.
 
+### Addendum: the silent corpse — an upload heartbeat
+
+The i915 hang recurred on mediamachine (2026-12-15), and this time the
+event-driven guard was blind: after the hang the browser "restored" a
+context whose every texture upload failed with `GL_OUT_OF_MEMORY` — a
+storm of `0x0507` errors thousands a second, 72% CPU in the renderer's
+retry loop, and a fresh GPU hang every ~4.5 minutes. `isContextLost()`
+reported false the whole time, so no `webglcontextlost`/`restored` event
+ever fired, the toast never appeared, and the game raced into a dead
+renderer for 40+ minutes. Events alone cannot see a corpse that claims to
+be alive.
+
+The fix is an upload heartbeat, the same probe the restore handler now
+uses to verify a "restore" before disarming it:
+
+- **`probeUpload(gl)`** — one minimal upload that must succeed on a
+  living context: a 1x1 texture. Stale errors the game itself queued are
+  drained first (`getError()` reports the oldest and clears, so a leftover
+  error would fault a healthy probe); the previously bound texture is
+  restored afterwards. Returns false for a lost context, a failing
+  upload, or a context that throws on basic calls.
+- **Heartbeat** — every `GL_PROBE_MS` (5000, `?glProbeMs=` override) the
+  watcher probes the canvas's context. Two consecutive failures mean the
+  context is dead despite its claims: "GRAPHICS CONTEXT DEAD — RELOADING…"
+  and one reload. A `sessionStorage` flag (`glProbeReloaded`) stops the
+  retry loop when the GPU is genuinely gone and a reload cannot help —
+  the toast then reads "RELOAD THE PAGE" and stays up for whoever is at
+  the machine.
+- **Restore verification** — the `webglcontextrestored` handler probes an
+  actual upload before disarming; a "restored" context whose uploads fail
+  re-arms the countdown instead of celebrating a corpse.
+- `heartbeat(glOverride)` is exported for the probes — the suite runs on
+  the forced-Canvas2D renderer, where the probe drives it with a
+  scripted-corpse stub instead of a real context.
+
+`tests/gl-recover-probe.spec.js` grew a second test for exactly this
+shape: a stubbed context that reports "alive" while its `texImage2D`
+throws — two failed heartbeats flip the toast to the dead-context copy
+and reload once, and a second corpse after the flag is set holds the
+toast instead of looping.
+
 ---
 
 ## 34. Ramp turnout — the pad switches off the right straight `[x]`
