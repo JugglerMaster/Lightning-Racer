@@ -66,7 +66,7 @@ own car and static collisions locally.
   and keeps the room's best per car in `records.json` (survives restarts).
   The HUD lap line shows the live lap plus the room best and the gap to it,
   and a new record broadcasts to everyone.
-- **Pause** — RESUME / CONTROLS / EXIT TO MENU.
+- **Pause** — RESUME / CONTROLS / FX / BLOOM / EXIT TO MENU.
 - **Touch mode** — analog drive stick + boost/ability/handbrake/interact +
   top row (CYCLE car, pause, move-reposition, RESET).
 
