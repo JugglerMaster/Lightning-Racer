@@ -94,7 +94,8 @@ const TOWN_LAMP_CAP = 24;       // veil-budget cap for a pathological course
 const TOWN_SIGN_DEFS = [
   { key: 'diner',       tex: 'neon_diner', text: 'DINER', halo: '#ff2d86', core: '#ffc4dd' },
   { key: 'motel',       tex: 'neon_motel', text: 'MOTEL', halo: '#ff7a2a', core: '#ffe3c2' },
-  { key: 'gas_station', tex: 'neon_gas',   text: 'GAS',   halo: '#2aff9a', core: '#d2ffe9' },
+  // the GAS tube rides the building wall, not the roofline over the pump
+  { key: 'gas_station', tex: 'neon_gas',   text: 'GAS',   halo: '#2aff9a', core: '#d2ffe9', facade: true },
 ];
 
 // Doorway spills: which face of each lit building the warm pool sits on.
@@ -198,11 +199,12 @@ function buildRoadWear(scene) {
   scene.roadWearMarks = [];
 
   // corner skid marks: the four ring corners are where cars slide, and the
-  // tarmac shows it — two dark arcs per corner, swept along the inner
-  // diagonal (towards the town centre)
+  // tarmac shows it — two dark arcs per corner, swept along the outer
+  // diagonal (away from the town centre)
   const TCX = 1650, TCY = 1050;
   for (const [cx, cy] of [[350, 400], [2950, 400], [350, 1800], [2950, 1800]]) {
-    const mid = Math.atan2(TCY - cy, TCX - cx);
+    const mid = Math.atan2(cy - TCY, cx - TCX);
+    scene.roadWearMarks.push({ kind: 'skid', x: cx, y: cy, mid });
     for (let i = 0; i < 2; i++) {
       const r = 24 + i * 10;
       g.lineStyle(2.5, 0x1a1410, 0.16 - i * 0.05);
@@ -1285,9 +1287,9 @@ class DustValleyScene extends Phaser.Scene {
     // (an idle emitter is free), and it works under both renderers, the
     // same technique as §42's baked sign halos. The wrapper sits on
     // emitParticleAt, so every call site — local, AI, the plasma trail and
-    // the net crash relays — gets the twin for free; the DVBLOOM/DVFX
-    // check runs at emit time, so the pause-menu toggles are live with no
-    // rebuild and nothing is ever disposed.
+    // the net crash relays — gets the twin for free; the DVBLOOM check
+    // runs at emit time, so the pause-menu toggle is live with no rebuild
+    // and nothing is ever disposed. FX no longer silences the halos.
     const haloConfig = (tints) => ({
       lifespan: 320,
       speed: { min: 10, max: 45 },
@@ -1311,8 +1313,7 @@ class DustValleyScene extends Phaser.Scene {
       frequency: -1,
     };
     this.bloomTwins = [];
-    const bloomOn = () => !!(window.DVBLOOM && DVBLOOM.enabled()
-      && window.DVFX && DVFX.enabled());
+    const bloomOn = () => !!(window.DVBLOOM && DVBLOOM.enabled());
     const addHaloTwin = (emitter, cfg) => {
       const twin = this.add.particles(0, 0, 'danceGlow', cfg).setDepth(emitter.depth);
       this.bloomTwins.push(twin);
@@ -1441,13 +1442,16 @@ class DustValleyScene extends Phaser.Scene {
       frequency: -1,
     }).setDepth(9);
 
-    // speed lines: short world-space slashes trailing each car past ~60% of
+    // speed streaks: short slashes shed off each side of a car past ~60% of
     // top speed. One graphics object per seat, redrawn in updateAmbient —
-    // world-space, so split-screen needs no special handling
+    // world-space, so split-screen needs no special handling. Each live
+    // streak keeps the world-space endpoints it was emitted with, so a
+    // turning car leaves them behind instead of spinning them around.
     this.speedLines = [
       this.add.graphics().setDepth(9),
       this.add.graphics().setDepth(9),
     ];
+    this.speedStreaks = [[], []]; // per seat: at most one streak per side
 
     // crash flash pool: the danceGlow radial, ADD-blended and warm-tinted —
     // a bounded set of images recycled by spawnFlash() (cars.js crash() and
@@ -1469,27 +1473,26 @@ class DustValleyScene extends Phaser.Scene {
       const syncFxBtn = () => {
         if (pauseFx) pauseFx.textContent = DVFX.enabled() ? 'FX: ON' : 'FX: OFF';
       };
-      // §44: bloom is a sub-switch of the FX master — its button only
-      // exists while FX is on, and the halo emitters consult both at emit
-      // time, so flipping FX off silences the bloom without touching the
-      // bloom switch's own stored state (and flipping FX back on resumes
-      // it with no rebuild)
+      // §44 addendum: BLOOM stands alone from FX and gates every glow in
+      // the scene. Its button is always available (FX no longer hides it),
+      // and flipping FX never changes the bloom state or its label.
       const syncBloomBtn = () => {
         if (!pauseBloom || !window.DVBLOOM) return;
-        pauseBloom.classList.toggle('hidden', !DVFX.enabled());
+        pauseBloom.classList.remove('hidden');
         pauseBloom.textContent = DVBLOOM.enabled() ? 'BLOOM: ON' : 'BLOOM: OFF';
       };
       syncFxBtn();
       if (window.DVBLOOM) {
         syncBloomBtn();
         if (pauseBloom) pauseBloom.addEventListener('click', () => DVBLOOM.toggle());
-        DVBLOOM.onChange(syncBloomBtn);
+        DVBLOOM.onChange((on) => { this.applyBloom(on); syncBloomBtn(); });
       }
       if (pauseFx) pauseFx.addEventListener('click', () => DVFX.toggle());
       DVFX.onChange((on) => {
-        this.applyFx(on); this.syncPostFx(); syncFxBtn(); syncBloomBtn();
+        this.applyFx(on); this.syncPostFx(); syncFxBtn();
       });
       this.applyFx();
+      this.applyBloom();
     }
 
     this.traffic = createTraffic(this);
@@ -2593,7 +2596,8 @@ class DustValleyScene extends Phaser.Scene {
   }
 
   buildPostFx() {
-    this.postFxPipelines = [];
+    this.postFxPipelines = [];   // grade + vignette — gated by DVFX
+    this.glowPipelines = [];     // GlowFX — gated by DVBLOOM
     this.cameraVignettes = new Map();
     this.postFxBuilt = true;
 
@@ -2840,13 +2844,15 @@ class DustValleyScene extends Phaser.Scene {
     // dark, so their holes are too
     const town = this.townBlobs[seat];
     const night = this.dayNightness();
+    // §44 addendum: a dark lamp/spill doesn't punch a hole in the veil
+    const bloom = !(window.DVBLOOM && !DVBLOOM.enabled());
     let nTown = 0;
     for (const L of this.townLights || []) {
       if (nTown >= town.length) break;
       const e = town[nTown++];
       e.setPosition(L.x - left, L.y - top);
       e.setScale(L.sx, L.sy);
-      e.setAlpha(L.a * night);
+      e.setAlpha(bloom ? L.a * night : 0);
     }
 
     // one batched erase punches every hole; fill() leaves the renderer on
@@ -2872,6 +2878,7 @@ class DustValleyScene extends Phaser.Scene {
     this.townLights = [];
     this.townFades = []; // §43: {img, a} — glow/pool/spill alphas the clock
                          // scales (poles stay: they're physical objects)
+    this.bloomGlows = []; // §44: every ADD glow toggled by BLOOM
     this.townTime = 0;
 
     // ---- neon signs: tube text + baked halo. No GlowFX — a persistent
@@ -2898,11 +2905,17 @@ class DustValleyScene extends Phaser.Scene {
         c.fillText(def.text, 80, 37);
         tex.refresh();
       }
-      // origin (0.5, 1): the sign's bottom edge rides the roofline
-      const img = this.add.image(b.x, b.y - b.h / 2, def.tex)
-        .setOrigin(0.5, 1).setScale(1 / TEX_SCALE)
+      // DINER/MOTEL: origin (0.5, 1), bottom edge on the roofline. GAS:
+      // centred on the building wall between the roof and the pump icon,
+      // scaled to fit — a real facade sign, not one floating over the pump.
+      const sy = def.facade ? b.y - 6 : b.y - b.h / 2;
+      const oy = def.facade ? 0.5 : 1;
+      const sc = (1 / TEX_SCALE) * (def.facade ? 0.7 : 1);
+      const img = this.add.image(b.x, sy, def.tex)
+        .setOrigin(0.5, oy).setScale(sc)
         .setDepth(TOWN_SIGN_DEPTH).setBlendMode(Phaser.BlendModes.ADD);
       this.townImages.push(img);
+      this.bloomGlows.push(img);
       const rnd = mulberry32(0x42c0de + i * 0x9e37);
       this.townSigns.push({
         img,
@@ -2941,6 +2954,7 @@ class DustValleyScene extends Phaser.Scene {
         .setScale(0.85).setTint(0xffb877).setAlpha(0.5)
         .setDepth(TOWN_POOL_DEPTH).setBlendMode(Phaser.BlendModes.ADD);
       this.townImages.push(pole, glow, pool);
+      this.bloomGlows.push(glow, pool);
       this.townFades.push({ img: glow, a: 0.8 }, { img: pool, a: 0.5 });
       // the erase entry mirrors the ground pool: same footprint, near-full
       // strength so the lit sand reads bright under the veil
@@ -2959,6 +2973,7 @@ class DustValleyScene extends Phaser.Scene {
         .setScale(0.55, 0.32).setTint(0xffc98a).setAlpha(0.5)
         .setDepth(TOWN_SPILL_DEPTH).setBlendMode(Phaser.BlendModes.ADD);
       this.townImages.push(img);
+      this.bloomGlows.push(img);
       this.townFades.push({ img, a: 0.5 });
       this.townLights.push({ x, y, sx: 0.55, sy: 0.32, a: 0.7 });
     }
@@ -3050,16 +3065,21 @@ class DustValleyScene extends Phaser.Scene {
     if (!image || !image.postFX || !this.postFxBuilt) return null;
     const glow = image.postFX.addGlow(
       0xffffff, 2, 0, false, FX_GLOW_QUALITY, FX_GLOW_DISTANCE);
-    for (const p of image.postPipelines) this.postFxPipelines.push(p);
+    // GlowFX follows BLOOM, not FX — a late build (FX toggled on while bloom
+    // is off) still comes up dark, and flipping bloom only touches .active.
+    for (const p of image.postPipelines) {
+      p.active = !!(window.DVBLOOM && DVBLOOM.enabled());
+      this.glowPipelines.push(p);
+    }
     return glow;
   }
 
   // §39 quality switch: show/hide the atmosphere layer. The static wear
   // stays (baked once, zero per-frame cost); the per-frame emitters
-  // (exhaust puffs, speed lines, crash sparks/flash) consult DVFX.enabled()
+  // (exhaust puffs, speed streaks, crash sparks/flash) consult DVFX.enabled()
   // at their emit sites in cars.js and updateAmbient below, so nothing else
-  // needs toggling here. The §40 shader stack is gated separately by
-  // syncPostFx (pipeline.active), not by this method.
+  // needs toggling here. The §40 grade/vignette stack is gated separately
+  // by syncPostFx; its GlowFX follows BLOOM via applyBloom.
   applyFx(enabled) {
     const on = enabled === undefined
       ? !!(window.DVFX && DVFX.enabled()) : !!enabled;
@@ -3070,12 +3090,22 @@ class DustValleyScene extends Phaser.Scene {
       w.shadow.setVisible(on);
     }
     if (this.windDust) this.windDust.setVisible(on);
-    // §42: the whole town-light layer hides with the switch (static art,
-    // built once at create(); the veil holes ride updateDuskSeat)
-    for (const o of this.townImages || []) o.setVisible(on);
+    // §42 town art is independent of FX now — its glows follow BLOOM
+    // (applyBloom); the physical lamp poles stay visible in either mode.
     // §41: the dusk veils hide/show with the switch (they only exist on
     // WebGL + FX-on; syncDuskVisibility no-ops before the first build)
     this.syncDuskVisibility();
+  }
+
+  // §44 addendum: BLOOM is the one gate for every glow in the scene — the
+  // §42 neon/lamp ADD glows, the §40 GlowFX on transient emissives and the
+  // §44 particle halos (gated at emit time). Nothing is disposed: toggling
+  // only flips visibility and pipeline.active, and never touches FX.
+  applyBloom(enabled) {
+    const on = enabled === undefined
+      ? !!(window.DVBLOOM && DVBLOOM.enabled()) : !!enabled;
+    for (const img of this.bloomGlows || []) img.setVisible(on);
+    for (const p of this.glowPipelines || []) p.active = on;
   }
 
   // §39 crash flash: a warm ADD-blend radial at an impact point, grown and
@@ -3143,10 +3173,22 @@ class DustValleyScene extends Phaser.Scene {
         }
       }
 
-      // speed lines: slash marks trailing each car past ~60% of top speed
+      // speed streaks: exactly two per fast car — one off each side. Each
+      // streak is emitted once at the car's heading and then lives in world
+      // space: its endpoints never move, so a turn leaves them behind
+      // instead of spinning them with the car. A side only emits again once
+      // its previous streak has faded out.
       for (let s = 0; s < this.speedLines.length; s++) {
         const g = this.speedLines[s];
+        const live = this.speedStreaks[s];
         g.clear();
+        for (let i = live.length - 1; i >= 0; i--) {
+          const st = live[i];
+          st.age += dt;
+          if (st.age >= st.life) { live.splice(i, 1); continue; }
+          g.lineStyle(1.5, 0xe8d8b8, st.alpha * (1 - st.age / st.life));
+          g.lineBetween(st.x0, st.y0, st.x1, st.y1);
+        }
         const local = this.locals[s];
         if (!local) continue;
         const player = local.player;
@@ -3158,16 +3200,23 @@ class DustValleyScene extends Phaser.Scene {
         const by = Math.cos(player.heading);
         const rx = Math.cos(player.heading);
         const ry = Math.sin(player.heading);
-        g.lineStyle(1.5, 0xe8d8b8, 0.30 * fade);
-        for (const off of [-8, 0, 8]) {
-          const len = 12 + 16 * fade + (off === 0 ? 5 : 0);
-          const x0 = player.container.x + bx * 17 + rx * off;
-          const y0 = player.container.y + by * 17 + ry * off;
-          g.lineBetween(x0, y0, x0 + bx * len, y0 + by * len);
+        const len = 12 + 16 * fade;
+        const life = 0.16 + 0.1 * fade;
+        for (const side of [-1, 1]) {
+          if (live.some((st) => st.side === side)) continue;
+          const off = side * 10;
+          const x0 = player.container.x + bx * 18 + rx * off;
+          const y0 = player.container.y + by * 18 + ry * off;
+          live.push({ side, x0, y0,
+            x1: x0 + bx * len, y1: y0 + by * len,
+            age: 0, life, alpha: 0.30 * fade });
         }
       }
     } else {
-      for (const g of this.speedLines) g.clear();
+      for (let s = 0; s < this.speedLines.length; s++) {
+        this.speedLines[s].clear();
+        this.speedStreaks[s].length = 0;
+      }
     }
 
     for (const f of this.flashPool) {

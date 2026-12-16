@@ -3362,6 +3362,60 @@ that stops reading as beach sand.
 
 ---
 
+## 46. Graphics fixes pass `[x]`
+
+Five user-reported defects in the shipped §39–§44 graphics arc, fixed as one
+pass. No new assets or render targets: every change is placement, persistence
+or a switch boundary.
+
+### What changed
+
+- **Corner skids flipped 180° (§39).** `buildRoadWear()` swept the four corner
+  arcs along the diagonal toward town centre, which read as the wrong-way
+  slide. `mid` is now `atan2(cy - TCY, cx - TCX)` — the opposite diagonal,
+  away from town centre — and each corner records a
+  `{ kind: 'skid', x, y, mid }` entry in the deterministic wear manifest so
+  the direction is testable and still byte-identical across boots.
+- **Two world-space speed streaks (§39).** The old effect redrew three slashes
+  every frame from the car's live position and heading, so they trailed the
+  car and spun with it. Each seat now holds at most one streak per side,
+  emitted once from the car's rear/side basis and then left in world space
+  with frozen endpoints until it fades. A side emits again only once its
+  previous streak has expired, so there are always exactly two — one per
+  side — and turning can neither move nor rotate the ones already laid down.
+- **BLOOM is independent and global (§44 addendum).** `DVBLOOM` no longer
+  depends on `DVFX`: its pause button is always visible, FX-on never implies
+  bloom-on, and neither toggle touches the other's state or label. GlowFX
+  instances live in `glowPipelines` apart from the grade/vignette
+  `postFxPipelines`; the §42 neon/lamp ADD images live in `bloomGlows`; the
+  §44 halo twins gate at emit time on `DVBLOOM` alone. `applyBloom()` only
+  flips visibility / `pipeline.active` (nothing is disposed), and the §41
+  dusk veil holes follow the same gate so a dark lamp does not light the
+  sand. FX keeps the shadows, weeds, dust, veil and grade/vignette; bloom
+  keeps every glow.
+- **GAS sign on the facade (§42).** `TOWN_SIGN_DEFS` marks the gas sign
+  `facade: true`; it is centred at `(b.x, b.y - 6)` with origin `(0.5, 0.5)`
+  and 0.7× scale so the tube sits on the building wall between the roof and
+  the pump icon instead of floating at the roofline above the pump.
+
+### Verified
+
+- `tests/fx-noir-probe.spec.js` grew from the §45 dirt pass's fifteen tests
+  to seventeen: the §44 bloom tests
+  now assert independence (FX-off leaves the glows lit, BLOOM-off leaves FX
+  off, and neither button hides), all switch paths cover the ADD glows and
+  GlowFX pipelines, the §40 stack counts split grade/vignette from glow, and
+  new tests pin the 180° skid direction + GAS facade placement and the two
+  world-space, non-rotating streaks.
+- Targeted probe 14/14; full suite 105/105 at workers=4; course parity 9/9.
+- Live-state check: the GAS sign reads at (1300, 874) with origin 0.5 and
+  0.35 scale on the 96×64 building, 31 glow images are tracked, and a fast
+  car reports streak sides `[-1, 1]`.
+- `node --check js/main.js js/fx.js tests/fx-noir-probe.spec.js` and
+  `python -m py_compile server.py`: clean.
+
+---
+
 ## Build order
 
 1. ~~**0.1 boost**~~ — done (verified: browser probes + user driving test)

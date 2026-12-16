@@ -304,9 +304,10 @@ test('real users get WEBGL; the ambient layer exists, is seeded, and toggles', a
       // §41: the veil hides but is never disposed (context-loss safety)
       duskHidden: !!(s.duskRTs && s.duskRTs[0] && s.duskRTs[0].visible === false),
       duskSurvives: !!s.duskBuilt,
-      // §42: the whole town-light layer hides with the switch
-      townHidden: (s.townImages || []).length > 0 &&
-        s.townImages.every((o) => !o.visible),
+      // §44 addendum: the town glows follow BLOOM, not FX — they stay lit
+      // with FX off as long as bloom is on
+      townGlowsStay: (s.bloomGlows || []).length > 0 &&
+        s.bloomGlows.every((o) => o.visible),
     };
   });
   expect(fxOff.enabled, 'the button turns FX off').toBe(false);
@@ -318,7 +319,7 @@ test('real users get WEBGL; the ambient layer exists, is seeded, and toggles', a
   expect(fxOff.wearStays, 'the baked wear stays (zero per-frame cost)').toBe(true);
   expect(fxOff.duskHidden, 'the dusk veil hides with the switch').toBe(true);
   expect(fxOff.duskSurvives, 'the veil is never disposed').toBe(true);
-  expect(fxOff.townHidden, 'the town lights hide with the switch').toBe(true);
+  expect(fxOff.townGlowsStay, 'the town glows stay — they follow BLOOM').toBe(true);
 
   const fxOn = await page.evaluate(() => {
     document.getElementById('pauseFx').click();
@@ -492,7 +493,9 @@ test('split-screen 2P and touch both render with the FX layer', async ({ page })
       secondRadius: second ? second.radius : null,
     };
   });
-  expect(postFx.pipelines, 'cam2 adds its own grade + vignette').toBe(5);
+  // §44 addendum: glow pipelines are tracked apart from the FX stack, so
+  // this count is grade + vignette for both seats only
+  expect(postFx.pipelines, 'cam2 adds its own grade + vignette').toBe(4);
   expect(postFx.active, 'the new pipelines are active too').toBe(true);
   expect(postFx.cam2Pipelines, 'the seat-2 camera owns both pipelines').toBe(2);
   expect(postFx.mainX, 'the main vignette centres on the right half').toBe(0.75);
@@ -561,7 +564,9 @@ test('§40: the post-FX stack builds on WebGL and toggles by active-gating', asy
       active: (s.postFxPipelines || []).every((p) => p.active),
       cameraPipelines: cameraPipelines.length,
       cameraBooted: cameraPipelines.every((p) => p.shaders.length > 0),
-      glowPipelines: s.danceGlow.postPipelines.length,
+      glowPipelines: (s.glowPipelines || []).length,
+      glowActive: (s.glowPipelines || []).every((p) => p.active),
+      danceGlowCount: s.danceGlow.postPipelines.length,
       registered: window.dustValley.renderer.pipelines.postPipelineInstances.length,
       vignettes: s.cameraVignettes ? s.cameraVignettes.size : 0,
       danceGlowFx: !!s.danceGlowFx,
@@ -569,40 +574,47 @@ test('§40: the post-FX stack builds on WebGL and toggles by active-gating', asy
   });
   expect(stack.webgl && stack.fxOn, 'this probe page boots real WebGL with FX on').toBe(true);
   expect(stack.built, 'the stack is built at boot').toBe(true);
-  // a live race spawns crash flashes, and each pooled flash image owns its
-  // own glow pipeline (§40: glow on transient emissives) — the pool is
-  // capped at six images, so the count is bounded, not fixed
-  expect(stack.pipelines, 'grade + vignette + dance glow at least')
-    .toBeGreaterThanOrEqual(3);
-  expect(stack.pipelines, 'at most the six-image flash pool on top')
-    .toBeLessThanOrEqual(9);
+  // §44 addendum: FX drives grade + vignette only; GlowFX is tracked apart
+  // so BLOOM can gate it independently. A live race spawns crash flashes and
+  // each pooled image owns its own glow pipeline, so that count is bounded.
+  expect(stack.pipelines, 'FX owns grade + vignette on the main camera')
+    .toBe(2);
+  expect(stack.glowPipelines, 'GlowFX is tracked separately (dance + flashes)')
+    .toBeGreaterThanOrEqual(1);
+  expect(stack.glowPipelines, 'the flash pool is capped at six')
+    .toBeLessThanOrEqual(7);
   expect(stack.cameraPipelines, 'the main camera owns grade + vignette').toBe(2);
-  expect(stack.glowPipelines, 'danceGlow owns the glow pipeline').toBe(1);
-  expect(stack.active, 'every pipeline is active').toBe(true);
+  expect(stack.danceGlowCount, 'danceGlow owns the glow pipeline').toBe(1);
+  expect(stack.active, 'every FX pipeline is active').toBe(true);
+  expect(stack.glowActive, 'the glow pipelines follow BLOOM').toBe(true);
   // the camera pipelines render every frame, so their lazy bootFX has run;
   // danceGlow is hidden outside dances, so its glow pipeline stays unbuilt
   // until the first dance — registration, not compilation, is the invariant
   expect(stack.cameraBooted, 'the camera pipelines have compiled shaders').toBe(true);
   expect(stack.registered, 'every instance is registered with the manager')
-    .toBe(stack.pipelines);
+    .toBe(stack.pipelines + stack.glowPipelines);
   expect(stack.vignettes, 'the main camera owns one vignette').toBe(1);
   expect(stack.danceGlowFx, 'danceGlow carries a glow controller').toBe(true);
 
-  // toggle off: every pipeline flips inactive, nothing is disposed
+  // toggle off: the grade/vignette flip inactive, the glows stay (bloom is
+  // still on), and nothing is disposed
   await page.evaluate(() => document.getElementById('pauseFx').click());
   const off = await page.evaluate(() => {
     const s = window.dustValley.scene.scenes[0];
     return {
       anyActive: (s.postFxPipelines || []).some((p) => p.active),
+      glowActive: (s.glowPipelines || []).some((p) => p.active),
       built: !!s.postFxBuilt,
       registered: window.dustValley.renderer.pipelines.postPipelineInstances.length,
       pipelines: (s.postFxPipelines || []).length,
+      glowPipelines: (s.glowPipelines || []).length,
     };
   });
-  expect(off.anyActive, 'no pipeline stays active').toBe(false);
+  expect(off.anyActive, 'no FX pipeline stays active').toBe(false);
+  expect(off.glowActive, 'the glows stay — BLOOM is still on').toBe(true);
   expect(off.built, 'the stack survives the toggle').toBe(true);
   expect(off.registered, 'nothing is disposed — restoreContext stays safe')
-    .toBe(off.pipelines);
+    .toBe(off.pipelines + off.glowPipelines);
 
   // toggle back on: the same instances reactivate
   await page.evaluate(() => document.getElementById('pauseFx').click());
@@ -634,10 +646,11 @@ test('§40: ?fx=off never allocates a render target', async ({ page }) => {
       // §41: the dusk layer rides the same build gate
       duskBuilt: !!s.duskBuilt,
       duskRTs: s.duskRTs ? s.duskRTs.filter(Boolean).length : 0,
-      // §42: the town layer still builds (static art, zero per-frame cost)
-      // but boots hidden with the switch
+      // §42/§44: the town layer still builds, and its glows follow BLOOM
+      // (on by default) rather than FX
       townBuilt: (s.townImages || []).length > 0,
-      townHidden: (s.townImages || []).every((o) => !o.visible),
+      townGlowsStay: (s.bloomGlows || []).length > 0 &&
+        s.bloomGlows.every((o) => o.visible),
     };
   });
   expect(state.enabled, '?fx=off wins over the default').toBe(false);
@@ -646,7 +659,7 @@ test('§40: ?fx=off never allocates a render target', async ({ page }) => {
   expect(state.duskBuilt, 'no dusk veil is ever built').toBe(false);
   expect(state.duskRTs, 'zero veil render targets').toBe(0);
   expect(state.townBuilt, 'the static town art still builds').toBe(true);
-  expect(state.townHidden, '...but boots hidden with the switch').toBe(true);
+  expect(state.townGlowsStay, '...and the glows stay — they follow BLOOM').toBe(true);
   expect(errors, 'no page errors').toEqual([]);
 });
 
@@ -926,13 +939,14 @@ test('§43: the day/night clock drives shade, veil and the town fade', async ({ 
   expect(errors, 'no page errors').toEqual([]);
 });
 
-test('§44: the bloom halos ride their own pause toggle, live and reversible', async ({ page }) => {
+test('§44: BLOOM independently gates every glow, live and reversible', async ({ page }) => {
   const errors = [];
   wireErrors(page, errors, 'bloom');
   await joinGame(page, 'BloomNoir');
 
-  // boots on: the sub-switch exists, its button reads ON and is visible
-  // (FX is on by default), and the two static twins are attached
+  // boots on: the standalone switch exists, its button reads ON and is
+  // always visible, and the two static halo twins are attached. The neon /
+  // lamp ADD glows and the §40 GlowFX pipelines ride the same gate.
   const boot = await page.evaluate(() => {
     const s = window.dustValley.scene.scenes[0];
     const btn = document.getElementById('pauseBloom');
@@ -944,14 +958,25 @@ test('§44: the bloom halos ride their own pause toggle, live and reversible', a
       twins: (s.bloomTwins || []).length,
       flameWrapped: s.flames && typeof s.flames.emitParticleAt === 'function',
       depthMatch: (s.bloomTwins || []).every((t) => t.depth === 9),
+      glows: (s.bloomGlows || []).length,
+      glowsVisible: (s.bloomGlows || []).length > 0 &&
+        s.bloomGlows.every((o) => o.visible),
+      glowPipelines: (s.glowPipelines || []).length,
+      glowActive: (s.glowPipelines || []).length > 0 &&
+        s.glowPipelines.every((p) => p.active),
     };
   });
   expect(boot.module && boot.enabled, 'DVBLOOM boots on by default').toBe(true);
   expect(boot.label, 'the button reads BLOOM: ON').toBe('BLOOM: ON');
-  expect(boot.hidden, '...and is visible while FX is on').toBe(false);
+  expect(boot.hidden, '...and is always visible, independent of FX').toBe(false);
   expect(boot.twins, 'flames + blastBurst each own a twin').toBe(2);
   expect(boot.flameWrapped, 'the stock flame emitter is wrapped').toBe(true);
   expect(boot.depthMatch, 'the halos ride at the flame depth').toBe(true);
+  expect(boot.glows, 'the neon / lamp ADD glows are tracked').toBeGreaterThan(0);
+  expect(boot.glowsVisible, '...and are lit').toBe(true);
+  expect(boot.glowPipelines, 'GlowFX pipelines are tracked apart from FX')
+    .toBeGreaterThan(0);
+  expect(boot.glowActive, '...and follow bloom').toBe(true);
 
   // an emission fires the core particle AND its halo, one for one
   const emit = await page.evaluate(() => {
@@ -997,8 +1022,8 @@ test('§44: the bloom halos ride their own pause toggle, live and reversible', a
   expect(cached.haloDelta, '...and it mirrors the emission').toBe(2);
   expect(cached.cached).toBe(true);
 
-  // the pause button flips the sub-switch only: label, storage, dark halos,
-  // the core unaffected
+  // the pause button flips the standalone switch: label, storage, dark
+  // halos + glows, the core particles and FX untouched
   await page.evaluate(() => document.getElementById('pauseBloom').click());
   const off = await page.evaluate(() => {
     const s = window.dustValley.scene.scenes[0];
@@ -1010,22 +1035,30 @@ test('§44: the bloom halos ride their own pause toggle, live and reversible', a
     return {
       enabled: DVBLOOM.enabled(),
       label: document.getElementById('pauseBloom').textContent,
+      hidden: document.getElementById('pauseBloom').classList.contains('hidden'),
       stored,
       twinDelta: s.bloomTwins.map((t, i) => t.getAliveParticleCount() - before[i]),
       coreDelta: s.flames.getAliveParticleCount() - coreBefore,
       twins: s.bloomTwins.length,
+      glowsHidden: (s.bloomGlows || []).length > 0 &&
+        s.bloomGlows.every((o) => !o.visible),
+      glowsOff: (s.glowPipelines || []).length > 0 &&
+        s.glowPipelines.every((p) => !p.active),
       fxStillOn: DVFX.enabled(),
     };
   });
-  expect(off.enabled, 'the sub-switch is off').toBe(false);
+  expect(off.enabled, 'the switch is off').toBe(false);
   expect(off.label, 'the button reads BLOOM: OFF').toBe('BLOOM: OFF');
+  expect(off.hidden, '...and stays visible').toBe(false);
   expect(off.stored, '...and the choice persists').toBe('off');
   expect(off.twinDelta, 'the halos go dark').toEqual([0, 0, 0]);
   expect(off.coreDelta, 'the core flames still fly').toBe(3);
   expect(off.twins, 'nothing is disposed — the twins stay registered').toBe(3);
+  expect(off.glowsHidden, 'the neon / lamp ADD glows go dark').toBe(true);
+  expect(off.glowsOff, 'the GlowFX pipelines flip inactive').toBe(true);
   expect(off.fxStillOn, 'FX is untouched by the bloom toggle').toBe(true);
 
-  // toggling back resumes the halos on the same instances
+  // toggling back resumes the halos and glows on the same instances
   await page.evaluate(() => document.getElementById('pauseBloom').click());
   const on = await page.evaluate(() => {
     const s = window.dustValley.scene.scenes[0];
@@ -1036,19 +1069,23 @@ test('§44: the bloom halos ride their own pause toggle, live and reversible', a
       label: document.getElementById('pauseBloom').textContent,
       haloDelta: s.bloomTwins[0].getAliveParticleCount() - before,
       twins: s.bloomTwins.length,
+      glowsVisible: (s.bloomGlows || []).every((o) => o.visible),
+      glowsOn: (s.glowPipelines || []).every((p) => p.active),
     };
   });
-  expect(on.enabled && on.label === 'BLOOM: ON', 'the sub-switch comes back on').toBe(true);
+  expect(on.enabled && on.label === 'BLOOM: ON', 'the switch comes back on').toBe(true);
   expect(on.haloDelta, 'the halos resume on the same instances').toBe(2);
   expect(on.twins, '...and the count never grew or shrank').toBe(3);
+  expect(on.glowsVisible && on.glowsOn, 'the glows return with no rebuild').toBe(true);
 
   expect(errors, 'no page errors').toEqual([]);
 });
 
-test('§44: ?bloom=off boots the halos dark', async ({ page }) => {
+test('§44: ?bloom=off boots every glow dark', async ({ page }) => {
   const errors = [];
   wireErrors(page, errors, 'bloom-url');
-  // no join needed: create() wires the switch, the twins and the button
+  // no join needed: create() wires the switch, the twins, the glow list and
+  // the button
   await page.goto(dedicated.base + '/?bloom=off');
   await page.waitForFunction(
     () => window.dustValley && window.dustValley.scene && window.dustValley.scene.scenes.length > 0,
@@ -1067,25 +1104,31 @@ test('§44: ?bloom=off boots the halos dark', async ({ page }) => {
       twins: s.bloomTwins.length,
       twinDelta: s.bloomTwins.map((t, i) => t.getAliveParticleCount() - before[i]),
       coreDelta: s.flames.getAliveParticleCount() - coreBefore,
+      glowsHidden: (s.bloomGlows || []).length > 0 &&
+        s.bloomGlows.every((o) => !o.visible),
+      glowsOff: (s.glowPipelines || []).length > 0 &&
+        s.glowPipelines.every((p) => !p.active),
     };
   });
   expect(state.enabled, '?bloom=off wins over the default').toBe(false);
-  expect(state.fxOn, 'the FX master is untouched').toBe(true);
+  expect(state.fxOn, 'FX is untouched — it is not a master switch').toBe(true);
   expect(state.label, 'the button still reads its state').toBe('BLOOM: OFF');
-  expect(state.hidden, '...and stays visible (FX is on)').toBe(false);
+  expect(state.hidden, '...and stays visible regardless of FX').toBe(false);
   expect(state.twins, 'the twins still build — they are just gated').toBe(2);
   expect(state.twinDelta, 'the halos never fire').toEqual([0, 0]);
   expect(state.coreDelta, 'the core flames are unaffected').toBe(3);
+  expect(state.glowsHidden, 'the neon / lamp ADD glows boot dark').toBe(true);
+  expect(state.glowsOff, 'the GlowFX pipelines boot inactive').toBe(true);
   expect(errors, 'no page errors').toEqual([]);
 });
 
-test('§44: the DVFX master switch gates the bloom sub-switch', async ({ page }) => {
+test('§44: FX and BLOOM are independent switches', async ({ page }) => {
   const errors = [];
-  wireErrors(page, errors, 'bloom-gate');
+  wireErrors(page, errors, 'bloom-independent');
   await joinGame(page, 'BloomGate');
 
-  // FX off: the BLOOM button hides, the halos go dark even though DVBLOOM
-  // is still on, and the core keeps flying
+  // FX off: the BLOOM button stays visible and ON, the halos still fire,
+  // the glows stay lit and the core keeps flying — FX no longer gates bloom
   const gated = await page.evaluate(() => {
     document.getElementById('pauseFx').click();
     const s = window.dustValley.scene.scenes[0];
@@ -1097,37 +1140,61 @@ test('§44: the DVFX master switch gates the bloom sub-switch', async ({ page })
       fxOn: DVFX.enabled(),
       bloomOn: DVBLOOM.enabled(),
       hidden: btn.classList.contains('hidden'),
+      label: btn.textContent,
       twinDelta: s.bloomTwins.map((t, i) => t.getAliveParticleCount() - before[i]),
       coreDelta: s.flames.getAliveParticleCount() - coreBefore,
+      glowsVisible: (s.bloomGlows || []).length > 0 &&
+        s.bloomGlows.every((o) => o.visible),
+      glowsOn: (s.glowPipelines || []).length > 0 &&
+        s.glowPipelines.every((p) => p.active),
     };
   });
   expect(gated.fxOn, 'FX is off').toBe(false);
-  expect(gated.bloomOn, 'the sub-switch keeps its own state').toBe(true);
-  expect(gated.hidden, 'the BLOOM button hides with the master').toBe(true);
-  expect(gated.twinDelta, 'the halos are silent').toEqual([0, 0]);
+  expect(gated.bloomOn, 'BLOOM keeps its own state').toBe(true);
+  expect(gated.hidden, 'the BLOOM button does not hide with FX').toBe(false);
+  expect(gated.label, '...and still reads BLOOM: ON').toBe('BLOOM: ON');
+  expect(gated.twinDelta, 'the halos still fire').toEqual([3, 0]);
   expect(gated.coreDelta, 'the core flames still fly').toBe(3);
+  expect(gated.glowsVisible, 'the neon / lamp glows stay lit').toBe(true);
+  expect(gated.glowsOn, 'the GlowFX pipelines stay active').toBe(true);
 
-  // FX back on: the button returns and the halos resume — no rebuild, the
-  // bloom switch was never touched
+  // BLOOM off while FX stays off: all glows go dark, FX state untouched
+  await page.evaluate(() => document.getElementById('pauseBloom').click());
+  const bloomOff = await page.evaluate(() => {
+    const s = window.dustValley.scene.scenes[0];
+    return {
+      fxOn: DVFX.enabled(),
+      bloomOn: DVBLOOM.enabled(),
+      glowsHidden: (s.bloomGlows || []).length > 0 &&
+        s.bloomGlows.every((o) => !o.visible),
+      glowsOff: (s.glowPipelines || []).length > 0 &&
+        s.glowPipelines.every((p) => !p.active),
+    };
+  });
+  expect(bloomOff.bloomOn, 'BLOOM turns off').toBe(false);
+  expect(bloomOff.fxOn, 'BLOOM did not switch FX on').toBe(false);
+  expect(bloomOff.glowsHidden, 'the ADD glows go dark').toBe(true);
+  expect(bloomOff.glowsOff, 'the GlowFX pipelines flip inactive').toBe(true);
+
+  // FX back on: the grade returns but bloom stays off — no rebuild either way
   const resumed = await page.evaluate(() => {
     document.getElementById('pauseFx').click();
     const s = window.dustValley.scene.scenes[0];
     const btn = document.getElementById('pauseBloom');
-    const before = s.bloomTwins[0].getAliveParticleCount();
-    s.flames.emitParticleAt(100, 100, 2);
     return {
-      hidden: btn.classList.contains('hidden'),
-      label: btn.textContent,
+      fxOn: DVFX.enabled(),
       bloomOn: DVBLOOM.enabled(),
-      haloDelta: s.bloomTwins[0].getAliveParticleCount() - before,
-      twins: s.bloomTwins.length,
+      label: btn.textContent,
+      glowsHidden: (s.bloomGlows || []).every((o) => !o.visible),
+      gradeActive: (s.postFxPipelines || []).length > 0 &&
+        s.postFxPipelines.every((p) => p.active),
     };
   });
-  expect(resumed.hidden, 'the button returns with the master').toBe(false);
-  expect(resumed.label, '...still reading its own state').toBe('BLOOM: ON');
-  expect(resumed.bloomOn, 'the sub-switch was never touched').toBe(true);
-  expect(resumed.haloDelta, 'the halos resume with no rebuild').toBe(2);
-  expect(resumed.twins, 'nothing grew or shrank').toBe(2);
+  expect(resumed.fxOn, 'FX returns').toBe(true);
+  expect(resumed.bloomOn, 'BLOOM was never touched').toBe(false);
+  expect(resumed.label, 'the button still reads its own state').toBe('BLOOM: OFF');
+  expect(resumed.glowsHidden, '...and the glows stay dark').toBe(true);
+  expect(resumed.gradeActive, 'the grade / vignette return with FX').toBe(true);
 
   expect(errors, 'no page errors').toEqual([]);
 });
@@ -1276,4 +1343,87 @@ test('§45: one palette — strings, integers and tints agree everywhere', async
   expect(pal.specksMatch, 'every speck hex matches its string').toBe(true);
   expect(pal.tintsBrown, 'the scatter tints all read the same family')
     .toBe(true);
+});
+
+test('§39/§42 addendum: corner skids sweep outward, GAS rides the wall', async ({ page }) => {
+  const errors = [];
+  wireErrors(page, errors, 'skid-sign');
+  await joinGame(page, 'SkidSign');
+  const state = await page.evaluate(() => {
+    const s = window.dustValley.scene.scenes[0];
+    const TCX = 1650, TCY = 1050;
+    const corners = [[350, 400], [2950, 400], [350, 1800], [2950, 1800]];
+    const skids = (s.roadWearMarks || []).filter((m) => m.kind === 'skid');
+    const diff = (a, b) => Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b)));
+    const b = BUILDINGS.find((x) => x.key === 'gas_station');
+    const gas = s.townSigns.find((x) => x.img.texture.key === 'neon_gas').img;
+    return {
+      count: skids.length,
+      outward: skids.every((m) => corners.some(([x, y]) =>
+        m.x === x && m.y === y &&
+        diff(m.mid, Math.atan2(y - TCY, x - TCX)) < 1e-9)),
+      gas: {
+        y: gas.y, originY: gas.originY,
+        top: gas.y - gas.displayHeight * gas.originY,
+        bottom: gas.y + gas.displayHeight * (1 - gas.originY),
+        roof: b.y - b.h / 2, base: b.y + b.h / 2,
+      },
+    };
+  });
+  expect(state.count, 'one skid manifest entry per corner').toBe(4);
+  expect(state.outward, 'every arc sweeps away from the town centre').toBe(true);
+  // the GAS tube sits on the wall, not floating over the pump / roofline
+  expect(state.gas.y, 'the sign hangs below the roofline').toBeGreaterThan(state.gas.roof);
+  expect(state.gas.top, 'its top stays on the facade').toBeGreaterThan(state.gas.roof);
+  expect(state.gas.bottom, 'its bottom stays on the facade').toBeLessThan(state.gas.base);
+  expect(state.gas.originY, 'it is centred on the wall, not roof-hung').toBe(0.5);
+  expect(errors, 'no page errors').toEqual([]);
+});
+
+test('§39 addendum: fast streaks are two world-space slashes that never spin', async ({ page }) => {
+  const errors = [];
+  wireErrors(page, errors, 'speed-streaks');
+  await joinGame(page, 'StreakNoir');
+  const streaks = await page.evaluate(() => {
+    const s = window.dustValley.scene.scenes[0];
+    const p = s.locals[0].player;
+    const drive = () => { p.speed = 9999; p.flying = false; };
+    drive();
+    s.speedStreaks[0].length = 0;
+    s.updateAmbient(0.016);
+    const first = s.speedStreaks[0].map((t) => ({ ...t }));
+    // a hard turn: the streaks already in the world must not move or rotate
+    p.heading += Math.PI / 2;
+    drive();
+    s.updateAmbient(0.016);
+    const turned = s.speedStreaks[0].map((t) => ({ ...t }));
+    // once the pair fades, fresh streaks emit along the NEW heading
+    drive();
+    s.updateAmbient(0.4);
+    const fresh = s.speedStreaks[0].map((t) => ({ ...t }));
+    return {
+      layers: s.speedLines.length, first, turned, fresh,
+      rear: { x: -Math.sin(p.heading), y: Math.cos(p.heading) },
+    };
+  });
+  expect(streaks.layers, 'one graphics layer per seat').toBe(2);
+  expect(streaks.first, 'exactly two streaks — no centre slash').toHaveLength(2);
+  expect(streaks.first.map((t) => t.side).sort(), 'one on each side').toEqual([-1, 1]);
+  expect(streaks.turned, 'turning does not add a third streak').toHaveLength(2);
+  for (let i = 0; i < 2; i++) {
+    expect(streaks.turned[i].x0, 'the left-behind start stays put').toBe(streaks.first[i].x0);
+    expect(streaks.turned[i].y0, '...in world y too').toBe(streaks.first[i].y0);
+    expect(streaks.turned[i].x1, 'and the end never rotates').toBe(streaks.first[i].x1);
+    expect(streaks.turned[i].y1, '...in world y either').toBe(streaks.first[i].y1);
+  }
+  expect(streaks.fresh, 'the replacement pair is still two').toHaveLength(2);
+  expect(streaks.fresh.map((t) => t.side).sort(), 'still one per side').toEqual([-1, 1]);
+  for (const t of streaks.fresh) {
+    const dx = t.x1 - t.x0, dy = t.y1 - t.y0;
+    expect(Math.abs(dx * streaks.rear.y - dy * streaks.rear.x),
+      'each new streak trails along the car rear').toBeLessThan(1e-6);
+    expect(dx * streaks.rear.x + dy * streaks.rear.y,
+      '...pointing behind the car').toBeGreaterThan(0);
+  }
+  expect(errors, 'no page errors').toEqual([]);
 });

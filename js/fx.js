@@ -23,10 +23,11 @@
 // passes (ColorMatrixFX grade, VignetteFX, GlowFX, WobbleFX, the dusk
 // darkness layer): a low-end PC flips one button and never pays for them.
 //
-// DVBLOOM gates the §44 particle-bloom halo twins (flames + blast bursts).
-// It is a sub-switch of DVFX: the pause-menu BLOOM button only shows while
-// FX is on, and the halo emitters consult both at emit time, so FX off
-// silences the bloom without touching the bloom switch's own stored state.
+// DVBLOOM gates every glow in the scene — the §44 particle-halo twins, the
+// §42 neon/lamp ADD glows and the §40 GlowFX on transient emissives. It is
+// an independent switch, not a sub-switch of DVFX: its pause button is
+// always available, FX on never implies bloom on, and flipping either
+// switch leaves the other's stored state and label alone.
 
 // One binary switch, three inputs (see the header): a URL override, a
 // persisted localStorage choice, and a live flip with listeners.
