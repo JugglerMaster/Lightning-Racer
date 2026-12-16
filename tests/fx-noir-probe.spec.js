@@ -19,6 +19,19 @@
 //      and the button label; ?fx=off boots with the layer already off.
 //   6. Split-screen and touch still render with the layer in place.
 //   7. Zero console errors / page errors throughout.
+//
+// §40 post-FX stack invariants (WebGL-only, the assertions below guard on
+// renderer.type + DVFX so the forced-Canvas2D path stays untouched):
+//   8. WebGL + FX on builds grade + vignette (per seat camera) + glow on the
+//      transient danceGlow image, each with a compiled shader.
+//   9. Toggling DVFX flips pipeline.active only — instances stay registered,
+//      so restoreContext() after a context loss never walks a disposed
+//      pipeline (§33 constraint; WebGLPipeline.destroy() nulls `shaders`
+//      but restoreContext reads shaders.length).
+//  10. ?fx=off never builds a single pipeline: zero render-target VRAM for
+//      low-end machines.
+//  11. Seat 2 joining extends the stack (cam2 grade + vignette) and every
+//      camera's vignette re-aims at its own viewport half.
 const { test, expect } = require('@playwright/test');
 const { startDedicatedServer, stopDedicatedServer } = require('./dedicated-server');
 
@@ -160,9 +173,19 @@ test('real users get WEBGL; the ambient layer exists, is seeded, and toggles', a
   });
   expect(pool.total, 'the pool never grows past six images').toBeLessThanOrEqual(6);
   expect(pool.live, 'eight rapid spawns keep at most six live').toBeLessThanOrEqual(6);
-  await page.waitForTimeout(600);
-  const faded = await page.evaluate(() =>
-    window.dustValley.scene.scenes[0].flashPool.every((f) => !f.on && !f.img.visible));
+  // the fade runs on sim time (dt clamped to 250 ms/frame) and the §40 shader
+  // stack makes software-GL frames slow, so poll for the end state instead of
+  // trusting a fixed wall-clock wait
+  let faded = true;
+  try {
+    await page.waitForFunction(
+      () => window.dustValley.scene.scenes[0].flashPool
+        .every((f) => !f.on && !f.img.visible),
+      null, { timeout: 15000 },
+    );
+  } catch {
+    faded = false;
+  }
   expect(faded, 'the flashes fade out and hide').toBe(true);
 
   // ---- determinism across boots: reload, rejoin, compare manifests ----
@@ -357,5 +380,118 @@ test('split-screen 2P and touch both render with the FX layer', async ({ page })
   expect(split.fxOn, 'fx defaults back on for a plain load').toBe(true);
   expect(split.shadowsShown, 'the ambient layer renders in split-screen').toBe(true);
 
+  // ---- §40: the stack extended to seat 2, every vignette re-aimed ----
+  const postFx = await page.evaluate(() => {
+    const s = window.dustValley.scene.scenes[0];
+    const main = s.cameraVignettes ? s.cameraVignettes.get(s.cameras.main) : null;
+    const second = s.cam2 && s.cameraVignettes ? s.cameraVignettes.get(s.cam2) : null;
+    return {
+      pipelines: (s.postFxPipelines || []).length,
+      active: (s.postFxPipelines || []).every((p) => p.active),
+      cam2Pipelines: s.cam2 ? s.cam2.postPipelines.length : 0,
+      mainX: main ? main.x : null,
+      mainRadius: main ? main.radius : null,
+      secondX: second ? second.x : null,
+      secondRadius: second ? second.radius : null,
+    };
+  });
+  expect(postFx.pipelines, 'cam2 adds its own grade + vignette').toBe(5);
+  expect(postFx.active, 'the new pipelines are active too').toBe(true);
+  expect(postFx.cam2Pipelines, 'the seat-2 camera owns both pipelines').toBe(2);
+  expect(postFx.mainX, 'the main vignette centres on the right half').toBe(0.75);
+  expect(postFx.mainRadius, 'the main radius fits a half canvas').toBeCloseTo(0.559, 3);
+  expect(postFx.secondX, 'the seat-2 vignette centres on the left half').toBe(0.25);
+  expect(postFx.secondRadius, 'the seat-2 radius fits a half canvas').toBeCloseTo(0.559, 3);
+
+  expect(errors, 'no page errors').toEqual([]);
+});
+
+test('§40: the post-FX stack builds on WebGL and toggles by active-gating', async ({ page }) => {
+  const errors = [];
+  wireErrors(page, errors, 'postfx');
+  await joinGame(page, 'PostNoir');
+  // late-added pipelines boot lazily on their first postBatch — let a few
+  // frames render so the shader compilation is done before we read it
+  await page.waitForTimeout(250);
+
+  const stack = await page.evaluate(() => {
+    const s = window.dustValley.scene.scenes[0];
+    // pipeline names are the numeric FX constants ("14"/"7"/"4"), so read
+    // the instances from their owners instead of matching names
+    const cameraPipelines = s.cameras.main.postPipelines;
+    return {
+      webgl: window.dustValley.renderer.type === window.Phaser.WEBGL,
+      fxOn: DVFX.enabled(),
+      built: !!s.postFxBuilt,
+      pipelines: (s.postFxPipelines || []).length,
+      active: (s.postFxPipelines || []).every((p) => p.active),
+      cameraPipelines: cameraPipelines.length,
+      cameraBooted: cameraPipelines.every((p) => p.shaders.length > 0),
+      glowPipelines: s.danceGlow.postPipelines.length,
+      registered: window.dustValley.renderer.pipelines.postPipelineInstances.length,
+      vignettes: s.cameraVignettes ? s.cameraVignettes.size : 0,
+      danceGlowFx: !!s.danceGlowFx,
+    };
+  });
+  expect(stack.webgl && stack.fxOn, 'this probe page boots real WebGL with FX on').toBe(true);
+  expect(stack.built, 'the stack is built at boot').toBe(true);
+  expect(stack.pipelines, 'grade + vignette + dance glow').toBe(3);
+  expect(stack.cameraPipelines, 'the main camera owns grade + vignette').toBe(2);
+  expect(stack.glowPipelines, 'danceGlow owns the glow pipeline').toBe(1);
+  expect(stack.active, 'every pipeline is active').toBe(true);
+  // the camera pipelines render every frame, so their lazy bootFX has run;
+  // danceGlow is hidden outside dances, so its glow pipeline stays unbuilt
+  // until the first dance — registration, not compilation, is the invariant
+  expect(stack.cameraBooted, 'the camera pipelines have compiled shaders').toBe(true);
+  expect(stack.registered, 'all three are registered with the manager').toBe(3);
+  expect(stack.vignettes, 'the main camera owns one vignette').toBe(1);
+  expect(stack.danceGlowFx, 'danceGlow carries a glow controller').toBe(true);
+
+  // toggle off: every pipeline flips inactive, nothing is disposed
+  await page.evaluate(() => document.getElementById('pauseFx').click());
+  const off = await page.evaluate(() => {
+    const s = window.dustValley.scene.scenes[0];
+    return {
+      anyActive: (s.postFxPipelines || []).some((p) => p.active),
+      built: !!s.postFxBuilt,
+      registered: window.dustValley.renderer.pipelines.postPipelineInstances.length,
+    };
+  });
+  expect(off.anyActive, 'no pipeline stays active').toBe(false);
+  expect(off.built, 'the stack survives the toggle').toBe(true);
+  expect(off.registered, 'nothing is disposed — restoreContext stays safe').toBe(3);
+
+  // toggle back on: the same instances reactivate
+  await page.evaluate(() => document.getElementById('pauseFx').click());
+  const on = await page.evaluate(() => {
+    const s = window.dustValley.scene.scenes[0];
+    return (s.postFxPipelines || []).every((p) => p.active);
+  });
+  expect(on, 'toggling back reactivates every pipeline').toBe(true);
+
+  expect(errors, 'no page errors').toEqual([]);
+});
+
+test('§40: ?fx=off never allocates a render target', async ({ page }) => {
+  const errors = [];
+  wireErrors(page, errors, 'fxoff-postfx');
+  await page.goto(dedicated.base + '/?fx=off');
+  // create() has run by the time the scene exists — that is where the stack
+  // would be built, so no join round-trip is needed for this invariant
+  await page.waitForFunction(
+    () => window.dustValley && window.dustValley.scene && window.dustValley.scene.scenes.length > 0,
+    null, { timeout: 30000 },
+  );
+  const state = await page.evaluate(() => {
+    const s = window.dustValley.scene.scenes[0];
+    return {
+      enabled: DVFX.enabled(),
+      built: !!s.postFxBuilt,
+      registered: window.dustValley.renderer.pipelines.postPipelineInstances.length,
+    };
+  });
+  expect(state.enabled, '?fx=off wins over the default').toBe(false);
+  expect(state.built, 'no pipeline is ever built').toBe(false);
+  expect(state.registered, 'zero post-FX instances, zero render-target VRAM').toBe(0);
   expect(errors, 'no page errors').toEqual([]);
 });

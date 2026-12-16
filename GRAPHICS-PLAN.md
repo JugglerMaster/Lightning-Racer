@@ -37,10 +37,13 @@ the same rails.
 - No WebGL context **and** no hook → the `#noWebgl` boot overlay shows and
   no `Phaser.Game` is ever constructed. Never a silently broken canvas game.
 - §33 gate: `tests/gl-recover-probe.spec.js` stays the authority for
-  context loss. §40's pipelines must survive `webglcontextrestored`
-  (Phaser rebuilds its own programs, not custom ones — re-register on the
-  restore event); the fx probe's real-WebGL boot is the first place a
-  context actually exists, so it doubles as the smoke test for that.
+  context loss. §40's pipelines must survive `webglcontextrestored`; the
+  DVFX toggle therefore flips `pipeline.active` and never destroys —
+  destroyed instances stay in `manager.postPipelineInstances` and crash
+  `restoreContext()` on the next restore. With active-gating the pipelines
+  remain registered, so Phaser's own rebuild path covers them (no custom
+  re-registration hook needed). The fx probe's real-WebGL boot is the first
+  place a context actually exists, so it doubles as the smoke test.
 
 ### Test mode: what the forced-Canvas suite can and cannot see
 
@@ -53,7 +56,7 @@ the same rails.
   Canvas2D page. Probes that assert grade/vignette/glow run WebGL-only (the
   fx probe's dedicated server, spawned with `DUSTVALLEY_FORCE_CANVAS=''`)
   or skip cleanly on Canvas2D.
-- Glow/Wobble/Vignette cost and their interaction with `pixelArt` +
+- Glow/Vignette/grade cost and their interaction with `pixelArt` +
   `roundPixels` (blurry glow vs crisp texels) get measured against suite
   wall time after every stage — the guardrail row in AGENT_NOTES is the
   canary; `?fx=off` is the probes' kill switch.
@@ -114,23 +117,87 @@ sun-raked building/prop/car shadows, tumbleweeds, wind dust, exhaust
 puffs, speed lines, crash sparks + pooled flash), and the fx probe on
 dedicated :8252 — the suite's only real-WebGL page. Full suite green.
 
-### §40 — Post-FX stack [planned]
+### §40 — Post-FX stack [shipped]
+
+Shipped as PLAN.md §40: per-camera ColorMatrix grade + porthole vignette
+(the grade value is the single target luminance §41 authors against), glow
+on transient emissives only (danceGlow + the pooled crash flashes), and
+DVFX gating by `pipeline.active` — built once when WebGL + FX are both on,
+toggled without disposal, `?fx=off` at boot allocates nothing. Heat
+shimmer deferred: WobbleFX does not exist in Phaser 3.90.
 
 - `ColorMatrixFX` grade: warm highlights, moody shadow lift. This is also
   where the single target luminance gets defined — §41's darkness layer is
-  authored against it, not beside it.
-- `VignetteFX` (shader quality) + `GlowFX` on emissives (boost flames,
-  dance strobe, cannon blasts, crash bursts).
-- `WobbleFX` heat shimmer over the asphalt.
-- Pipelines registered through the factory so they survive the §33
-  context-loss restores (re-register on the restore event — Phaser rebuilds
-  its own programs, not custom pipelines; gl-recover probe is the gate);
-  `?fx=off` kill switch for probes; bloom threshold conservative so pixel
-  art stays crisp.
+  authored against it, not beside it. Settled value:
+  `saturate(-0.18).contrast(0.06)` (v=1.06, offset −0.03; gentle
+  luminance-preserving desaturation). `sepia()` has no intensity parameter
+  and is skipped. Pipeline order on a camera: grade first, vignette second
+  (preBatchCamera binds in reverse / postBatchCamera pops forward, so the
+  chain composes correctly).
+- `VignetteFX` + `GlowFX` on transient emissives only. Research findings
+  (2026-12-16, verified against the phaser 3.90 source):
+  - **No emitter-level post FX.** `ParticleEmitter.renderWebGL` returns
+    early when `particleCount === 0` / fully off-camera *after*
+    `pipelines.preBatch` without the matching `postBatch`/pop, leaking an
+    FBO push on the stack every frame while an idle emitter's pipeline is
+    attached. `scene.flames` and `scene.blastBurst` sit idle most of the
+    race, so they get no pipeline; they keep their §39 additive-particle
+    look. True particle bloom → backlog.
+  - **Glow is transient-image-only.** Object-level post-FX binds a
+    full-canvas-sized RT and runs a fullscreen quad pass per visible object
+    per frame — unaffordable for always-on halos (cars). Applied only to
+    `danceGlow` (visible during dances) and the pooled crash-flash images
+    (`spawnFlash`, ≤6, ~0.3 s each). Fallbacks if empirical testing fails:
+    the baked radial halo sprite (already the no-FX appearance) or no glow.
+    GLOW_FS fetches/pixel = `ceil(2π / min(1/(quality·distance), 2π)) ×
+    distance` — Phaser's defaults (quality 0.1, distance 10) cost 70
+    fetches/px; explicit conservative quality/distance are required.
+  - **Vignette is porthole-style**: `col` starts at 1.0 (black) and only
+    `d <= radius` gets the partial darkening; everything outside `radius`
+    is fully black. Radius must cover the farthest visible corner in canvas
+    UV: ~0.707 for the 1P full canvas, ~0.559 per 2P half (centers at UV
+    (0.25,0.5)/(0.75,0.5)). Small strength (~0.18–0.22) stays subtle.
+  - **Split-screen safety**: camera-level grade/vignette are safe because
+    each camera's full-canvas RT holds content only in its own viewport
+    region (rest cleared transparent); during postBatch the scissor is
+    popped to full canvas, so the full-canvas quad alpha-blends and the
+    transparent half leaves the other camera's content intact. Cameras
+    render sequentially, so no cross-erase. The vignette center is a
+    per-camera `position` uniform; set from `layoutSplit()`.
+  - **Object-FX compositing (resolved 2026-12-16, verified against the
+    bundle)**: the game object is batched into the pipeline's own RT
+    (auto-cleared on every bind — no trails); `bindAndDraw` without a
+    target then **pops one FBO level** and draws the glow quad there —
+    i.e. into the camera's grade RT when camera FX is present, straight to
+    the canvas otherwise. The quad inherits the image's own blend state
+    (ADD for danceGlow/the flashes), so the halo composites additively,
+    and it rides the camera's grade/vignette chain like the HUD does. The
+    camera scissor confines the quad to the camera's viewport half, so
+    split-screen stays clean. Late-added pipelines boot lazily on their
+    first `postBatch` (`bootFX`) — a hidden image's glow pipeline simply
+    stays unbuilt until it is first visible.
+  - **HUD caveat**: `createHud` puts HUD objects on the seat cameras, so
+    the camera grade/vignette also tints the HUD. Accepted: subtle, and it
+    improves corner-text contrast; a separate HUD scene is a §41-scale
+    refactor and would break the probes.
+- `WobbleFX` heat shimmer over the asphalt — **does not exist in
+  Phaser 3.90** (verified: zero matches in the bundle). Deferred to the
+  backlog's "Screen-space heat shimmer (M)" entry.
+- DVFX toggle = `pipeline.active`, never `clear()`/destroy: `destroy()`
+  nulls `shaders`/`renderer` but does NOT remove the instance from
+  `manager.postPipelineInstances`; on context restore Phaser calls
+  `restoreContext()` on every registered instance → TypeError on a
+  destroyed pipeline. All batch paths check `pipeline.active`, so flipping
+  `active` gates §40 with zero disposal — this also satisfies the §33
+  constraint above (pipelines stay registered and survive
+  `webglcontextrestored`; no re-registration hook needed, Phaser rebuilds
+  its own programs).
 - WebGL-only: every pipeline guards on `renderer.type` + `DVFX` — the
-  forced-Canvas suite must never build them (see Constraints). Cost and
-  the pixelArt/roundPixels interaction measured against suite wall time
-  per stage.
+  forced-Canvas suite never builds them (see Constraints). Wall-time cost
+  measured: suite 3.3 m → 3.4 m, entirely in the fx probe's glow passes
+  under SwiftShader; the real-GPU cost model above already accounts for it.
+- 1P→2P: `layoutSplit()` is the single hook; cam2 is created there and
+  never removed, so the vignette params refresh when it appears.
 
 ### §41 — Lighting overhaul I: the dusk framework [planned]
 
@@ -181,15 +248,21 @@ Art & car upgrades:
 
 Shader extensions (post-§40, WebGL-only):
 
+- **True particle bloom** (M): deferred from §40 — emitter-level post FX
+  leaks FBO pushes when emitters idle (see §40 research), so flames/blast
+  bursts keep their additive-particle look. Needs a scene-level bloom pass
+  or a fixed-cost always-on particle pipeline to land safely.
 - **Chromatic aberration at top speed** (S): subtle, speed-gated.
-- **Screen-space heat shimmer** (M): mask-driven refraction over asphalt,
-  upgrading §40's WobbleFX bands.
+- **Screen-space heat shimmer** (M): mask-driven refraction over asphalt.
+  §40's original WobbleFX plan is dead — no such pipeline exists in Phaser
+  3.90 — so this entry is the first implementation, not an upgrade.
 - **CRT/scanline toggle** (S): nostalgia option, off by default.
 
 Performance guardrails:
 
-- `?fx=low` folded into §40's `?fx=off`: kills GlowFX/Wobble first, then
-  the grade. Suite wall time is the budget canary (headless SwiftShader) —
-  measured after every stage.
+- `?fx=low` (future): the DVFX `?fx=off` switch already gates all of §40;
+  a `low` tier would kill GlowFX first, then the grade/vignette. Suite wall
+  time is the budget canary (headless SwiftShader) — measured after every
+  stage.
 
 Effort legend: S = under a session · M = about a session · L = multi-session.

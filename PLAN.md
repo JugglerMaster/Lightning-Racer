@@ -2983,6 +2983,64 @@ drop the atmosphere layer with one binary switch.
 
 ---
 
+## 40. Post-FX stack `[x]`
+
+Second committed stage of the graphics arc (GRAPHICS-PLAN.md §40): the
+WebGL-only shader pass that gives the desert-noir look its grade and corner
+shade, plus the first real glow. Design research lives in GRAPHICS-PLAN.md
+§40; this section records what shipped.
+
+### What changed
+
+- **Camera grade + vignette (`js/main.js`, `syncPostFx`/`buildPostFx`):**
+  every seat camera gets a `ColorMatrix` grade — `saturate(-0.18)` +
+  `contrast(0.06)`, a gentle luminance-preserving desaturation — then a
+  porthole vignette (strength 0.2). The grade value is the single target
+  luminance §41's dusk layer authors against. The vignette radius covers
+  the farthest visible corner in canvas UV (0.707 full canvas 1P, 0.559 per
+  2P half); `layoutSplit()` re-aims both cameras' vignette centres when
+  seat 2 joins (`refreshVignettes()`). The HUD rides on the seat cameras,
+  so it is tinted too — accepted (subtle, improves corner-text contrast).
+- **Glow on transient emissives only:** each attached image costs a
+  full-canvas render target + a fullscreen pass per visible frame, so glow
+  is limited to `danceGlow` (visible during dances) and the pooled crash
+  flashes (`spawnFlash`, ≤6, ~0.3 s each). Explicit conservative
+  quality/distance (0.05/8 → 24 texture fetches per pixel vs Phaser's
+  default 70). The glow colour is a live controller field: `updateDanceFx`
+  mirrors the strobe tint and `spawnFlash` mirrors the impact tint onto it.
+- **One binary switch, no disposal:** `syncPostFx()` builds the stack once
+  (WebGL + `DVFX.enabled()` at boot) and every later toggle only flips
+  `pipeline.active` — all four batch paths check it, and the instances stay
+  registered so `restoreContext()` after a `webglcontextrestored` never
+  walks a destroyed pipeline (§33 constraint). `?fx=off` at boot builds
+  nothing at all: zero render-target VRAM for low-end machines.
+- **No emitter-level post FX:** `ParticleEmitter.renderWebGL` early-returns
+  after `pipelines.preBatch` without the matching post-batch pop when the
+  emitter is idle/off-camera, leaking an FBO push every frame — flames and
+  blast keep their §39 additive-particle look; true particle bloom is in
+  the backlog. **No heat shimmer:** `WobbleFX` does not exist in Phaser
+  3.90 (verified against the bundle); the backlog's screen-space shimmer
+  entry is worded as a first implementation.
+
+### Verified
+
+- `tests/fx-noir-probe.spec.js` (:8252, real WebGL) grew from four tests to
+  six: the stack builds at boot with grade + vignette + dance glow all
+  registered and the camera pipelines compiled; the pause button flips
+  every pipeline's `active` with nothing disposed (instances stay
+  registered); `?fx=off` boots with zero post-FX instances; seat 2 joining
+  extends the stack (cam2 grade + vignette, five instances) and both
+  vignettes re-aim at their viewport halves. The flash-fade check now polls
+  for the end state — under SwiftShader the shader passes make frames slow
+  enough that a fixed wall-clock wait was flaky.
+- Full suite green (97 tests; the cannon-probe parallel-load flake is
+  pre-existing and passes in isolation). Suite wall time 3.3 m → 3.4 m:
+  the fx probe's glow passes are expensive under software GL, which the
+  real-GPU cost model in GRAPHICS-PLAN.md §40 already accounts for.
+- `node --check js/main.js` + the probe spec: clean.
+
+---
+
 ## Build order
 
 1. ~~**0.1 boost**~~ — done (verified: browser probes + user driving test)
@@ -3039,7 +3097,10 @@ drop the atmosphere layer with one binary switch.
     road wear + weathering, sun-raked shadows, tumbleweeds, wind dust,
     exhaust/speed lines, crash sparks + flash; dedicated :8252 fx probe —
     the suite's only real-WebGL page)
-27. **40 post-FX stack** — planned (grade, vignette, glow, heat shimmer)
+27. ~~**40 post-FX stack**~~ — done (camera grade + porthole vignette,
+    glow on transient emissives only, DVFX active-gating with zero
+    disposal; heat shimmer deferred to backlog — WobbleFX does not exist
+    in Phaser 3.90; dedicated :8252 fx probe)
 28. **41 lighting overhaul I** — planned (dusk darkness + headlights +
     explosion light)
 29. **42 lighting overhaul II** — planned (neon, streetlamps, flicker)

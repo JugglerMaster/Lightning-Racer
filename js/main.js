@@ -20,6 +20,30 @@ const SUN_WIND = (() => {
   return { x: SUN_RAKE.x / n, y: SUN_RAKE.y / n };
 })();
 
+// §40 post-FX stack (WebGL-only, DVFX-gated; syncPostFx below): a ColorMatrix
+// grade + porthole vignette per seat camera, Glow only on transient emissive
+// images. The grade value is settled in GRAPHICS-PLAN.md §40 and is also the
+// single target luminance §41's dusk layer authors against: a gentle
+// luminance-preserving desaturation with a touch of contrast.
+const FX_GRADE_SATURATE = -0.18;
+const FX_GRADE_CONTRAST = 0.06;
+
+// Porthole vignette: VIGNETTE_FS starts black and only brightens inside
+// `radius` (canvas UV distance from `position`), so the radius must cover the
+// farthest visible corner — 0.707 for the full 1P canvas, 0.559 per 2P half
+// (each half's centre is half a canvas-width away from its own corners). The
+// strength stays low so corners read as shade, not a porthole.
+const FX_VIGNETTE_RADIUS = { full: 0.707, half: 0.559 };
+const FX_VIGNETTE_STRENGTH = 0.2;
+
+// Glow is transient-image-only (danceGlow + the pooled crash flashes): each
+// attached image costs a full-canvas RT + a fullscreen pass per visible frame,
+// so always-on halos (cars) are unaffordable — §40 research. Explicit
+// conservative quality/distance: Phaser's defaults (0.1/10) cost 70 texture
+// fetches per pixel, these cost 24 (GLOW_FS fetch count = angles × distance).
+const FX_GLOW_QUALITY = 0.05;
+const FX_GLOW_DISTANCE = 8;
+
 function joinOverlayOpen() {
   const el = document.getElementById('join');
   return !!el && !el.classList.contains('hidden');
@@ -1226,7 +1250,8 @@ class DustValleyScene extends Phaser.Scene {
 
     // §39 quality switch wiring: pause-menu button (live toggle) + ?fx= URL
     // override + localStorage persistence. applyFx handles the static layer;
-    // the per-frame emitters consult DVFX.enabled() at their emit sites
+    // the per-frame emitters consult DVFX.enabled() at their emit sites;
+    // syncPostFx builds/gates the §40 shader stack.
     if (window.DVFX) {
       const pauseFx = document.getElementById('pauseFx');
       const syncFxBtn = () => {
@@ -1234,7 +1259,7 @@ class DustValleyScene extends Phaser.Scene {
       };
       syncFxBtn();
       if (pauseFx) pauseFx.addEventListener('click', () => DVFX.toggle());
-      DVFX.onChange((on) => { this.applyFx(on); syncFxBtn(); });
+      DVFX.onChange((on) => { this.applyFx(on); this.syncPostFx(); syncFxBtn(); });
       this.applyFx();
     }
 
@@ -1247,6 +1272,10 @@ class DustValleyScene extends Phaser.Scene {
     this.huds = [];
     this.cam2 = null;
     this.splitMode = false;
+
+    // §40: build the post-FX stack now if WebGL + FX are both on; the
+    // onChange wiring above re-runs syncPostFx on every later toggle
+    this.syncPostFx();
 
     // seat 1 always exists; seat 2 is added when the join panel picks 2 players
     this.enableSeat(0);
@@ -1683,7 +1712,11 @@ class DustValleyScene extends Phaser.Scene {
         const hue = (beat * 0.125) % 1;        // full colour cycle every 8 bars
         this.danceGlow.setScale(2.4 + pulse * 1.4);
         this.danceGlow.setAlpha(0.22 + pulse * 0.45);
-        this.danceGlow.setTint(Phaser.Display.Color.HSLToColor(hue, 0.9, 0.62).color);
+        const tint = Phaser.Display.Color.HSLToColor(hue, 0.9, 0.62).color;
+        this.danceGlow.setTint(tint);
+        // §40: the glow pipeline's colour is a live controller field —
+        // mirror the beat tint so the halo tracks the strobe
+        if (this.danceGlowFx) this.danceGlowFx.color = tint;
       }
     }
     if (this.remotes) this.remotes.danceLights(dancing, t);
@@ -1932,6 +1965,9 @@ class DustValleyScene extends Phaser.Scene {
         this.cam2 = this.cameras.add(0, 0, half, GAME_HEIGHT);
         this.cam2.name = 'seat-2';
         this.cam2.setZoom(TEX_SCALE);
+        // §40: grade + vignette for the new camera (no-op until the stack
+        // exists — a late FX toggle builds both cameras in buildPostFx)
+        this.attachCameraPostFx(this.cam2);
       } else {
         this.cam2.setViewport(0, 0, half, GAME_HEIGHT);
       }
@@ -1960,6 +1996,9 @@ class DustValleyScene extends Phaser.Scene {
       }
       this.splitMode = two;
     }
+
+    // §40: re-aim each camera's vignette at its own viewport half
+    this.refreshVignettes();
 
     if (!two) return;
 
@@ -2289,11 +2328,113 @@ class DustValleyScene extends Phaser.Scene {
     }
   }
 
+  // ---- §40 post-FX stack (WebGL-only, DVFX-gated) ----
+
+  // Build gate, called from create() and from the DVFX onChange wiring.
+  // Nothing is allocated until WebGL && DVFX.enabled(): a low-end machine
+  // that keeps FX off never pays the render-target memory, and the
+  // forced-Canvas2D test path never builds pipelines at all (no GL context).
+  // Once built, toggling only flips `pipeline.active` (applyPostFx): every
+  // batch path (preBatch/postBatch/preBatchCamera/postBatchCamera) checks it,
+  // and the instances stay registered in renderer.postPipelineInstances — a
+  // destroyed pipeline would still be iterated by restoreContext() after
+  // webglcontextrestored and crash it (§33/§40 research, GRAPHICS-PLAN.md).
+  syncPostFx() {
+    const renderer = this.sys.renderer;
+    if (!renderer || renderer.type !== Phaser.WEBGL) return;
+    const on = !!(window.DVFX && DVFX.enabled());
+    if (!this.postFxBuilt) {
+      if (on) this.buildPostFx();
+      return;
+    }
+    this.applyPostFx(on);
+  }
+
+  buildPostFx() {
+    this.postFxPipelines = [];
+    this.cameraVignettes = new Map();
+    this.postFxBuilt = true;
+
+    // grade + vignette per seat camera; cam2 usually doesn't exist yet —
+    // layoutSplit attaches its own when seat 2 joins
+    this.attachCameraPostFx(this.cameras.main);
+    if (this.cam2) this.attachCameraPostFx(this.cam2);
+
+    // glow is transient-image-only: danceGlow here, the pooled crash-flash
+    // images attach theirs in spawnFlash()
+    this.danceGlowFx = this.attachGlow(this.danceGlow);
+  }
+
+  // Flip the whole stack without disposing anything — see syncPostFx.
+  applyPostFx(on) {
+    for (const p of this.postFxPipelines || []) p.active = !!on;
+  }
+
+  // ColorMatrix grade + porthole vignette on one camera. The grade is the
+  // single target luminance §41 authors against (§40): gentle
+  // luminance-preserving desaturation + a touch of contrast. The vignette
+  // centre/radius are canvas UVs — the render targets are full-canvas sized
+  // and the final quad alpha-blends the full canvas (§40 research), so 1P
+  // starts centred with the full-canvas corner radius and refreshVignettes()
+  // re-aims both cameras when the split layout appears. The controller
+  // fields are read live every frame, so those updates are in place.
+  attachCameraPostFx(camera) {
+    if (!camera || !camera.postFX || !this.postFxBuilt) return;
+    camera.postFX.addColorMatrix()
+      .saturate(FX_GRADE_SATURATE)
+      .contrast(FX_GRADE_CONTRAST);
+    const vignette = camera.postFX.addVignette(
+      0.5, 0.5, FX_VIGNETTE_RADIUS.full, FX_VIGNETTE_STRENGTH);
+    for (const p of camera.postPipelines) this.postFxPipelines.push(p);
+    this.cameraVignettes.set(camera, vignette);
+  }
+
+  // Point every seat camera's vignette at its own viewport: 1P centred with
+  // the full-canvas corner radius, 2P halves at their own centres (UV
+  // (0.75, 0.5) right / (0.25, 0.5) left) with the half-canvas radius.
+  // 2P -> 1P never happens without a reload (setLocalPlayers), so the params
+  // only ever move 1P -> 2P here.
+  refreshVignettes() {
+    if (!this.cameraVignettes) return;
+    const two = this.splitMode;
+    const main = this.cameraVignettes.get(this.cameras.main);
+    if (main) {
+      if (two) {
+        main.x = 0.75; main.y = 0.5;
+        main.radius = FX_VIGNETTE_RADIUS.half;
+      } else {
+        main.x = 0.5; main.y = 0.5;
+        main.radius = FX_VIGNETTE_RADIUS.full;
+      }
+    }
+    if (two && this.cam2) {
+      const cam2 = this.cameraVignettes.get(this.cam2);
+      if (cam2) {
+        cam2.x = 0.25; cam2.y = 0.5;
+        cam2.radius = FX_VIGNETTE_RADIUS.half;
+      }
+    }
+  }
+
+  // §40 glow: transient emissives only — each attached image gets its own
+  // GlowFXPipeline (§40 research: a full-canvas RT + a fullscreen pass per
+  // visible frame). The controller's colour is a live field read every frame
+  // (updateDanceFx and spawnFlash drive it); quality/distance bake into the
+  // shader at construction, hence the explicit conservative values above.
+  attachGlow(image) {
+    if (!image || !image.postFX || !this.postFxBuilt) return null;
+    const glow = image.postFX.addGlow(
+      0xffffff, 2, 0, false, FX_GLOW_QUALITY, FX_GLOW_DISTANCE);
+    for (const p of image.postPipelines) this.postFxPipelines.push(p);
+    return glow;
+  }
+
   // §39 quality switch: show/hide the atmosphere layer. The static wear
   // stays (baked once, zero per-frame cost); the per-frame emitters
   // (exhaust puffs, speed lines, crash sparks/flash) consult DVFX.enabled()
   // at their emit sites in cars.js and updateAmbient below, so nothing else
-  // needs toggling here.
+  // needs toggling here. The §40 shader stack is gated separately by
+  // syncPostFx (pipeline.active), not by this method.
   applyFx(enabled) {
     const on = enabled === undefined
       ? !!(window.DVFX && DVFX.enabled()) : !!enabled;
@@ -2317,11 +2458,16 @@ class DustValleyScene extends Phaser.Scene {
       const img = this.add.image(0, 0, 'danceGlow')
         .setDepth(12).setBlendMode(Phaser.BlendModes.ADD).setVisible(false);
       slot = { img, t: 0, on: false, scale: 1 };
+      // §40: transient emissive — glow only while the shader stack exists
+      if (this.postFxBuilt) slot.glow = this.attachGlow(img);
       this.flashPool.push(slot);
     }
+    const color = tint === undefined ? 0xffe0a0 : tint;
     slot.img.setPosition(x, y)
-      .setTint(tint === undefined ? 0xffe0a0 : tint)
+      .setTint(color)
       .setScale(0.15).setAlpha(0.85).setVisible(true);
+    // §40: mirror the impact tint onto the glow controller (live field)
+    if (slot.glow) slot.glow.color = color;
     slot.t = 0;
     slot.on = true;
     slot.scale = scale === undefined ? 1 : scale;
