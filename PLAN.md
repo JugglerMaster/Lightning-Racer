@@ -3407,7 +3407,7 @@ or a switch boundary.
   GlowFX pipelines, the §40 stack counts split grade/vignette from glow, and
   new tests pin the 180° skid direction + GAS facade placement and the two
   world-space, non-rotating streaks.
-- Targeted probe 14/14; full suite 105/105 at workers=4; course parity 9/9.
+- Targeted probe 17/17; full suite 108/108 at workers=4; course parity 9/9.
 - Live-state check: the GAS sign reads at (1300, 874) with origin 0.5 and
   0.35 scale on the 96×64 building, 31 glow images are tracked, and a fast
   car reports streak sides `[-1, 1]`.
