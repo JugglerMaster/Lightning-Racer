@@ -15,7 +15,7 @@
           "tools/mcp-debug-server.mjs"
         ],
         "environment": {
-          "DV_DEBUG_URL": "http://127.0.0.1:8092",
+          "DV_DEBUG_URL": "http://127.0.0.1:8000",
           "DV_DEBUG_TOKEN": "{env:DV_DEBUG_TOKEN}"
         }
       }
