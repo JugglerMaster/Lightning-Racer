@@ -297,6 +297,27 @@ npx playwright test tests/smoke.spec.js --reporter=line   # one file
 `playwright.config.js` boots `python server.py --port 8124` for the run (reusing an
 already-running instance when one is up, unless CI) and kills it afterwards.
 
+## Live-race debug & incident reporting
+
+Since the server became the sole simulation authority (§50), every car's
+state lives in one process — and `race_debug.py` exposes it through an
+authenticated `/api/debug/*` surface: room snapshots, a ranked "why is this
+car stuck?" diagnosis, gated recovery actions, and incident bundles. Agents
+and the `dvctl` CLI inspect it; the marshal panel's **PING SPOT** button
+makes the server record evidence around a map spot natively, so an AI agent
+can pull it later and file a bug report into `reports/` + a BUGS.md stub
+without being asked to watch.
+
+- **On:** `DV_DEBUG_TOKEN=... python server.py` (unset = generated +
+  printed at boot; blank = disabled). Loopback-only unless
+  `DV_DEBUG_ALLOW_LAN=1`.
+- **Writes:** need `DV_DEBUG_WRITE=1`; previews (`dry_run`) always work.
+  GitHub filing additionally needs `DV_DEBUG_REPORT=1`.
+- **MCP:** the `dvdebug` adapter is registered project-local in
+  `opencode.jsonc` (needs `DV_DEBUG_TOKEN` exported where OpenCode runs).
+
+Details: `TOOLING.md` and `MCP-DEBUG-PLAN.md` (PLAN §51).
+
 ## Project structure
 
 ```
@@ -304,6 +325,7 @@ already-running instance when one is up, unless CI) and kills it afterwards.
 ├── index.html            # entry point (title "Dust Valley")
 ├── editor.html           # map editor page (PLAN.md §15 Phase 2)
 ├── server.py             # aiohttp server: static + /ws WebSocket + /api/publish
+├── race_debug.py         # live-room debug module (PLAN §51): view/diagnose/act/capture/pings
 ├── webgl-test.html       # WebGL sanity-check page
 ├── assets/
 │   ├── courses/          # course registry (PLAN.md §15)
@@ -333,9 +355,13 @@ already-running instance when one is up, unless CI) and kills it afterwards.
 │   ├── make-course-ldtk.mjs   # regenerates assets/courses/dust-valley.ldtk from js/world.js
 │   ├── dump-course-state.py   # dump one course's effective server-side state (--course)
 │   ├── check-parity.mjs       # verify a course file client-vs-server (--course <id>)
-│   └── sim-ai.py              # AI traffic regression sim
+│   ├── sim-ai.py              # AI traffic regression sim
+│   ├── dvctl.mjs              # live-race debug CLI (PLAN §51)
+│   └── mcp-debug-server.mjs   # dvdebug MCP stdio adapter (opencode.jsonc)
+├── reports/              # filed incident reports (tracked dir; files land uncommitted)
 ├── PLAN.md               # feature status/plan (source of truth for shipped features)
 ├── EXPANSION-NOTES.md    # roadmap/deferred work
+├── MCP-DEBUG-PLAN.md     # design spec for the debug surface (§51)
 ├── BUGS.md               # known bug log (fixed)
 └── README.md             # this file
 ```

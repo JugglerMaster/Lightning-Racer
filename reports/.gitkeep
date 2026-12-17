@@ -1,0 +1,3 @@
+# Filed local bug reports (race_debug.py file_local_report) land here —
+# tracked evidence markdown, one per incident. Raw evidence bundles stay
+# in the gitignored incidents/ dir.

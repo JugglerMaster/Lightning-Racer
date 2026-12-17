@@ -17,3 +17,7 @@ server-err.log
 
 # server runtime state (§19 best-lap records live next to courses.json)
 assets/courses/records.json*
+
+# MCP debug incident bundles (race_debug.py): raw evidence, local only.
+# Filed reports live in the tracked reports/ dir instead.
+incidents/

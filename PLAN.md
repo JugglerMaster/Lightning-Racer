@@ -3698,6 +3698,75 @@ for every car**, and clients become input capture + renderer.
 
 ---
 
+## 51. MCP live-race debug + incident reporting `[x]`
+
+The §50 flip made the server the sole simulation authority — every car's
+truth now lives in one process — but when a driver reported "my car is
+stuck", debugging still meant eyeballing a screen. This adds a read-mostly
+debug surface on top of the server's own state and hands it to AI agents:
+an authenticated HTTP `/api/debug/*` API, a `dvctl` CLI, an `dvdebug` MCP
+stdio server, and a marshal **ping** flow where one map click makes the
+server record evidence by itself, so an agent can pull it later and file a
+bug report without being asked to watch.
+
+### What changed
+
+- **`race_debug.py` (new):** the debug module — per-room ring buffers
+  (state / input / contacts / events), a ranked diagnosis of 12 stuck
+  reasons (`no_input` ranks first and reads as a network problem), recovery
+  `act` (dry-run by default, idempotency keys, before/after audit rows,
+  race fields never touched — replay-verified), incident `capture` with
+  token redaction, and the ping surface (pre-snapshot + bounded native
+  watch; the 8 most recent pings kept; evidence pulled read-only).
+- **`server.py`:** ten `/api/debug/*` HTTP routes behind a Bearer token
+  (`DV_DEBUG_TOKEN`; unset = generated + printed at boot, blank = surface
+  disabled), loopback-only by default (`DV_DEBUG_ALLOW_LAN=1` opts in);
+  `cmd: 'ping'` on the admin WS channel; watch accrual in the tick loop.
+  The boot banner is the only place a token ever appears.
+- **Writes are gated three ways:** `DV_DEBUG_WRITE=1` to apply anything
+  (previews always work); `confirm: true` for kick / race start /
+  control-mode restart; `DV_DEBUG_REPORT=1` for publishing a GitHub issue
+  (through `gh --body-file` — the body never rides a command line).
+  `incidents/` is gitignored; tokens never enter incidents, drafts, or gh
+  invocations.
+- **Marshal panel:** PING SPOT button + note input — pick the mode, click
+  the map, and the server snapshots nearby actors immediately and accrues
+  rows around the spot for a bounded window (`DV_PING_WATCH_S` default 30 s,
+  `DV_PING_RADIUS` 300, ≤1800 rows/ping). Recording is native: evidence
+  accrues with no agent connected.
+- **Report sinks:** `file_local_report` writes the full evidence report
+  into the tracked `reports/` dir + a one-line stub in BUGS.md's `## Open`
+  (idempotent re-file); files land uncommitted. GitHub filing stays
+  confirm-gated.
+- **`tools/dvctl.mjs` + `tools/mcp-debug-server.mjs`:** the CLI and the
+  18-tool MCP adapter (9 read / 8 write / 1 report); gated-out and unknown
+  tool names answer with one identical message so the gates can't be
+  probed; `opencode.jsonc` registers `dvdebug` project-local.
+- **Regression fixed en route:** the §50 hard flip's `if (local.net)` guard
+  skipped physics for offline seats (`local.net` exists but is not joined) —
+  now `local.net.joined`; the collision probes caught it.
+
+### Verified
+
+- `tests/debug-mcp-probe.spec.js` (12 probes, green twice in a row): auth
+  (no/wrong token 401, the boot-generated one 200; blank `DV_DEBUG_TOKEN`
+  disables the surface with 403), gates-closed (previews work, applies + gh
+  filing refuse), view-vs-render parity on a live room, `no_input` first
+  with a network hint, wall-stuck diagnosis → dry-run → applied recovery →
+  idempotent replay with race fields unchanged, race-aware recovery under
+  the confirm gates, ping → validation → native watch accrual → evidence
+  pull → local report + BUGS.md stub + idempotent re-file + watch seal,
+  incidents (draft is a read tool; publishing needs confirm + the report
+  gate; the mock gh gets `--body-file`), kick confirm gate, dvctl dry-run
+  default, MCP gate-aware tool listing + JSON-RPC calls.
+- The probe owns four gate-variant servers (:8256–:8259, spawned directly
+  via child_process — `startDedicatedServer` reuses healthy orphans and an
+  orphan keeps the env it was born with), a mock `gh` first on PATH,
+  private sinks for every capture, and a copy of BUGS.md — the repo's own
+  log is never touched.
+
+---
+
 ## Build order
 
 1. ~~**0.1 boost**~~ — done (verified: browser probes + user driving test)

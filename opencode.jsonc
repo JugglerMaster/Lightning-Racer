@@ -1,0 +1,24 @@
+// Project-local OpenCode config — the dvdebug MCP server (PLAN §51 /
+// MCP-DEBUG-PLAN.md). The adapter is stdio JSON-RPC and only talks to the
+// game server when a tool is actually called, so a dead server costs
+// nothing at boot. DV_DEBUG_TOKEN must be exported in the environment
+// OpenCode runs from (the token server.py printed at boot, or the one you
+// set when starting it); {env:...} keeps the secret out of this file.
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "dvdebug": {
+        "type": "local",
+        "command": [
+          "node",
+          "tools/mcp-debug-server.mjs"
+        ],
+        "environment": {
+          "DV_DEBUG_URL": "http://127.0.0.1:8092",
+          "DV_DEBUG_TOKEN": "{env:DV_DEBUG_TOKEN}"
+        }
+      }
+    }
+  }
+}

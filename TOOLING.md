@@ -206,6 +206,78 @@ pixels — a mis-keyed background or a wrong flip looks fine to it.
 
 ---
 
+## Live-race debug surface (race_debug)
+
+`race_debug.py` + the ten `/api/debug/*` routes (PLAN §51,
+`MCP-DEBUG-PLAN.md`) give agents and the `dvctl` CLI a read-mostly window
+into the server's own simulation state — since the §50 flip the server is
+the sole authority, so there is exactly one truth to inspect.
+
+### Turning it on
+
+```sh
+# fixed token — or omit DV_DEBUG_TOKEN and the server generates + prints one at boot
+DV_DEBUG_TOKEN=... python server.py
+# DV_DEBUG_TOKEN='' disables the whole surface; non-loopback peers are refused
+# unless DV_DEBUG_ALLOW_LAN=1
+```
+
+Writes need `DV_DEBUG_WRITE=1` — without it every `act` answers as a
+dry-run preview only. `confirm: true` is enforced server-side for kick,
+race start, and control-mode restart. Publishing a GitHub issue additionally
+needs `DV_DEBUG_REPORT=1` and goes through `gh --body-file` (the body never
+rides a command line). Tokens are redacted from incidents/drafts/gh output;
+the boot banner is the only place a generated token appears.
+
+### dvctl (no MCP required)
+
+```sh
+node tools/dvctl.mjs rooms
+node tools/dvctl.mjs view dust-valley
+node tools/dvctl.mjs diagnose dust-valley p1
+node tools/dvctl.mjs events dust-valley --kind inputs --limit 50
+node tools/dvctl.mjs act unstuck --room dust-valley --player p1 \
+    --reason "wedged at the G2 post"                 # dry-run preview
+node tools/dvctl.mjs act unstuck --room dust-valley --player p1 \
+    --reason "wedged at the G2 post" --apply --key inc-001   # needs DV_DEBUG_WRITE=1
+node tools/dvctl.mjs capture dust-valley p1 "stuck at G2"
+node tools/dvctl.mjs pings --room dust-valley
+node tools/dvctl.mjs ping-evidence dust-valley ping-abc123
+node tools/dvctl.mjs local-report inc-20261217-000000-abc123
+```
+
+`DV_DEBUG_URL` overrides the base (default `http://127.0.0.1:8000` — the
+server's default port); `DV_DEBUG_TOKEN` must match the running server's.
+The CLI is thin on purpose: every rule (auth, dry_run default, reason
+requirement, env gates, redaction) lives in `race_debug.py`.
+
+### dvdebug MCP server
+
+Registered project-local in `opencode.jsonc` — Code Mode tools
+`tools.dvdebug.*`. The adapter needs `DV_DEBUG_TOKEN` exported in the
+environment OpenCode runs from; it connects to the game server lazily, so a
+dead server costs nothing at boot. Gated-out tools are hidden from
+`tools/list`, and unknown/gated names answer with one identical message so
+the gates can't be probed.
+
+### Marshal ping → AI bug report
+
+The marshal panel's **PING SPOT** button is the recording trigger itself:
+the server snapshots nearby actors immediately and accrues ring rows around
+the spot for a bounded window (`DV_PING_WATCH_S`, default 30 s;
+`DV_PING_RADIUS`, default 300; ≤1800 rows/ping; the 8 most recent pings
+kept). Evidence accrues with no agent connected. The AI pulls it later
+(`pings` / `ping-evidence`) and files the report into `reports/` + a
+BUGS.md stub with `file_local_report` — automatic, no confirm, never
+published. `incidents/` is gitignored raw evidence; filed reports land
+uncommitted.
+
+`tests/debug-mcp-probe.spec.js` covers the whole surface on four
+gate-variant servers (:8256–:8259) with a mock `gh` on PATH — see
+AGENT_NOTES.md's port table.
+
+---
+
 ## AI traffic debugging (no browser needed)
 
 `python tools/sim-ai.py <patrol|damaged|convoy> [seconds]` steps the real

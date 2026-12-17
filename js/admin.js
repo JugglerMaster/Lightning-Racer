@@ -14,7 +14,9 @@
 //                the local roster for the admin's own row) with per-player
 //                refuel / repair / kick, a target detail section (teleport
 //                coords / landmark, fuel / damage / boost apply, driver-mode
-//                set, teleport-to-me), a room-wide AI traffic pace control
+//                set, teleport-to-me), a PING SPOT button (flag a map spot —
+//                the server watches it for the AI and files a bug report), a
+//                room-wide AI traffic pace control
 //                (ai_speed — % of the fastest player car's top speed) and a
 //                six-line action log. The little
 //                MARSHAL tab is the collapsed-state handle only — it hides
@@ -37,7 +39,7 @@
     status: $('adStatus'), players: $('adPlayers'),
     targetName: $('adTargetName'),
     x: $('adX'), y: $('adY'), landmark: $('adLandmark'), go: $('adGo'),
-    pick: $('adPick'),
+    pick: $('adPick'), ping: $('adPing'), pingNote: $('adPingNote'),
     fuel: $('adFuel'), damage: $('adDamage'), boost: $('adBoost'), apply: $('adApply'),
     drive: $('adDrive'), autopilot: $('adAutopilot'), tpMe: $('adTeleportMe'),
     aiSpeed: $('adAiSpeed'), aiSpeedSet: $('adAiSpeedSet'),
@@ -349,12 +351,13 @@
     send({ t: 'admin', cmd: 'mode', action: 'restart' });
   });
 
-  // ---- pick a spot on the map (click-to-teleport) ----
-  // With PICK SPOT armed, the next pointerdown on the game canvas becomes the
-  // target's new position. The listener runs in the capture phase and stops
-  // immediate propagation, so the game's own input never sees that click (no
-  // stray cannon shot or fountain interaction on the marshal's behalf).
-  let picking = false;
+  // ---- pick a spot on the map (click-to-teleport / click-to-ping) ----
+  // With PICK SPOT or PING SPOT armed, the next pointerdown on the game
+  // canvas becomes the target's new position / the spot the marshal flags.
+  // The listener runs in the capture phase and stops immediate propagation,
+  // so the game's own input never sees that click (no stray cannon shot or
+  // fountain interaction on the marshal's behalf).
+  let pickMode = null; // null | 'teleport' | 'ping'
   let pickHandler = null;
 
   function screenToWorld(e) {
@@ -382,34 +385,53 @@
     };
   }
 
-  function setPicking(on) {
-    picking = on;
-    els.pick.classList.toggle('active', on);
-    els.pick.textContent = on ? 'CLICK THE MAP… (ESC cancels)' : 'PICK SPOT ON MAP';
+  function setPicking(mode) {
+    pickMode = mode;
+    els.pick.classList.toggle('active', mode === 'teleport');
+    els.pick.textContent = mode === 'teleport'
+      ? 'CLICK THE MAP… (ESC cancels)' : 'PICK SPOT ON MAP';
+    els.ping.classList.toggle('active', mode === 'ping');
+    els.ping.textContent = mode === 'ping'
+      ? 'CLICK MAP… (ESC)' : 'PING SPOT';
     const scene = gameScene();
     const canvas = scene && scene.game ? scene.game.canvas : null;
     if (!canvas) return;
-    if (on) {
-      pickHandler = (e) => {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        setPicking(false);
-        if (!targetId) { addLog('pick spot: no target selected', true); return; }
-        const pt = screenToWorld(e);
-        if (!pt) { addLog('pick spot: click inside your own camera view', true); return; }
-        cmdFor(targetId, 'teleport', { x: pt.x, y: pt.y });
-        addLog('picked spot (' + pt.x + ', ' + pt.y + ')');
-      };
-      canvas.addEventListener('pointerdown', pickHandler, true);
-    } else if (pickHandler) {
+    if (pickHandler) {
       canvas.removeEventListener('pointerdown', pickHandler, true);
       pickHandler = null;
     }
+    if (!mode) return;
+    pickHandler = (e) => {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      const was = pickMode;
+      setPicking(null);
+      const pt = screenToWorld(e);
+      if (!pt) { addLog('pick: click inside your own camera view', true); return; }
+      if (was === 'ping') {
+        // room-wide command — no target needed; the server opens an evidence
+        // watch on the spot at once (MCP-DEBUG-PLAN.md marshal ping)
+        const note = els.pingNote.value.trim();
+        send({ t: 'admin', cmd: 'ping', x: pt.x, y: pt.y,
+               ...(note ? { note } : {}) });
+        addLog('pinged spot (' + pt.x + ', ' + pt.y + ')');
+        els.pingNote.value = '';
+      } else {
+        if (!targetId) { addLog('pick spot: no target selected', true); return; }
+        cmdFor(targetId, 'teleport', { x: pt.x, y: pt.y });
+        addLog('picked spot (' + pt.x + ', ' + pt.y + ')');
+      }
+    };
+    canvas.addEventListener('pointerdown', pickHandler, true);
   }
 
   els.pick.addEventListener('click', () => {
     if (!targetId) { addLog('pick a target first', true); return; }
-    setPicking(!picking);
+    setPicking(pickMode === 'teleport' ? null : 'teleport');
+  });
+
+  els.ping.addEventListener('click', () => {
+    setPicking(pickMode === 'ping' ? null : 'ping');
   });
 
   // ---- lock dialog ----
@@ -445,7 +467,7 @@
   // (Ctrl+Shift+M is off-limits: Chrome and Waterfox both bind it to the
   // device-mode / responsive-design toggle, so the dock would never see it)
   window.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && picking) { setPicking(false); return; }
+    if (e.key === 'Escape' && pickMode) { setPicking(null); return; }
     if (!(e.ctrlKey && e.shiftKey && e.code === 'KeyL')) return;
     const tag = (e.target && e.target.tagName) || '';
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
@@ -604,6 +626,10 @@
         } else if (msg.action === 'mode') {
           addLog(msg.mode ? 'mode → ' + msg.mode : 'mode → stopped');
           if (msg.mode) els.mode.value = msg.mode;
+        } else if (msg.action === 'ping') {
+          // the server accepted the ping and opened its evidence watch
+          addLog('watching the spot for ' +
+                 Math.round(Number(msg.watch_s) || 0) + 's (' + msg.id + ')');
         } else {
           addLog(msg.action + ' → ' + nameOf(msg.target));
           // a teleport landed: resume tracking the target's live position

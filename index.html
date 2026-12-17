@@ -752,6 +752,7 @@
     }
     .ad-trow button:hover { background: #f0c070; }
     .ad-trow button.pick { flex: 1; }
+    .ad-trow button.pick.natural { flex: 0 0 auto; }
     .ad-trow button.pick.active {
       background: #e07a5a;
       border-bottom-color: #8a3a2a;
@@ -1052,6 +1053,12 @@
         <div class="ad-trow">
           <button id="adPick" class="pick" type="button"
                   title="then click the map to place the target there">PICK SPOT ON MAP</button>
+        </div>
+        <div class="ad-trow">
+          <button id="adPing" class="pick natural" type="button"
+                  title="then click the map to flag a spot — the AI watches it and files a bug report into the repo">PING SPOT</button>
+          <input id="adPingNote" class="wide" type="text" maxlength="200"
+                 placeholder="note…" title="optional note for the AI bug report">
         </div>
         <div class="ad-trow">
           <label for="adFuel">FUEL</label><input id="adFuel" type="number" min="0" max="1" step="0.05">

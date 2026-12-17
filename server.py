@@ -37,6 +37,8 @@ from pathlib import Path
 
 from aiohttp import WSMsgType, web
 
+import race_debug
+
 BASE = Path(__file__).resolve().parent
 
 
@@ -1872,6 +1874,9 @@ class Game:
         self.simmod = self._load_sim(course.id)
         self.sim_scene = None  # built in _init_sim_scene() on first join
         self.sim_locals: dict[int, "simmod.Local"] = {}  # seat -> sim Local
+        # MCP debug surface (MCP-DEBUG-PLAN.md): ring buffers + audit, bound
+        # lazily by race_debug.attach (get_room wires it on room creation)
+        self.debug = None
         # copied from DEV_MODE by get_room when the room is built: enables
         # the {t:'aidev'} probe hook (see handle_aidev)
         self.dev = False
@@ -2204,6 +2209,9 @@ class Game:
         player = Player(player_id, name, car, slot, ws, self.course)
         self.players[player_id] = player
         self.used_slots.add(slot)
+        # debug surface: join time seeds the no_input bookkeeping
+        if self.debug is not None:
+            self.debug.note_join(slot)
         # §50: sync the player's initial state to the sim
         self._sync_player_to_sim(player)
         # mid-race joiner (§6.3): auto-marked arrived and handed a free grid
@@ -2650,11 +2658,12 @@ class Game:
         repair, refuel, autopilot (manual/assist/kid, relayed to the target
         client — the driver mode is client-side input generation), kick,
         ai_speed (room-wide traffic pace %), mode (start/stop/restart
-        race/tag/dance). §50: the seat's sim state is the authority, so the
-        gauge commands write straight into it (fuel/damage per-car, boost
-        per-player) and the target still gets the {t:'admin_apply'} relay
-        plus a subtle {t:'admin_note'} toast. Every action is console-
-        logged."""
+        race/tag/dance), ping (flag a map spot for the AI — opens a bounded
+        evidence watch, no race mutation). §50: the seat's sim state is the
+        authority, so the gauge commands write straight into it
+        (fuel/damage per-car, boost per-player) and the target still gets
+        the {t:'admin_apply'} relay plus a subtle {t:'admin_note'} toast.
+        Every action is console-logged."""
         if ADMIN_PASSWORD is None or not player.admin:
             await self.send(player.ws, {
                 "t": "admin_error", "message": "admin login required",
@@ -2664,7 +2673,7 @@ class Game:
             return
         cmd = data.get("cmd")
         if cmd not in ("set", "teleport", "repair", "refuel", "autopilot",
-                       "kick", "ai_speed", "mode"):
+                       "kick", "ai_speed", "mode", "ping"):
             await self.send(player.ws, {
                 "t": "admin_error", "message": f"admin: unknown cmd {cmd!r}",
             })
@@ -2755,6 +2764,38 @@ class Game:
             await self.send(player.ws, {
                 "t": "admin_error",
                 "message": f"admin: unknown mode action {action!r}",
+            })
+            return
+        # marshal ping: flag a spot for the AI to analyze. No target — the
+        # ping is room-wide; the server records it and opens a bounded
+        # evidence watch at once (MCP-DEBUG-PLAN.md "Marshal ping"). An
+        # annotation, not a mutation: nothing about the race changes.
+        if cmd == "ping":
+            x, y = data.get("x"), data.get("y")
+            if not isinstance(x, (int, float)) or not isinstance(y, (int, float)) \
+                    or isinstance(x, bool) or isinstance(y, bool):
+                await self.send(player.ws, {
+                    "t": "admin_error", "message": "admin: ping needs numeric x+y",
+                })
+                return
+            course = self.course
+            if not (course.wall <= x <= course.w - course.wall
+                    and course.wall <= y <= course.h - course.wall):
+                await self.send(player.ws, {
+                    "t": "admin_error", "message": "admin: ping is outside the course",
+                })
+                return
+            note = data.get("note")
+            note = note if isinstance(note, str) else ""
+            rec = race_debug.note_ping(self, player, float(x), float(y), note)
+            print(f"[admin] PING {player.name} -> ({rec['x']}, {rec['y']})"
+                  + (f": {rec['note']!r}" if rec["note"] else "")
+                  + f" (watch {race_debug.PING_WATCH_S:g}s, id {rec['id']})",
+                  flush=True)
+            await self.send(player.ws, {
+                "t": "admin_ack", "action": "ping", "id": rec["id"],
+                "x": rec["x"], "y": rec["y"],
+                "watch_s": race_debug.PING_WATCH_S,
             })
             return
         target_id = data.get("target")
@@ -3162,6 +3203,9 @@ class Game:
                     self.simmod.STEER_SENS[str(player.slot)] = sens_val
             except (TypeError, ValueError):
                 pass
+        # debug surface: bounded input ring + last-input bookkeeping
+        if self.debug is not None:
+            self.debug.record_input(player, data)
 
     # ------------------------------------------------------------- AI
 
@@ -4066,6 +4110,11 @@ class Game:
         await self.update_mode(now)
         # snapshot broadcast
         await self.broadcast()
+        # debug surface: the bounded tick ring (600 rows = 10 s at 60 Hz)
+        # + any open marshal-ping watches accrue their evidence rows here
+        if self.debug is not None:
+            self.debug.record_tick()
+            self.debug.watch_tick()
 
     async def _drain_sim_events(self):
         """Drain the sim's event log and relay the old messages. Crash events
@@ -4075,6 +4124,13 @@ class Game:
         if self.sim_scene is None:
             return
         for event in self.sim_scene.events:
+            # debug surface: the sim's event stream lands in the room's
+            # bounded event ring (crash/blast/fountain/tow + anything the
+            # sim adds later); events with coordinates also feed any open
+            # marshal-ping watch inside their radius
+            if self.debug is not None:
+                self.debug.record_event(event)
+                self.debug.watch_event(event)
             etype = event.get("t")
             if etype == "crash":
                 # relay the crash to bystanders (the seat itself gets FX from
@@ -4256,6 +4312,270 @@ async def build_info(request):
     """The server's build id — js/buildcheck.js compares this against the
     window.DV_BUILD stamped into the page at load (§26 addendum)."""
     return web.json_response({"build": BUILD_ID})
+
+
+# ---------------------------------------------------------------- MCP debug surface
+# /api/debug/* — the HTTP face of race_debug.py (MCP-DEBUG-PLAN.md). The CLI
+# (tools/dvctl.mjs) and the MCP adapter (tools/mcp-debug-server.mjs, "dvdebug")
+# drive a live race through these routes. Plain HTTP on purpose: a debug tool
+# must never consume a roster slot the way a WebSocket client would.
+#
+# Auth: Authorization: Bearer <DV_DEBUG_TOKEN> on every route. The token is
+# generated at boot and printed when the env var is unset, and an explicitly
+# blank var disables the whole surface. Loopback-only by default;
+# DV_DEBUG_ALLOW_LAN=1 opens the routes to LAN peers (the token still guards
+# them). Write paths need DV_DEBUG_WRITE=1, report paths DV_DEBUG_REPORT=1 —
+# both enforced server-side here, not just in the adapters.
+
+def _debug_guard(request):
+    """Returns (caller, None) when the request may proceed, else
+    (None, (message, status)). The caller tag is a hash of the token —
+    audit rows never carry the secret itself."""
+    if race_debug.DEBUG_TOKEN is None:
+        return None, ("debug api disabled on this server", 403)
+    if not race_debug.lan_allowed():
+        remote = request.remote or ""
+        if remote not in ("127.0.0.1", "::1"):
+            return None, ("debug api is loopback-only "
+                          "(set DV_DEBUG_ALLOW_LAN=1 to open it)", 403)
+    header = request.headers.get("Authorization", "")
+    scheme, _, token = header.partition(" ")
+    if scheme.lower() != "bearer" or not race_debug.check_token(token.strip()):
+        return None, ("bad or missing debug token "
+                      "(Authorization: Bearer <DV_DEBUG_TOKEN>)", 401)
+    return race_debug.caller_identity(token.strip()), None
+
+
+def _debug_error(message, status=400):
+    return web.json_response({"ok": False, "error": message}, status=status)
+
+
+def _debug_room(request, query=None):
+    """Resolve the ?room= parameter to a Game, or an error response."""
+    query = query if query is not None else request.query
+    room_id = query.get("room")
+    if not room_id:
+        return None, _debug_error("room parameter is required")
+    game = ROOMS.get(room_id)
+    if game is None:
+        return None, _debug_error(f"unknown room {room_id!r}", 404)
+    return game, None
+
+
+async def debug_rooms(request):
+    """GET /api/debug/rooms — the room list (the list_rooms MCP tool)."""
+    caller, err = _debug_guard(request)
+    if err:
+        return _debug_error(err[0], err[1])
+    return web.json_response({"ok": True, **race_debug.view(ROOMS)})
+
+
+async def debug_room(request):
+    """GET /api/debug/room?room=&player=&include= — the authoritative view
+    (get_room_state). include: any of events,inputs,ticks,ai."""
+    caller, err = _debug_guard(request)
+    if err:
+        return _debug_error(err[0], err[1])
+    include = [s for s in (request.query.get("include") or "").split(",")
+               if s]
+    result = race_debug.view(ROOMS, room=request.query.get("room"),
+                             player=request.query.get("player"),
+                             include=include)
+    if result.get("error"):
+        return _debug_error(result["error"], 404)
+    return web.json_response({"ok": True, **result})
+
+
+async def debug_diagnose(request):
+    """GET /api/debug/diagnose?room=&player= — ranked stuck diagnosis
+    (diagnose_player). Read-only."""
+    caller, err = _debug_guard(request)
+    if err:
+        return _debug_error(err[0], err[1])
+    game, bad = _debug_room(request)
+    if bad is not None:
+        return bad
+    player_id = request.query.get("player")
+    if not player_id:
+        return _debug_error("player parameter is required")
+    result = race_debug.diagnose(game, player_id)
+    if not result.get("ok"):
+        return _debug_error(result.get("error", "diagnose failed"), 404)
+    return web.json_response(result)
+
+
+async def debug_events(request):
+    """GET /api/debug/events?room=&kind=&player= — the room's bounded ring
+    buffers (get_recent_events). kind: events (default) | inputs | ticks.
+    player= narrows to that player's seat."""
+    caller, err = _debug_guard(request)
+    if err:
+        return _debug_error(err[0], err[1])
+    game, bad = _debug_room(request)
+    if bad is not None:
+        return bad
+    kind = request.query.get("kind") or "events"
+    if kind not in ("events", "inputs", "ticks"):
+        return _debug_error("kind must be events|inputs|ticks")
+    dbg = game.debug
+    rows = list(getattr(dbg, kind)) if dbg is not None else []
+    player_id = request.query.get("player")
+    if player_id:
+        target = next((p for p in game.joined_players()
+                       if p.id == player_id), None)
+        if target is None:
+            return _debug_error(f"no such joined player {player_id!r}", 404)
+        rows = [r for r in rows if r.get("seat") == target.slot]
+    return web.json_response({"ok": True, "kind": kind, "rows": rows,
+                              "bounded": len(rows)})
+
+
+async def debug_act(request):
+    """POST /api/debug/act — the ONLY mutation path (body = the command:
+    {kind, room, player, reason, dry_run?, key?, ...}). dry_run defaults to
+    true; applying needs DV_DEBUG_WRITE=1."""
+    caller, err = _debug_guard(request)
+    if err:
+        return _debug_error(err[0], err[1])
+    try:
+        command = await request.json()
+    except (json.JSONDecodeError, ValueError):
+        return _debug_error("body must be a JSON command object")
+    if not isinstance(command, dict):
+        return _debug_error("body must be a JSON command object")
+    room_id = command.get("room")
+    game = ROOMS.get(room_id) if isinstance(room_id, str) else None
+    if game is None:
+        return _debug_error(f"unknown room {room_id!r}", 404)
+    result = await race_debug.act(game, command, caller)
+    return web.json_response(result, status=200 if result.get("ok") else 400)
+
+
+async def debug_capture(request):
+    """POST /api/debug/capture {room, player, label} — write a redacted
+    incident JSON under DV_INCIDENTS_DIR (capture_incident). Read-only
+    against the authoritative state."""
+    caller, err = _debug_guard(request)
+    if err:
+        return _debug_error(err[0], err[1])
+    try:
+        body = await request.json()
+    except (json.JSONDecodeError, ValueError):
+        return _debug_error("body must be a JSON object")
+    if not isinstance(body, dict):
+        return _debug_error("body must be a JSON object")
+    game = ROOMS.get(body.get("room")) if isinstance(body.get("room"), str) \
+        else None
+    if game is None:
+        return _debug_error(f"unknown room {body.get('room')!r}", 404)
+    result = race_debug.capture(game, body.get("player"), body.get("label"),
+                                ping=body.get("ping"))
+    return web.json_response(result, status=200 if result.get("ok") else 400)
+
+
+async def debug_report(request):
+    """POST /api/debug/report {incident_id, confirm?} — the report surface.
+    Without confirm the markdown draft comes back only (a read tool: token
+    auth alone); with confirm: true the draft is filed via `gh issue create
+    --body-file`, which file_bug_report itself gates on DV_DEBUG_REPORT=1."""
+    caller, err = _debug_guard(request)
+    if err:
+        return _debug_error(err[0], err[1])
+    try:
+        body = await request.json()
+    except (json.JSONDecodeError, ValueError):
+        return _debug_error("body must be a JSON object")
+    if not isinstance(body, dict):
+        return _debug_error("body must be a JSON object")
+    incident_id = body.get("incident_id")
+    if not isinstance(incident_id, str) or not incident_id:
+        return _debug_error("incident_id is required")
+    confirm = body.get("confirm")
+    if confirm is True:
+        result = await race_debug.file_bug_report(incident_id, confirm)
+        return web.json_response(result,
+                                 status=200 if result.get("ok") else 400)
+    # draft path: render the incident's markdown without filing anything
+    path = race_debug.incidents_dir() / f"{incident_id}.json"
+    if not path.is_file():
+        return _debug_error(f"no incident {incident_id!r}", 404)
+    try:
+        incident = json.loads(path.read_text("utf-8"))
+    except (OSError, ValueError) as error:
+        return _debug_error(f"incident unreadable: {error!r}")
+    return web.json_response({"ok": True, "incident_id": incident_id,
+                              "draft": race_debug.draft_bug_report(incident)})
+
+
+def _debug_limit(request, name, default, lo, hi):
+    """Clamped integer query param (bounded pulls; bad values fall back)."""
+    raw = request.query.get(name)
+    if raw is None:
+        return default
+    try:
+        val = int(raw)
+    except ValueError:
+        return default
+    return max(lo, min(hi, val))
+
+
+async def debug_pings(request):
+    """GET /api/debug/pings?room=&limit= — the marshal's flagged spots
+    (get_pings). room omitted lists every room's recent pings (rows carry
+    'room'); each row carries its watch state and row count."""
+    caller, err = _debug_guard(request)
+    if err:
+        return _debug_error(err[0], err[1])
+    room = request.query.get("room")
+    limit = _debug_limit(request, "limit", race_debug.PING_MAX, 1, 500)
+    if room is not None:
+        game, bad = _debug_room(request)
+        if bad is not None:
+            return bad
+    return web.json_response({
+        "ok": True,
+        "pings": race_debug.list_pings(ROOMS, room=room, limit=limit),
+    })
+
+
+async def debug_ping_evidence(request):
+    """GET /api/debug/ping-evidence?room=&ping=&limit= — one ping's full
+    pull (get_ping_evidence): record + pre-snapshot + watch rows."""
+    caller, err = _debug_guard(request)
+    if err:
+        return _debug_error(err[0], err[1])
+    game, bad = _debug_room(request)
+    if bad is not None:
+        return bad
+    ping_id = request.query.get("ping")
+    if not ping_id:
+        return _debug_error("ping parameter is required")
+    limit = _debug_limit(request, "limit", 2000, 1, 10000)
+    result = race_debug.ping_evidence(game, ping_id, limit=limit)
+    if not result.get("ok"):
+        return _debug_error(result.get("error", "ping lookup failed"), 404)
+    return web.json_response(result)
+
+
+async def debug_local_report(request):
+    """POST /api/debug/local-report {incident_id} — file the incident into
+    the repo (a reports/ markdown + a BUGS.md stub). Token-gated like any
+    debug route; no env gate and no confirm — the marshal-ping path files
+    automatically and publishes nothing."""
+    caller, err = _debug_guard(request)
+    if err:
+        return _debug_error(err[0], err[1])
+    try:
+        body = await request.json()
+    except (json.JSONDecodeError, ValueError):
+        return _debug_error("body must be a JSON object")
+    if not isinstance(body, dict):
+        return _debug_error("body must be a JSON object")
+    incident_id = body.get("incident_id")
+    if not isinstance(incident_id, str) or not incident_id:
+        return _debug_error("incident_id is required")
+    result = race_debug.file_local_report(incident_id)
+    return web.json_response(result, status=200 if result.get("ok") else 400)
 
 
 async def webgl_test(request):
@@ -4517,6 +4837,7 @@ def get_room(course_id: str) -> "Game":
         room = Game(COURSE_BY_ID[course_id])
         room.dev = DEV_MODE
         ROOMS[course_id] = room
+        race_debug.attach(room)
         print(f"[room]  {course_id}: opened with {len(room.ai)} AI, "
               f"max {room.max_players}", flush=True)
     return room
@@ -4632,6 +4953,18 @@ def create_app(dev: bool = False):
     app.router.add_get("/editor.html", editor_page)
     app.router.add_get("/api/build", build_info)
     app.router.add_post("/api/publish", publish)
+    # MCP debug surface (race_debug.py): bearer-token auth, loopback-only by
+    # default — see the /api/debug/* block above
+    app.router.add_get("/api/debug/rooms", debug_rooms)
+    app.router.add_get("/api/debug/room", debug_room)
+    app.router.add_get("/api/debug/diagnose", debug_diagnose)
+    app.router.add_get("/api/debug/events", debug_events)
+    app.router.add_post("/api/debug/act", debug_act)
+    app.router.add_post("/api/debug/capture", debug_capture)
+    app.router.add_post("/api/debug/report", debug_report)
+    app.router.add_get("/api/debug/pings", debug_pings)
+    app.router.add_get("/api/debug/ping-evidence", debug_ping_evidence)
+    app.router.add_post("/api/debug/local-report", debug_local_report)
     app.router.add_get("/webgl-test.html", webgl_test)
     app.router.add_get("/sandbox.html", sandbox_page)
     app.router.add_post("/webgl-report", webgl_report)
@@ -4683,8 +5016,18 @@ def main():
     else:
         print("  admin: disabled (ADMIN_PASSWORD explicitly blank)",
               flush=True)
+    if race_debug.DEBUG_TOKEN:
+        note = ("  (generated — set DV_DEBUG_TOKEN to override)"
+                if race_debug.DEBUG_TOKEN_GENERATED else "  (from DV_DEBUG_TOKEN)")
+        print(f"  debug token: {race_debug.DEBUG_TOKEN}{note}", flush=True)
+        print("  debug api: /api/debug/* (Bearer auth)", flush=True)
+    else:
+        print("  debug api: disabled (DV_DEBUG_TOKEN explicitly blank)",
+              flush=True)
     if args.dev:
         print("  DEV MODE: aidev probe hook enabled", flush=True)
+    # incident bundles carry a server log tail: tee stdout into the ring
+    sys.stdout = race_debug.install_log_tee(sys.stdout)
 
     try:
         web.run_app(
