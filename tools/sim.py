@@ -51,6 +51,24 @@
 # absorb them. Branch thresholds that sit exactly on a knife edge would
 # diverge chaotically; the fixture's drills are pinned by warps/sets clear
 # of those edges.
+#
+# §50 server integration (additive, inert for the parity contract): the
+# server imports this module in-process and drives it directly —
+#   step(scene, dt, contacts=True)   one tick of the sim body; the server
+#       calls it with contacts=False and runs its own seat-vs-seat pair
+#       loop instead (sim.collide_locals is hardwired to the single
+#       locals_[0] vs locals_[1] pair and carries no velocity impulse)
+#   scene.events                     per-tick event log the server drains:
+#       {t:'crash', seat, x, y, impact} (crash, past the cooldown gate),
+#       {t:'blast', seat, x, y} (projectile detonation), {t:'fountain',
+#       seat, action, kind} (fountain item fired). crash() takes emit=False
+#       for the server's own contact loops, which relay the old messages
+#       themselves
+#   scene.onlineCount                joined-player count (fire_fountain_item's
+#       online>=2 gates); the port builds with 0
+#   Keys.queue_press(action) / Keys.analog  one-shot presses accumulated
+#       between input messages, and injectable analog axes (the AI-seat cmd
+#       fold); the fixture feeds neither, so parity is unaffected
 
 import json
 import math
@@ -250,6 +268,15 @@ class Local:
         self.stageTarget = None
         self.aiCmd = None
         self.aiFull = False
+        # §50 server integration: HUD prompt display names — the seat's
+        # rebindable key names (js/keys.js prettyKeyName) and touch-mode
+        # flag, injected by the server from the seat's input messages so the
+        # ported prompt strings name the seat's actual keys. Parity runs
+        # never read them (the prompts are HUD text, not physics).
+        self.interactName = 'E'
+        self.boostName = 'SPACE'
+        self.swapRange = '1-6'
+        self.touchMode = False
 
 
 class Keys:
@@ -261,6 +288,10 @@ class Keys:
     def __init__(self):
         self.virtual = {}
         self.queue = set()
+        # injectable analog axes (throttleY / steerX): the parity fixture
+        # never feeds them (axis() stays 0.0), the server does — analog cmd
+        # values folded from the AI seats' autopilot output
+        self.analog = {}
 
     def set_virtual(self, action, down):
         down = bool(down)
@@ -268,6 +299,11 @@ class Keys:
         self.virtual[action] = down
         if down and not was:
             self.queue.add(action)
+
+    def queue_press(self, action):
+        # a one-shot press accumulated between input messages (the client's
+        # press buffer) — lands in the same queue consume_press drains
+        self.queue.add(action)
 
     def is_down(self, action):
         return bool(self.virtual.get(action, False))
@@ -279,8 +315,11 @@ class Keys:
         return False
 
     def axis(self, name):
-        # the fixture never feeds analog axes
-        return 0.0
+        # injectable analog axes; absent -> 0.0 (parity-safe)
+        try:
+            return float(self.analog.get(name, 0.0))
+        except (TypeError, ValueError):
+            return 0.0
 
 
 class Scene:
@@ -294,6 +333,14 @@ class Scene:
         self.gateGantry = {'visible': True}
         self.modeInfo = None     # fixture leaves it null -> dancing inert
         self.huds = [{'prompt': ''}, {'prompt': ''}]
+        # §50 server integration: additive event log the server drains each
+        # tick (crash / blast / fountain) — inert for the parity runs, which
+        # never read it
+        self.events = []
+        # joined-player count for fire_fountain_item's online>=2 checks (the
+        # port hardcodes 0: one seat can never start a mode; the server sets
+        # it each tick from the joined count)
+        self.onlineCount = 0
 
 
 # ---- damage / charge / spin (cars.js) ------------------------------------
@@ -315,13 +362,24 @@ def end_charge(scene, local, player):
     player.chargeGrace = CHARGE_GRACE
 
 
-def crash(scene, local, player, impact, ix=None, iy=None):
+def crash(scene, local, player, impact, ix=None, iy=None, emit=True):
     if player.flying:
         return
     if player.crashCooldown > 0:
         return
     # cooldown is set BEFORE the i-frame check — the crunch still plays
     player.crashCooldown = CRASH_COOLDOWN
+    if emit:
+        # §50: the server drains this to relay the crash (hit to the seat
+        # for its own FX, broadcast to bystanders). The server's own pair /
+        # AI contact loops pass emit=False — they relay the exact old
+        # messages themselves. Parity runs never read scene.events.
+        scene.events.append({
+            't': 'crash', 'seat': local.seat,
+            'x': ix if ix is not None else player.x,
+            'y': iy if iy is not None else player.y,
+            'impact': impact,
+        })
     car = local.roster[local.current]
     if is_invulnerable(local, player) or player.chargeGrace > 0:
         return
@@ -517,6 +575,13 @@ def update_projectiles(scene, dt):
 
 
 def detonate(scene, x, y, owner):
+    # §50: the server drains this to relay the blast (FX to every seat,
+    # damage + knock to the AI traffic). Parity runs never read it.
+    scene.events.append({
+        't': 'blast',
+        'seat': owner.seat if owner is not None else None,
+        'x': x, 'y': y,
+    })
     # owner.net is null in the port: the offline path applies the blast
     # directly (the shooter is skipped via owner_local)
     apply_blast(scene, x, y, None, owner)
@@ -1189,7 +1254,7 @@ def fountain_item_state(i, stopped, online, modeActive, dancing):
 def fire_fountain_item(scene, local, i):
     speed = local.player.speed or 0.0
     stopped = speed <= 45
-    online = 0  # local.net is null in the port
+    online = scene.onlineCount  # the port builds with 0; the server sets it
     modeActive = scene.modeInfo is not None
     dancing = modeActive and scene.modeInfo.get('kind') == 'dance'
     st = fountain_item_state(i, stopped, online, modeActive, dancing)
@@ -1199,7 +1264,13 @@ def fire_fountain_item(scene, local, i):
     local.fmOpen = False
     local.fmCooldown = 2.0
     local.fmHint = ''
-    # net is null: no sendMode relay (the server would broadcast the mode)
+    # §50: the server drains this to arbitrate the mode (start race/tag,
+    # stop, restart, dance); the port has no relay, so firing is purely
+    # local state. Parity runs never read scene.events.
+    scene.events.append({
+        't': 'fountain', 'seat': local.seat,
+        'action': st['action'], 'kind': st['kind'],
+    })
     return True
 
 
@@ -1235,6 +1306,16 @@ def close_fountain_menu(scene, local):
     local.fmOpen = False
 
 
+def set_hud_prompt(scene, local, prompt):
+    """The HUD prompt line is state, not rendering: online the seat's own
+    handleInteractions never runs, so main.js mirrors the server's prompt
+    string onto its HUD (hud.js updateHud reads hud.prompt). scene.huds
+    carries {'prompt': ''} per seat — the server widens it to the room's
+    max_players; parity runs never read it."""
+    if 0 <= local.seat < len(scene.huds):
+        scene.huds[local.seat]['prompt'] = prompt
+
+
 def handle_interactions(scene, local, dt):
     player = local.player
     inp = local.keys
@@ -1255,6 +1336,10 @@ def handle_interactions(scene, local, dt):
     nearMech = dMech < (mech[2] if mech else 0.0)
     nearBurger = dBurger < (burger[2] if burger else 0.0)
 
+    # main.js clears the prompt line before the fountain check, so the menu
+    # owns the line while a seat is parked at the plaza
+    prompt = ''
+
     # Fountain plaza (§6.2/§17): proximity opens the mode menu and 1-5
     # become its selectors, so the car-switch drain must not run here
     fountain = INTERACT.get('fountain')
@@ -1262,6 +1347,7 @@ def handle_interactions(scene, local, dt):
                     and math.hypot(px - fountain[0], py - fountain[1]) < fountain[2])
     if nearFountain:
         update_fountain_menu(scene, local, dt, speed)
+        set_hud_prompt(scene, local, '')
         return
     close_fountain_menu(scene, local)
 
@@ -1273,14 +1359,26 @@ def handle_interactions(scene, local, dt):
             inp.consume_press(name)
 
     if nearGas:
-        if speed <= 45 and car.fuel < 0.999 and interact:
+        if speed > 45:
+            prompt = 'STOP AT THE PUMP'
+        elif car.fuel >= 0.999:
+            prompt = 'TANK IS FULL'
+        elif interact:
             car.fuel = min(1.0, car.fuel + 0.55 * dt)
+            prompt = 'REFUELING...'
+        else:
+            prompt = 'HOLD ' + local.interactName + ' — REFUEL (free)'
+        set_hud_prompt(scene, local, prompt)
         return
 
     # empty tank away from the pump: free tow back to the gas station
+    # (soft-fail recovery). Checked before the shop/burger branches so a car
+    # that ran dry while parked at a building can still call the tow.
     if gas and car.fuel <= 0 and speed < 10:
         if interact:
             player.towTimer += dt
+            pct = min(100, int(math.floor(player.towTimer / 2.0 * 100.0 + 0.5)))
+            prompt = 'CALLING TOW... ' + str(pct) + '%'
             if player.towTimer >= 2:
                 player.towTimer = 0.0
                 player.x = gas[0]
@@ -1289,29 +1387,66 @@ def handle_interactions(scene, local, dt):
                 player.vy = 0.0
                 player.heading = math.pi
                 player.crashCooldown = 0.5
+                # §50: the teleport is indistinguishable from a gate snap, so
+                # the client shows the TOWED popup off this event instead
+                scene.events.append({'t': 'tow', 'seat': local.seat})
         else:
             player.towTimer = 0.0
+            prompt = ('OUT OF FUEL — HOLD ' + local.interactName
+                      + ' FOR A FREE TOW')
+        set_hud_prompt(scene, local, prompt)
 
     if nearMech:
         if speed > 45:
+            set_hud_prompt(scene, local, 'STOP AT THE SHOP')
             return
         # repair with E
         repairing = False
         if interact and car.damage > 0.001:
             car.damage = max(0.0, car.damage - 0.55 * dt)
             repairing = True
+            prompt = 'REPAIRING...'
         # free car switch: 1-6
         for i in range(6):
             if inp.consume_press('car%d' % (i + 1)):
                 switch_car(scene, local, i)
+
+        if not repairing:
+            # one line: the car list moved onto the showroom floor. Touch
+            # swaps with the CYCLE button instead of 1-6 — the prompt names
+            # it (local.touchMode), and the button itself reads out the car
+            # this seat is driving. swapRange is the seat's car-key range
+            # ('1-6' by default), injected from the seat's input messages.
+            if local.touchMode:
+                prompt = ('TAP CYCLE TO SWAP CARS - '
+                          + local.interactName + ' TO REPAIR')
+            else:
+                prompt = ('PRESS ' + local.swapRange + ' TO SWAP CARS - '
+                          + local.interactName + ' TO REPAIR')
+        set_hud_prompt(scene, local, prompt)
         return
 
     # Burger Dog: hold E to eat — fills the boost meter, adds a little fuel
     if nearBurger:
-        if speed <= 45 and interact:
+        if speed > 45:
+            prompt = 'STOP AT THE COUNTER'
+        elif interact:
             player.boost = min(1.0, player.boost + 0.45 * dt)
             car.fuel = min(1.0, car.fuel + 0.10 * dt)
+            if player.boost >= 1:
+                prompt = 'BOOST READY — HOLD ' + local.boostName
+            else:
+                prompt = ('EATING... BOOST '
+                          + str(int(math.floor(player.boost * 100.0 + 0.5)))
+                          + '%')
+        elif player.boost >= 1:
+            prompt = 'BOOST READY — HOLD ' + local.boostName
+        else:
+            prompt = 'HOLD ' + local.interactName + ' — EAT (FILLS BOOST)'
+        set_hud_prompt(scene, local, prompt)
         return
+
+    set_hud_prompt(scene, local, prompt)
 
 
 # ---- the run ----------------------------------------------------------------
@@ -1370,6 +1505,27 @@ def build_scene(data):
     return scene
 
 
+def step(scene, dt, contacts=True):
+    """One tick of the game's own substep body, verbatim ordering (main.js
+    update()). run() loops this for the parity replay; the server drives it
+    in-process with contacts=False and runs its own seat-vs-seat pair loop
+    instead (the server's loop is the sole seat-vs-seat authority online).
+    """
+    scene.state['elapsed'] += dt
+    if scene.goFlash > 0:
+        scene.goFlash = max(0.0, scene.goFlash - dt)
+    update_gust_wind(scene, dt)
+    for loc in scene.locals:
+        # staging / autopilot branches are inert in the port
+        update_player(scene, loc, dt)
+    if contacts:
+        collide_locals(scene, scene.locals)
+    update_projectiles(scene, dt)
+    # updateTraffic: the port skips AI traffic (scene.traffic = [])
+    for loc in scene.locals:
+        handle_interactions(scene, loc, dt)
+
+
 def run(scene, frames, sets, warps, ticks):
     trajectory = []
     setsByTick = {}
@@ -1410,19 +1566,7 @@ def run(scene, frames, sets, warps, ticks):
             for a, v in holds.items():
                 loc.keys.set_virtual(a, bool(v))
 
-        # the game's own substep body, verbatim ordering (main.js update())
-        scene.state['elapsed'] += DT
-        if scene.goFlash > 0:
-            scene.goFlash = max(0.0, scene.goFlash - DT)
-        update_gust_wind(scene, DT)
-        for loc in scene.locals:
-            # staging / autopilot branches are inert in the port
-            update_player(scene, loc, DT)
-        collide_locals(scene, scene.locals)
-        update_projectiles(scene, DT)
-        # updateTraffic: the port skips AI traffic (scene.traffic = [])
-        for loc in scene.locals:
-            handle_interactions(scene, loc, DT)
+        step(scene, DT)
 
         trajectory.append({
             'tick': tick,

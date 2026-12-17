@@ -1,8 +1,15 @@
 """Dust Valley multiplayer server.
 
 Serves the static game and a WebSocket endpoint at /ws on the same port.
-The server owns AI traffic and resolves dynamic contacts; each client still
-simulates its own car and static collisions.
+
+§50: the server is the SOLE simulation authority for player cars. tools/sim.py
+(the Python port of the client's player physics) is imported in-process and
+driven at TICK_HZ; clients send inputs (~60 Hz) and render interpolated
+snapshots — no local prediction, no client-sim state reports. The server
+still owns AI traffic and every collision (walls, buildings, gate posts,
+fountain basin, cars, AI). Assist behaviors (kid autopilot, staging convoy,
+assistant driver) stay client-side as input generators: their seats' pedals
+arrive folded into the same input messages.
 
 Run:
     python server.py
@@ -14,6 +21,7 @@ import argparse
 import asyncio
 import hashlib
 import hmac
+import importlib.util
 import json
 import math
 import os
@@ -21,6 +29,7 @@ import random
 import re
 import secrets
 import socket
+import sys
 import time
 import traceback
 from contextlib import suppress
@@ -59,7 +68,7 @@ WORLD_W = 3200
 WORLD_H = 2400
 WALL = 150
 MAX_PLAYERS = 10
-TICK_HZ = 30
+TICK_HZ = 60          # §50: the sim runs at the client's physics rate
 TICK_DT = 1.0 / TICK_HZ
 
 # Wall / teleport clamp radius (kept circular — a conservative bound for
@@ -1744,6 +1753,8 @@ class Player:
         # client-relayed gauges for the marshal dock (PLAN.md §16): fuel and
         # boost live in the client roster, the server only mirrors them
         "fuel", "boost",
+        # §50: HUD prompt mirrored from the sim's scene.huds[seat]['prompt']
+        "prompt",
     )
 
     def __init__(self, player_id: str, name: str, car: str, slot: int, ws,
@@ -1794,6 +1805,8 @@ class Player:
         # (px, py) -> (x, y) segment crosses the gate line from behind —
         # the gate interior, not a radius around the gate point
         self.px, self.py = self.x, self.y
+        # §50: HUD prompt mirrored from the sim's scene.huds[seat]['prompt']
+        self.prompt = ""
 
     def public(self):
         return {
@@ -1818,6 +1831,8 @@ class Player:
             "lap": self.lap,
             "fin": 1 if self.fin else 0,
             "ft": round(self.ft, 2),
+            # §50: HUD prompt mirrored from the sim's scene.huds[seat]['prompt']
+            "prompt": self.prompt,
         }
 
 
@@ -1831,6 +1846,14 @@ class Game:
         self.max_players = course.max_players
         self.players: dict[str, Player] = {}
         self.ai = []
+        # §50: the server is the sole simulation authority for player cars.
+        # Each room imports its own tools/sim.py module instance (unique name
+        # keyed by course id) so build_scene's global writes don't leak across
+        # rooms. The sim runs at TICK_HZ; clients send inputs (~60 Hz) and
+        # render interpolated snapshots — no local prediction.
+        self.simmod = self._load_sim(course.id)
+        self.sim_scene = None  # built in _init_sim_scene() on first join
+        self.sim_locals: dict[int, "simmod.Local"] = {}  # seat -> sim Local
         # copied from DEV_MODE by get_room when the room is built: enables
         # the {t:'aidev'} probe hook (see handle_aidev)
         self.dev = False
@@ -1923,6 +1946,157 @@ class Game:
         self.tag_hit: str | None = None
         self.tag_pair_cd: dict[str, float] = {}  # "a|b" -> swap cooldown expiry
 
+    # ------------------------------------------------------ §50 sim integration
+
+    def _load_sim(self, course_id: str):
+        """Import tools/sim.py as a room-local module. Each room gets its own
+        module instance so build_scene's global writes (STEER_SENS merge, scene
+        state) don't leak across rooms. The module has a __main__ guard so
+        importlib won't run the parity driver."""
+        sim_path = (BASE / "tools" / "sim.py").resolve()
+        mod_name = f"_sim_room_{course_id}"
+        spec = importlib.util.spec_from_file_location(mod_name, sim_path)
+        if spec is None or spec.loader is None:
+            raise RuntimeError(f"cannot load sim.py from {sim_path}")
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[mod_name] = mod
+        spec.loader.exec_module(mod)
+        return mod
+
+    def _build_sim_scene(self):
+        """Build the sim Scene from the course geometry. Called lazily on
+        first join so the room can spawn players immediately."""
+        sim = self.simmod
+        course = self.course
+        # geometry injection: match tools/simharness.mjs schema
+        geometry = {
+            "world_w": course.w,
+            "world_h": course.h,
+            "wall": course.wall,
+            "bands": [
+                [b[0], b[1], b[2], b[3], b[4] if len(b) > 4 else None,
+                 b[5] if len(b) > 5 else 0.0]
+                for b in course.band_full[:6]
+            ],
+            "ramps": [
+                [r[0], r[1], r[2]]
+                for r in course.ramps
+            ],
+            "buildings": [
+                [bld["x"], bld["y"], bld["w"], bld["h"],
+                 bld.get("label"), bld.get("key"),
+                 bld.get("refuel", False), bld.get("repair", False),
+                 bld.get("food", False)]
+                for bld in course.buildings
+            ],
+            "interact": {
+                k: [v["x"], v["y"], v["r"], v.get("label")]
+                for k, v in course.interact.items()
+            },
+            "parked": [
+                [p["x"], p["y"], p["rotation"], p["key"]]
+                for p in course.parked
+            ],
+            "basin": list(course.basin),
+            "posts": [
+                [x, y, GATE_POST_R]
+                for x, y in course.gate_posts
+            ],
+        }
+        # roster injection: null out boostRegen for cars that don't have it
+        # (roster.json has boulder=15, mosey=18; client omits → 25 s;
+        # sim None → 25 s)
+        roster = []
+        for spec in _ROSTER_MANIFEST:
+            entry = {
+                "key": spec["key"],
+                "name": spec["name"],
+                "maxSpeed": spec["maxSpeed"],
+                "accel": spec["accel"],
+                "grip": spec["grip"],
+                "turn": spec["turn"],
+                "fuelDrain": spec["fuelDrain"],
+                "damageMult": spec["damageMult"],
+                "sandSpeed": spec["sandSpeed"],
+                "sandGrip": spec["sandGrip"],
+                "ability": spec["ability"],
+                "boostRegen": spec.get("boostRegen"),  # None if absent
+            }
+            roster.append(entry)
+        # seats: one per potential player slot (max_players)
+        seats = [
+            {"seat": i, "carIndex": 0}
+            for i in range(self.max_players)
+        ]
+        data = {
+            "geometry": geometry,
+            "roster": roster,
+            "seats": seats,
+        }
+        scene = sim.build_scene(data)
+        # override sim defaults that the server must set each tick
+        scene.state["multiplayer"] = True
+        scene.huds = [{"prompt": ""}] * self.max_players
+        scene.modeInfo = None
+        scene.onlineCount = 0
+        return scene
+
+    def _init_sim_scene(self):
+        """Build the sim scene and set up the player→sim-Local map. Called
+        lazily on first join."""
+        if self.sim_scene is not None:
+            return
+        self.sim_scene = self._build_sim_scene()
+        # pre-create sim Locals for each potential seat (they'll be populated
+        # when players join)
+        for i in range(self.max_players):
+            loc = self.simmod.Local(i, self.sim_scene.roster)
+            # override spawn from course.spawns[slot] (sim Player() defaults
+            # to seat0 x=500/seat1 x=560, y=400; server uses course grid)
+            if i < len(self.course.grid):
+                gx, gy, gh = self.course.grid[i]
+                loc.player.x = gx
+                loc.player.y = gy
+                loc.player.heading = gh
+            loc.player.vx = 0.0
+            loc.player.vy = 0.0
+            self.sim_locals[i] = loc
+            self.sim_scene.locals.append(loc)
+
+    def _sync_player_to_sim(self, player: Player):
+        """Sync a Player's current state into its sim Local. Called when a
+        player joins or warps."""
+        self._init_sim_scene()
+        loc = self.sim_locals.get(player.slot)
+        if loc is None:
+            return
+        loc.player.x = player.x
+        loc.player.y = player.y
+        loc.player.heading = player.heading
+        loc.player.vx = player.vx
+        loc.player.vy = player.vy
+        loc.player.car = player.car
+        loc.player.current = self._sim_car_index(player.car)
+        # gauges: server owns fuel/damage PER-CAR (sim Car), boost PER-PLAYER
+        # (sim Local.player.boost) — mirror from Player for initial sync
+        sim_car = loc.roster[loc.player.current]
+        sim_car.fuel = player.fuel
+        sim_car.damage = player.dmg
+        loc.player.boost = player.boost
+
+    def _sim_car_index(self, car_key: str) -> int:
+        """Map a car key to its roster index."""
+        for i, spec in enumerate(self.sim_scene.roster):
+            if spec.key == car_key:
+                return i
+        return 0
+
+    def _get_sim_local(self, player: Player):
+        """Get the sim Local for a Player (None if not in sim)."""
+        if self.sim_scene is None:
+            return None
+        return self.sim_locals.get(player.slot)
+
     # ------------------------------------------------------ traffic pace (§35)
 
     def _ai_speed_scale(self) -> float:
@@ -1960,6 +2134,8 @@ class Game:
         player = Player(player_id, name, car, slot, ws, self.course)
         self.players[player_id] = player
         self.used_slots.add(slot)
+        # §50: sync the player's initial state to the sim
+        self._sync_player_to_sim(player)
         # mid-race joiner (§6.3): auto-marked arrived and handed a free grid
         # slot when one exists, so they simply flow into the running race
         if self.mode == "race" and self.stage_slots:
@@ -2051,11 +2227,28 @@ class Game:
 
     def snapshot(self):
         players = self.joined_players()
+        # §50: projectile rows from the sim's projectiles list
+        projectiles = []
+        if self.sim_scene is not None:
+            for proj in self.sim_scene.projectiles:
+                # map owner (sim Local) -> seat -> playerId for snapshot rows
+                owner_seat = proj.get("owner").seat if proj.get("owner") else None
+                owner_player = next((p for p in players if p.slot == owner_seat), None)
+                projectiles.append({
+                    "x": round(proj["x"], 1),
+                    "y": round(proj["y"], 1),
+                    "vx": round(proj["vx"], 1),
+                    "vy": round(proj["vy"], 1),
+                    "travelled": round(proj["travelled"], 1),
+                    "range": proj["range"],
+                    "owner": owner_player.id if owner_player else None,
+                })
         return {
             "t": "snap",
             "online": len(players),
             "players": [p.public() for p in players],
             "ai": self.ai_public(),
+            "projectiles": projectiles,
         }
 
     # ------------------------------------------------------------- messages
@@ -2904,6 +3097,64 @@ class Game:
         player.fuel = clamp(number(data.get("fu"), player.fuel), 0.0, 1.0)
         player.boost = clamp(number(data.get("bs"), player.boost), 0.0, 1.0)
 
+    async def handle_input(self, player: Player, data):
+        """§50: the client sends inputs (~60 Hz), the server drives sim.step
+        and mirrors the resulting state back. This method applies the input
+        message to the player's sim Local: holds → keys.set_virtual, presses
+        → keys.queue_press, analog axes → keys.analog, and injects the
+        per-seat HUD display fields (interactName/boostName/touch/swapRange).
+        """
+        if not player.joined or not isinstance(data, dict):
+            return
+        self._init_sim_scene()
+        loc = self.sim_locals.get(player.slot)
+        if loc is None:
+            return
+        keys = loc.keys
+        # holds: {action: bool} → set_virtual (rising edge queues press)
+        holds = data.get("holds")
+        if isinstance(holds, dict):
+            for action, down in holds.items():
+                if isinstance(action, str):
+                    keys.set_virtual(action, bool(down))
+        # presses: [action, ...] → queue_press (one-shot buffer)
+        presses = data.get("presses")
+        if isinstance(presses, list):
+            for action in presses:
+                if isinstance(action, str):
+                    keys.queue_press(action)
+        # analog axes: {throttle: float, steer: float} → keys.analog
+        axis = data.get("axis")
+        if isinstance(axis, dict):
+            throttle = number(axis.get("throttle"), 0.0)
+            steer = number(axis.get("steer"), 0.0)
+            keys.analog["throttleY"] = clamp(throttle, -1.0, 1.0)
+            keys.analog["steerX"] = clamp(steer, -1.0, 1.0)
+        # per-seat HUD display fields: injected from the input message so the
+        # ported prompt strings name the seat's actual keys
+        interact_name = data.get("interactName")
+        if isinstance(interact_name, str):
+            loc.interactName = interact_name
+        boost_name = data.get("boostName")
+        if isinstance(boost_name, str):
+            loc.boostName = boost_name
+        touch_mode = data.get("touch")
+        if isinstance(touch_mode, bool):
+            loc.touchMode = touch_mode
+        swap_range = data.get("swapRange")
+        if isinstance(swap_range, str):
+            loc.swapRange = swap_range
+        # steering sensitivity: client sends per-seat sens, server writes to
+        # simmod.STEER_SENS[str(seat)] (default 1.0)
+        sens = data.get("sens")
+        if sens is not None:
+            try:
+                sens_val = float(sens)
+                if 0.1 <= sens_val <= 3.0:
+                    self.simmod.STEER_SENS[str(player.slot)] = sens_val
+            except (TypeError, ValueError):
+                pass
+
     # ------------------------------------------------------------- AI
 
     def update_ai(self, dt: float, now: float):
@@ -3467,7 +3718,7 @@ class Game:
                 dy = second.y - first.y
                 if dx * dx + dy * dy >= 4 * CAR_REACH * CAR_REACH:
                     continue
-                mtv = _obb_mtv(
+                mtv = self.simmod.obb_mtv(
                     (first.x, first.y, first.heading, car_hw(first.car), car_hl(first.car)),
                     (second.x, second.y, second.heading, car_hw(second.car), car_hl(second.car)),
                 )
@@ -3562,20 +3813,45 @@ class Game:
                     await self.broadcast_crash(
                         cx, cy, closing, first.car, exclude={first.id, second.id}
                     )
+                    # §50: apply crash damage to sim cars (mirrors sim's
+                    # collide_locals: impactSpeed = max(|closing|, rel*0.35),
+                    # charger takes no damage, crash() handles cooldown/
+                    # i-frames/damageMult)
+                    first_loc = self._get_sim_local(first)
+                    second_loc = self._get_sim_local(second)
+                    if first_loc and second_loc:
+                        # relative velocity for impact speed calculation
+                        rel_vx = first.vx - second.vx
+                        rel_vy = first.vy - second.vy
+                        rel = math.hypot(rel_vx, rel_vy)
+                        impact_speed = max(closing, rel * 0.35)
+                        # crash both cars (charger takes no damage per design,
+                        # but crash() will check cooldown/i-frames anyway)
+                        if not first_charging:
+                            self.simmod.crash(self.sim_scene, first_loc, first_loc.player,
+                                             impact_speed, cx, cy, emit=False)
+                        if not second_charging:
+                            self.simmod.crash(self.sim_scene, second_loc, second_loc.player,
+                                             impact_speed, cx, cy, emit=False)
 
                 # Boulder spin-out (§6.6): a charging Boulder whips the other
-                # player. The struck client applies the spin locally — its
-                # heading override flows through the normal state sync, so
-                # everyone sees the spin. The per-pair cooldown keeps a
-                # sustained contact from re-firing every tick. Two charging
-                # Boulders plow through each other, so neither is spun.
+                # player. §50: the server applies the spin directly to the sim
+                # Local's player (no relay message — the sim's heading override
+                # flows through the normal snapshot sync). The per-pair cooldown
+                # keeps a sustained contact from re-firing every tick. Two
+                # charging Boulders plow through each other, so neither is spun.
                 if (first_charging or second_charging) and not (first_charging and second_charging) \
                         and now >= pair["spin"]:
                     pair["spin"] = now + 0.5
+                    # apply spin to the struck player's sim Local
                     if first_charging:
-                        await self.send(second.ws, {"t": "spin", "by": first.id})
+                        struck_loc = self._get_sim_local(second)
+                        if struck_loc:
+                            self.simmod.apply_spin(struck_loc.player, first.x, first.y)
                     if second_charging:
-                        await self.send(first.ws, {"t": "spin", "by": second.id})
+                        struck_loc = self._get_sim_local(first)
+                        if struck_loc:
+                            self.simmod.apply_spin(struck_loc.player, second.x, second.y)
 
         # player <-> AI
         for player in players:
@@ -3703,17 +3979,168 @@ class Game:
 
     # ------------------------------------------------------------- loop
 
+    def _mirror_sim_to_players(self):
+        """Mirror the sim state back to Player objects for snapshot/broadcast.
+        Called after sim.step() so the snapshot carries the sim's authoritative
+        state. Also mirrors carKey/abilityActive/flying back to Player for the
+        server's own logic (bestlap records, crash_car_key, _tick_tag,
+        PHASING_CARS, gust_sources)."""
+        if self.sim_scene is None:
+            return
+        sim = self.simmod
+        for seat, loc in self.sim_locals.items():
+            # find the Player with this slot
+            player = next((p for p in self.players.values() if p.slot == seat), None)
+            if player is None or not player.joined:
+                continue
+            # extract the sim state
+            state = sim.extract(loc)
+            # mirror position/velocity/heading
+            player.px, player.py = player.x, player.y
+            player.x = state["x"]
+            player.y = state["y"]
+            player.heading = state["heading"]
+            player.vx = state["vx"]
+            player.vy = state["vy"]
+            # mirror gauges (per-car fuel/damage, per-player boost)
+            sim_car = loc.roster[loc.player.current]
+            player.fuel = sim_car.fuel
+            player.dmg = sim_car.damage
+            player.boost = loc.player.boost
+            # mirror car key / ability / flying
+            player.car = sim_car.key
+            player.ab = loc.player.abilityActive > 0
+            player.fly = loc.player.flying or loc.player.rampFly
+            # mirror HUD prompt
+            if 0 <= seat < len(self.sim_scene.huds):
+                player.prompt = self.sim_scene.huds[seat].get("prompt", "")
+
     async def tick_once(self, now: float):
-        """One room's tick: AI + crash broadcasts + contacts + mode
-        arbitration + snapshot broadcast. Driven by rooms_tick_loop, which
-        runs every live room each tick."""
+        """One room's tick: §50 server-authoritative sim. The server drives
+        tools/sim.py in-process at TICK_HZ; clients send inputs (~60 Hz) and
+        render interpolated snapshots. Order: update_ai → sim.step → mirror →
+        drain events → resolve_contacts → sync back → update_mode → broadcast.
+        """
+        # §50: drive the sim if any players have joined
+        if self.sim_scene is not None and self.players:
+            # set onlineCount for fire_fountain_item's online>=2 checks
+            self.sim_scene.onlineCount = len(self.joined_players())
+            # drive the sim (contacts=False: the server runs its own seat-vs-seat
+            # pair loop in resolve_contacts instead)
+            self.simmod.step(self.sim_scene, TICK_DT, contacts=False)
+            # mirror sim state back to Player objects for snapshot/broadcast
+            self._mirror_sim_to_players()
+        # AI traffic (server-owned, unchanged)
         self.update_ai(TICK_DT, now)
+        # drain sim events: crash / blast / fountain / tow
+        await self._drain_sim_events()
+        # crash broadcasts (queued by resolve_contacts or sim events)
         for crash in self.crash_queue:
             await self.broadcast_crash(*crash)
         self.crash_queue.clear()
+        # seat-vs-seat + player-vs-AI contacts (server authority)
         await self.resolve_contacts(now)
+        # sync mutated rows' x/y/vx/vy back to sim (resolve_contacts may have
+        # applied spin/damage/impulse to sim cars)
+        self._sync_players_to_sim()
+        # mode arbitration (race/tag/dance staging, countdown, GO, laps)
         await self.update_mode(now)
+        # snapshot broadcast
         await self.broadcast()
+
+    async def _drain_sim_events(self):
+        """Drain the sim's event log and relay the old messages. Crash events
+        become broadcast_crash calls; blast events broadcast to all seats;
+        fountain events arbitrate the mode; tow events send a popup to the
+        seat that triggered them."""
+        if self.sim_scene is None:
+            return
+        for event in self.sim_scene.events:
+            etype = event.get("t")
+            if etype == "crash":
+                # relay the crash to bystanders (the seat itself gets FX from
+                # the snapshot's car state change)
+                seat = event.get("seat")
+                x, y = event.get("x", 0.0), event.get("y", 0.0)
+                impact = event.get("impact", 0.0)
+                # find the player with this seat
+                player = next((p for p in self.players.values()
+                               if p.slot == seat), None)
+                car_key = player.car if player else "car_comet"
+                # queue for broadcast (CRASH_RADIUS check in broadcast_crash)
+                self.crash_queue.append((x, y, impact, car_key))
+            elif etype == "blast":
+                # broadcast to ALL seats (FX + sound for everyone)
+                await self.broadcast_msg({
+                    "t": "blast",
+                    "x": round(event.get("x", 0.0), 1),
+                    "y": round(event.get("y", 0.0), 1),
+                    "seat": event.get("seat"),
+                })
+            elif etype == "fountain":
+                # arbitrate the mode (start race/tag, stop, restart, dance)
+                seat = event.get("seat")
+                action = event.get("action")
+                kind = event.get("kind")
+                player = next((p for p in self.players.values()
+                               if p.slot == seat), None)
+                if player is not None:
+                    await self._handle_fountain_action(player, action, kind)
+            elif etype == "tow":
+                # send a popup to the seat that triggered the tow
+                seat = event.get("seat")
+                player = next((p for p in self.players.values()
+                               if p.slot == seat), None)
+                if player is not None:
+                    await self.send(player.ws, {"t": "tow", "seat": seat})
+        self.sim_scene.events.clear()
+
+    async def _handle_fountain_action(self, player: Player, action: str, kind: str):
+        """Handle a fountain item fired by the sim. The sim's handle_fountain_menu
+        consumes car1-6 presses and emits the action; this arbitrates the mode
+        (start race/tag, stop, restart, dance) like the old handle_mode did."""
+        now = time.monotonic()
+        # the fountain menu's actions are: 'race', 'tag', 'dance', 'stop', 'restart'
+        # (the client queues car-key presses; the sim's handle_fountain_menu
+        # consumes them and emits the action)
+        if action == "race":
+            if self.mode is None:
+                await self._start_race(now)
+        elif action == "tag":
+            if self.mode is None:
+                await self._start_tag(now)
+        elif action == "dance":
+            if self.mode is None:
+                await self._start_dance(now)
+        elif action == "stop":
+            if self.mode is not None:
+                await self._end_mode(now)
+        elif action == "restart":
+            if self.mode is not None:
+                await self._restart_mode(now)
+
+    def _sync_players_to_sim(self):
+        """Sync Player objects' mutated state back to the sim. resolve_contacts
+        may have applied spin/damage/impulse to sim cars; this ensures the sim
+        and Player objects stay in sync for the next tick."""
+        if self.sim_scene is None:
+            return
+        for seat, loc in self.sim_locals.items():
+            player = next((p for p in self.players.values() if p.slot == seat), None)
+            if player is None or not player.joined:
+                continue
+            # sync position/velocity/heading (resolve_contacts may have applied
+            # spin/damage/impulse)
+            loc.player.x = player.x
+            loc.player.y = player.y
+            loc.player.heading = player.heading
+            loc.player.vx = player.vx
+            loc.player.vy = player.vy
+            # sync gauges (admin dock may have written fuel/damage/boost)
+            sim_car = loc.roster[loc.player.current]
+            sim_car.fuel = player.fuel
+            sim_car.damage = player.dmg
+            loc.player.boost = player.boost
 
 
 async def rooms_tick_loop():
@@ -4114,8 +4541,8 @@ async def websocket_handler(request):
                     continue
                 if isinstance(data, dict):
                     kind = data.get("t")
-                    if kind == "state":
-                        game.handle_state(player, data)
+                    if kind == "input":
+                        await game.handle_input(player, data)
                     elif kind == "mode":
                         await game.handle_mode(player, data)
                     elif kind == "blast":
