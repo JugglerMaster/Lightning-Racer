@@ -1754,6 +1754,11 @@ class Player:
         "fuel", "boost",
         # §50: HUD prompt mirrored from the sim's scene.huds[seat]['prompt']
         "prompt",
+        # §50: sim-mirrored HUD state for the owning client's local seat
+        # (speedometer + engine audio read speed/terrain; the fountain-menu
+        # panel opens from fm/fm_hint; the ability dial drains ac; boost
+        # flames trail while ba is up)
+        "speed", "terrain", "fm", "fm_hint", "ability_cd", "boost_active",
     )
 
     def __init__(self, player_id: str, name: str, car: str, slot: int, ws,
@@ -1794,6 +1799,13 @@ class Player:
         self.ft = 0.0         # finish time, seconds since GO
         self.arrived = False  # staging: reached the assigned slot
         self.last_gate_at = 0.0  # anti-teleport sanity between gate passes
+        # §50: sim-mirrored HUD state (see __slots__ comment)
+        self.speed = 0.0
+        self.terrain = "road"
+        self.fm = False
+        self.fm_hint = ""
+        self.ability_cd = 0.0
+        self.boost_active = False
         # §19 best laps: monotonic time the current lap began (set at GO),
         # completed lap times in ms this race, and the flag the results
         # panel's PB! marker reads (a record was set during this race)
@@ -1832,6 +1844,13 @@ class Player:
             "ft": round(self.ft, 2),
             # §50: HUD prompt mirrored from the sim's scene.huds[seat]['prompt']
             "prompt": self.prompt,
+            # §50: sim-mirrored HUD state for the owning client
+            "speed": round(self.speed, 1),
+            "terrain": self.terrain,
+            "fm": 1 if self.fm else 0,
+            "fm_hint": self.fm_hint,
+            "ac": round(self.ability_cd, 2),
+            "ba": 1 if self.boost_active else 0,
         }
 
 
@@ -2034,6 +2053,10 @@ class Game:
             "seats": seats,
         }
         scene = sim.build_scene(data)
+        # §50: the server keeps the roster SPECS (dicts) on the scene —
+        # Local() consumes them to build each seat's Car list, and
+        # _sim_car_index maps a car key to its seat index (spec['key'])
+        scene.roster = roster
         # override sim defaults that the server must set each tick
         scene.state["multiplayer"] = True
         scene.huds = [{"prompt": ""}] * self.max_players
@@ -2047,6 +2070,10 @@ class Game:
         if self.sim_scene is not None:
             return
         self.sim_scene = self._build_sim_scene()
+        # build_scene pre-created one Local per seat (carIndex 0, sim-default
+        # spawns); the server manages its own Locals below — drop the
+        # pre-made ones so the sim only ever steps the seats it owns
+        self.sim_scene.locals = []
         # pre-create sim Locals for each potential seat (they'll be populated
         # when players join)
         for i in range(self.max_players):
@@ -2081,10 +2108,14 @@ class Game:
         loc.player.vx = player.vx
         loc.player.vy = player.vy
         loc.player.car = player.car
-        loc.player.current = self._sim_car_index(player.car)
+        # §50: 'current' lives on the sim Local (Local.current) — that's the
+        # attribute update_player/trigger_ability read for the seat's car.
+        # Writing it on loc.player would be a stray attribute the sim never
+        # reads (every seat would silently simulate roster index 0).
+        loc.current = self._sim_car_index(player.car)
         # gauges: server owns fuel/damage PER-CAR (sim Car), boost PER-PLAYER
         # (sim Local.player.boost) — mirror from Player for initial sync
-        sim_car = loc.roster[loc.player.current]
+        sim_car = loc.roster[loc.current]
         sim_car.fuel = player.fuel
         sim_car.damage = player.dmg
         loc.player.boost = player.boost
@@ -2092,7 +2123,7 @@ class Game:
     def _sim_car_index(self, car_key: str) -> int:
         """Map a car key to its roster index."""
         for i, spec in enumerate(self.sim_scene.roster):
-            if spec.key == car_key:
+            if spec['key'] == car_key:
                 return i
         return 0
 
@@ -2113,7 +2144,7 @@ class Game:
         loc = self._get_sim_local(target)
         if loc is None:
             return
-        car = loc.roster[loc.player.current]
+        car = loc.roster[loc.current]
         if fuel is not None:
             car.fuel = fuel
         if damage is not None:
@@ -3980,7 +4011,7 @@ class Game:
             player.vx = state["vx"]
             player.vy = state["vy"]
             # mirror gauges (per-car fuel/damage, per-player boost)
-            sim_car = loc.roster[loc.player.current]
+            sim_car = loc.roster[loc.current]
             player.fuel = sim_car.fuel
             player.dmg = sim_car.damage
             player.boost = loc.player.boost
@@ -3995,6 +4026,13 @@ class Game:
             # mirror HUD prompt
             if 0 <= seat < len(self.sim_scene.huds):
                 player.prompt = self.sim_scene.huds[seat].get("prompt", "")
+            # §50: sim-mirrored HUD state for the owning client's HUD/audio
+            player.speed = loc.player.speed
+            player.terrain = loc.player.terrain
+            player.fm = loc.fmOpen
+            player.fm_hint = loc.fmHint
+            player.ability_cd = loc.player.abilityCd
+            player.boost_active = loc.player.boostActive
 
     async def tick_once(self, now: float):
         """One room's tick: §50 server-authoritative sim. The server drives
@@ -4137,7 +4175,7 @@ class Game:
             loc.player.vx = player.vx
             loc.player.vy = player.vy
             # sync gauges (admin dock may have written fuel/damage/boost)
-            sim_car = loc.roster[loc.player.current]
+            sim_car = loc.roster[loc.current]
             sim_car.fuel = player.fuel
             sim_car.damage = player.dmg
             loc.player.boost = player.boost

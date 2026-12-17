@@ -663,7 +663,17 @@ function bindFountainPanel(scene, el) {
     items[i].addEventListener('pointerdown', (e) => {
       e.preventDefault();
       const local = scene.locals.find((l) => l.fmOpen);
-      if (local) fireFountainItem(scene, local, i, scene.huds[local.seat]);
+      if (!local) return;
+      if (local.net && local.net.joined) {
+        // §50 online: the sim owns the menu and its gating — the tap queues
+        // the item key (car{i+1}) the number keys would press; the sim fires
+        // it (or refuses through fm_hint, mirrored onto the panel)
+        const queue = window.DustKeys && DustKeys.pressQueues
+          && DustKeys.pressQueues[local.seat];
+        if (queue) queue.add('car' + (i + 1));
+        return;
+      }
+      fireFountainItem(scene, local, i, scene.huds[local.seat]);
     });
   }
 }
@@ -716,7 +726,16 @@ function wrapAngleA(a) {
 //   speed to turn and a stopped car can't pivot, and residual orbit radius
 //   still depends on the car's turn rate and the player's steering-sensitivity
 //   slider. The pedals just hold the handbrake while the glide does the work.
+//
+// §50 online: the same driver degenerates to a PURE INPUT GENERATOR. The
+// server's sim moves the car (the snapshot interpolates it back) and marks
+// arrival itself at STAGE_ARRIVE_R = 30 px — so there is no magnet glide, no
+// in-place spin, no ghost phase-through (stage/countdown contacts are skipped
+// server-side) and never a handbrake hold. Only pursuit + distance-capped
+// throttle survive; the arrival ring is a little wider than the server's so
+// the car eases off before it overshoots the slot.
 const STAGE_DOCK_R = 55;
+const STAGE_ONLINE_STOP_R = 34;
 function updateStagingAI(scene, local, dt) {
   const target = local.stageTarget;
   if (!target) return;
@@ -724,6 +743,32 @@ function updateStagingAI(scene, local, dt) {
   const dx = target.x - player.container.x;
   const dy = target.y - player.container.y;
   const dist = Math.hypot(dx, dy);
+
+  if (local.net && local.net.joined) {
+    // pure input generator — every write below lands on the server through
+    // sendInput's aiCmd fold; nothing touches the container directly
+    if (dist <= STAGE_ONLINE_STOP_R) {
+      // parked on the slot: idle until GO (the server's countdown takes it
+      // from here)
+      local.aiCmd = { throttle: 0, steer: 0, handbrake: false, interact: false };
+      local.aiFull = true;
+      return;
+    }
+    const want = Math.atan2(dx, -dy);
+    const err = wrapAngleA(want - player.heading);
+    const sharp = Math.abs(err) > 0.85;
+    const speed = Math.abs(player.speed || 0);
+    // brake for the slot: cap the approach speed by the remaining distance
+    const cap = Phaser.Math.Clamp(dist * 2, 45, 260);
+    local.aiCmd = {
+      throttle: speed > cap ? -0.7 : (sharp && speed > 110 ? -0.5 : 1),
+      steer: Phaser.Math.Clamp(err * 2.4, -1, 1),
+      handbrake: false,
+      interact: false,
+    };
+    local.aiFull = true;
+    return;
+  }
 
   if (dist <= STAGE_DOCK_R) {
     player.ghost = false;
@@ -1058,8 +1103,8 @@ function handleInteractions(scene, local, dt) {
         hud.prompt = 'TAP CYCLE TO SWAP CARS - ' + interactName + ' TO REPAIR';
       } else {
         const swapKeys = carKeys.map((a) => prettyKeyName(binds[a].code)).join(' / ');
-        const swapRange = carKeys.length === 6 && carKeys[0] === 'Digit1'
-          && carKeys[5] === 'Digit6' ? '1-6' : swapKeys;
+        const swapRange = binds.car1.code === 'Digit1' && binds.car6.code === 'Digit6'
+          ? '1-6' : swapKeys;
         hud.prompt = 'PRESS ' + swapRange + ' TO SWAP CARS - '
           + interactName + ' TO REPAIR';
       }
@@ -1599,21 +1644,21 @@ class DustValleyScene extends Phaser.Scene {
         ? { online: info.online, max: info.max, connected: true }
         : (this.multiplayer ? { online: 0, max: info ? info.max : 10, connected: false } : null);
     });
-    net.on('bump', (msg) => this.onNetBump(seat, msg));
     net.on('hit', (msg) => this.onNetHit(seat, msg));
     net.on('crash', (msg) => this.onNetCrash(seat, msg));
-    // Boulder spin-out (§6.6): sent to the struck seat, so it's per-seat
-    net.on('spin', (msg) => this.onNetSpin(seat, msg));
-    // cannon blasts are world events: one shared handler, applied to every
-    // local seat by applyBlast(). The server's send_others excludes only the
-    // shooter's own connection, so in split-screen each blast reaches exactly
-    // one of the two connections — registering on both is safe. The gust (§7)
-    // has no relay: every client derives the wind corridor from the synced
-    // ab/car/heading state via updateGustWind in the update loop
-    net.on('blast', (msg) => this.onNetBlast(msg));
+    // §50: 'bump' and 'spin' are no longer consumed — the server's sim
+    // resolves every contact and the interpolated snapshot carries the
+    // outcome (the server still emits the messages; this client ignores
+    // them). Cannon blasts ARE consumed: the server broadcasts {x, y, seat}
+    // to every joined seat including the shooter, so in split-screen both
+    // connections would deliver the same blast — register on seat 0 only
+    // (same rule as snapshots). The gust (§7) has no relay: offline clients
+    // derive the wind corridor from the synced ab/car/heading state.
+    if (seat === 0) net.on('blast', (msg) => this.onNetBlast(msg));
     // cannon shells are cosmetic sync (§6.6): the shooter's sim owns the
     // flight and the burst; every other client just draws the shell in transit
-    net.on('shot', (msg) => this.onNetShot(msg));
+    // §50: no 'shot' relay any more — the server's snapshot carries the
+    // projectile rows and remote.js renders them for every seat
     // fountain mode events (§6.2–6.5): scene-wide state, one handler each —
     // seat 0's connection is canonical, both seats see the same broadcasts
     if (seat === 0) {
@@ -1673,45 +1718,26 @@ class DustValleyScene extends Phaser.Scene {
     const y = Number(msg.y);
     if (!Number.isFinite(x) || !Number.isFinite(y)) return;
     // A hidden tab has its physics loop paused (rAF stopped), but the
-    // WebSocket keeps delivering: applying blasts now would pile knockback
-    // impulses up unseen and launch the car the instant the tab wakes.
-    // Skip them — the car was frozen either way.
+    // WebSocket keeps delivering: skipping the FX now keeps the tab from
+    // bursting a pile of stale blasts the instant it wakes. The server's
+    // sim already resolved the blast — this handler is presentation only
+    // (§50: no applyBlast, no knockback; the car state comes from snapshots).
     if (document.hidden) return;
-    // the shooter already saw its own burst at detonate time — only emit the
-    // visual here for everyone else
-    const mine = this.locals.some((l) => l.net && l.net.playerId === msg.by);
-    if (!mine) blastBurstFx(this, x, y);
-    // §13: a remote blast booms too, placed like a relayed crash — the
-    // shooter's own boom already played at its detonate time
-    if (!mine && window.DustAudio && DustAudio.boom) {
+    // §50: the server broadcasts every blast to ALL joined seats including
+    // the shooter (registered on seat 0's connection only, so split-screen
+    // delivers it exactly once), so there is no "mine" gate any more —
+    // everyone, shooter included, gets the burst + boom here.
+    blastBurstFx(this, x, y);
+    // §13: placed like a relayed crash
+    if (window.DustAudio && DustAudio.boom) {
       const pos = this.panFor(x, y);
       if (pos) DustAudio.boom(pos);
     }
-    applyBlast(this, x, y, msg.by || null);
   }
 
-  // a remote shooter's cannon shell (§6.6): draw it in flight. Purely visual —
-  // the shooter's own client runs the real projectile and relays the blast
-  // when it lands, so this copy never hits anything and never detonates.
-  onNetShot(msg) {
-    const x = Number(msg && msg.x);
-    const y = Number(msg && msg.y);
-    const vx = Number(msg && msg.vx);
-    const vy = Number(msg && msg.vy);
-    if (!Number.isFinite(x) || !Number.isFinite(y)
-        || !Number.isFinite(vx) || !Number.isFinite(vy)) return;
-    if (document.hidden) return;
-    spawnVisualShell(this, x, y, vx, vy);
-    // §13: a remote cannon's fire crack — but never for a local seat's own
-    // shot: in split-screen seat 0's fire reaches seat 1's connection and
-    // spawnProjectile already played the crack on this machine. The visual
-    // shell still draws for both (seat 1's client never sims seat 0's shell).
-    const mine = this.locals.some((l) => l.net && l.net.playerId === msg.by);
-    if (!mine && window.DustAudio && DustAudio.crack) {
-      const pos = this.panFor(x, y);
-      if (pos) DustAudio.crack(pos);
-    }
-  }
+  // §50: the 'shot' relay is gone — the server's snapshot carries the
+  // projectile rows and remote.js renders them for every seat (crack
+  // included), so onNetShot has nothing left to do.
 
   // ------------------------------------------------- fountain mode state (§6.2–6.5)
 
@@ -2326,8 +2352,8 @@ class DustValleyScene extends Phaser.Scene {
     // the server drives AI in multiplayer; hide the local set
     for (const ai of this.traffic) ai.container.setVisible(false);
 
-    // both local seats are real players now: their ids never render as proxies
-    this.refreshSelfIds();
+    // §50: the remote manager derives the local-seat ids itself from
+    // scene.locals (each seat's net.playerId) — no id list to hand over
     this.remotes.applyWelcome(msg);
     // §19: adopt the server's best laps for this course — welcome is the only
     // source (the server is the timing authority; nothing is cached locally)
@@ -2396,35 +2422,6 @@ class DustValleyScene extends Phaser.Scene {
     this.showPopup((wasMultiplayer ? 'BACK ONLINE — ' : 'ONLINE — ') + String(msg.name || '').toUpperCase(), seat);
   }
 
-  refreshSelfIds() {
-    const ids = [];
-    for (const local of this.locals) {
-      if (local.net && local.net.playerId) ids.push(local.net.playerId);
-    }
-    this.remotes.setSelfIds(ids);
-  }
-
-  onNetBump(seat, msg) {
-    if (!this.multiplayer || !msg || typeof msg.x !== 'number') return;
-    const local = this.locals[seat];
-    if (!local) return;
-    const player = local.player;
-    const dx = msg.x - player.container.x;
-    const dy = msg.y - player.container.y;
-    // ignore stale corrections that would teleport the car
-    if (Math.hypot(dx, dy) < 90) {
-      player.container.x += dx * 0.7;
-      player.container.y += dy * 0.7;
-      // velocity belongs to the same contact: a bump reported far from the
-      // car is stale (the server saw the contact before our latest state
-      // arrived) and adopting its velocity would resurrect a speed the car
-      // has since lost — e.g. an AI hit at the spawn grid handed back
-      // seconds later, after a teleport left the area.
-      if (typeof msg.vx === 'number') player.vx = msg.vx;
-      if (typeof msg.vy === 'number') player.vy = msg.vy;
-    }
-  }
-
   onNetHit(seat, msg) {
     if (!this.multiplayer || !msg) return;
     const local = this.locals[seat];
@@ -2432,34 +2429,9 @@ class DustValleyScene extends Phaser.Scene {
     crash(this, local, local.player, msg.impact || 120, msg.x, msg.y);
   }
 
-  // Boulder spin-out (§6.6): the server tells the struck seat that a charging
-  // Boulder touched them. The victim spins locally; its heading override
-  // flows through the normal state sync so every other client sees the spin.
-  // collideLocals may have already applied the same spin for a seat-vs-seat
-  // hit — applySpin is idempotent, so re-applying just resets the timer.
-  onNetSpin(seat, msg) {
-    if (!this.multiplayer || !msg) return;
-    const local = this.locals[seat];
-    if (!local) return;
-    // shooter position: a local seat's car, else the remote proxy with that id
-    let sx = local.player.container.x;
-    let sy = local.player.container.y;
-    let found = false;
-    for (const l of this.locals) {
-      if (l.net && l.net.playerId === msg.by) {
-        sx = l.player.container.x;
-        sy = l.player.container.y;
-        found = true;
-        break;
-      }
-    }
-    if (!found && this.remotes && this.remotes.playerList) {
-      for (const p of this.remotes.playerList()) {
-        if (p.id === msg.by) { sx = p.x; sy = p.y; found = true; break; }
-      }
-    }
-    applySpin(local.player, sx, sy);
-  }
+  // §50: Boulder spin-out is resolved inside the server's sim (apply_spin);
+  // the interpolated snapshot heading carries the result, so onNetSpin is
+  // gone (the server still emits 'spin' — this client ignores it).
 
   // §13: stereo placement for world-positioned one-shots relative to seat 0 —
   // the same falloff as relayed crashes (radius 700, pan span ±380 px).
@@ -2526,7 +2498,6 @@ class DustValleyScene extends Phaser.Scene {
     this.multiplayer = false;
     this.state.multiplayer = false;
     this.remotes.clear();
-    this.remotes.setSelfIds([]);
     for (const ai of this.traffic) ai.container.setVisible(true);
     this.onlineInfo = [null, null];
     // the connection is gone, so any running fountain mode dies with it
@@ -3309,9 +3280,6 @@ class DustValleyScene extends Phaser.Scene {
     const simTotal = dt * steps;
 
     if (this.remotes) this.remotes.update(simTotal);
-    for (const local of this.locals) {
-      if (local.net) local.net.sendState(local.player, local.roster[local.current].key, local.roster[local.current]);
-    }
 
     if (this.state.mode === 'title') {
       DustKeys.clearPresses();
@@ -3329,9 +3297,36 @@ class DustValleyScene extends Phaser.Scene {
       if (this.goFlash > 0) this.goFlash = Math.max(0, this.goFlash - dt);
       // sustained gust wind (§7): every active Sparkle window — local seat or
       // remote proxy — pushes the cars this tab owns, before updatePlayer
-      // integrates their gk fields
-      updateGustWind(this, dt);
+      // integrates their gk fields. Offline only: online the server's sim
+      // owns the wind push, and the gk fields it writes are never mirrored
+      // back (they'd be dead weight fighting the snapshot render).
+      if (!this.multiplayer) updateGustWind(this, dt);
       for (const local of this.locals) {
+        if (local.net) {
+          // Online: the server's sim is the authority for the player car
+          // (§50) — no local physics, no contact passes, no projectile/gust
+          // motion. The client is input capture + renderer:
+          // - the staging convoy keeps driving (a pure input generator — the
+          //   car's motion comes from the server);
+          // - the assist driver (kid autopilot) folds its cmd into axis.steer
+          //   every frame;
+          // - snapshot state lands in the player container through the
+          //   interpolation remotes;
+          // - presentation (audio/particles/HUD) keeps running as-is.
+          if (local.staging && local.stageTarget) {
+            updateStagingAI(this, local, dt);
+          } else if (window.DustAutopilot && DustAutopilot.enabled(local.seat)) {
+            DustAutopilot.update(this, local, dt);
+          } else if (local.aiCmd) {
+            // no AI is driving this seat any more — wipe the stale command so
+            // sendInput's fold doesn't keep steering the car
+            local.aiCmd = null;
+            local.ai = null;
+            local.aiFull = false;
+          }
+          // presentation keeps running; the physics pass below is skipped
+          continue;
+        }
         // staging convoy driver (§6.3): the AI holds this seat's pedals until
         // GO, so it must run before the autopilot/clear block below — that
         // block would otherwise wipe its commands every frame
@@ -3349,10 +3344,19 @@ class DustValleyScene extends Phaser.Scene {
         }
         updatePlayer(this, local, dt);
       }
-      collideLocals(this, this.locals);
-      updateProjectiles(this, dt);
-      if (!this.multiplayer) updateTraffic(this, this.traffic, this.locals, dt);
-      for (const local of this.locals) handleInteractions(this, local, dt);
+      if (!this.multiplayer) {
+        collideLocals(this, this.locals);
+        updateProjectiles(this, dt);
+        updateTraffic(this, this.traffic, this.locals, dt);
+        for (const local of this.locals) handleInteractions(this, local, dt);
+      }
+    }
+
+    // §50: stream each seat's resolved input state to the server (~once per
+    // frame). After the substep loop so the staging/autopilot aiCmd fold is
+    // fresh; sendInput drains the press queue wholesale.
+    for (const local of this.locals) {
+      if (local.net && local.net.sendInput) local.net.sendInput(local);
     }
 
     // Presentation, once per frame: these read sim state and drive

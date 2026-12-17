@@ -1,7 +1,8 @@
 // js/net.js
-// Multiplayer connection: join overlay, cookies, state sync, reconnect.
-// The server owns AI traffic and dynamic contacts; each client just sends its
-// own car state and applies snapshots/corrections.
+// Multiplayer connection: join overlay, cookies, input streaming, reconnect.
+// §50: the server is the sole simulation authority for every car — each
+// client streams its seat's resolved input state (~60 Hz) and renders the
+// interpolated snapshots that come back. No local prediction, no corrections.
 //
 // Split-screen: one client per local seat. window.DustNet stays the seat-1
 // client for compatibility; window.DustNet2 is the seat-2 client. DustLocal
@@ -94,7 +95,6 @@ const DustNet = (() => {
       desiredName: 'Driver',
       desiredCar: 'car_comet',
       lastWelcome: null,
-      _lastSend: 0,
       _reconnectTimer: null,
       _full: false,
       _kicked: false,
@@ -207,18 +207,8 @@ const DustNet = (() => {
           emit('online', { online: net.online, max: net.max, connected: true });
           break;
         }
-        case 'bump': {
-          if (net.joined) emit('bump', msg);
-          break;
-        }
         case 'hit': {
           if (net.joined) emit('hit', msg);
-          break;
-        }
-        // Boulder spin-out (§6.6): the server relays this to the struck
-        // player when a charging Boulder touches them
-        case 'spin': {
-          if (net.joined) emit('spin', msg);
           break;
         }
         case 'crash': {
@@ -245,12 +235,6 @@ const DustNet = (() => {
         }
         case 'blast': {
           if (net.joined) emit('blast', msg);
-          break;
-        }
-        // cannon shell sync (§6.6): the server relays the shooter's launch
-        // state so every other client can draw the shell in flight
-        case 'shot': {
-          if (net.joined) emit('shot', msg);
           break;
         }
         case 'tagged': {
@@ -401,53 +385,102 @@ const DustNet = (() => {
       if (typeof id === 'string' && id) net.course = id;
     }
 
-    function sendState(player, carKey, rosterCar) {
+    // §50: stream this seat's resolved input state (~60 Hz) — the server is
+    // the sole simulation authority and this message is the only way its car
+    // moves. holds = binary actions, presses = the one-shot buffer (ability +
+    // car1..car6), axis = analog throttle/steer. The per-seat display fields
+    // (interactName/boostName/touch/swapRange/sens) let the ported prompt
+    // strings name the seat's actual keys.
+    //
+    // AI fold: the staging convoy and the assist driver write local.aiCmd /
+    // local.aiFull every frame. The offline sim folds them inside
+    // updatePlayer, but the server never sees an aiCmd — so the fold happens
+    // here, reproducing js/cars.js updatePlayer's semantics exactly:
+    // - steer: whenever aiCmd exists the AI's steer replaces the player's —
+    //   left/right holds are suppressed so the sim's `axis or holds` cannot
+    //   resurrect the player's steering on top of it;
+    // - throttle: aiFull replaces the pedals (the AI's value rides the axis,
+    //   up/down suppressed); otherwise the player's own axis/holds;
+    // - boost: suppressed while aiFull (kid mode / service errand);
+    // - handbrake: stays with the player — the sim ignores ai.handbrake, so
+    //   the autopilot's brake-before-overshoot intent is dropped online
+    //   (accepted);
+    // - interact: aiCmd.interact folds into the interact hold.
+    function sendInput(local) {
       if (!net.joined || !net.ws || net.ws.readyState !== WebSocket.OPEN) return;
-      const now = performance.now();
-      if (now - net._lastSend < 48) return;
-      net._lastSend = now;
-      const car = carKey && VALID_CARS.has(carKey) ? carKey : net.desiredCar;
-      net.desiredCar = car;
-      net.ws.send(JSON.stringify({
-        t: 'state',
-        x: Math.round(player.container.x * 10) / 10,
-        y: Math.round(player.container.y * 10) / 10,
-        heading: Math.round(player.heading * 1000) / 1000,
-        vx: Math.round(player.vx * 10) / 10,
-        vy: Math.round(player.vy * 10) / 10,
-        car,
-        // network particles (§5 of PLAN.md): skid flag + damage let other
-        // clients emit dust / skid marks / damage smoke for this car
-        sk: player.drifting ? 1 : 0,
-        dmg: rosterCar && Number.isFinite(rosterCar.damage)
-          ? Math.round(rosterCar.damage * 100) / 100 : 0,
-        // marshal dock gauges (§16 of PLAN.md): the roster is authoritative
-        // for fuel/boost, so the server mirrors them back in snapshots
-        fu: rosterCar && Number.isFinite(rosterCar.fuel)
-          ? Math.round(rosterCar.fuel * 100) / 100 : 1,
-        bs: rosterCar && Number.isFinite(rosterCar.boost)
-          ? Math.round(rosterCar.boost * 100) / 100 : 0,
-        // ability flag (§6.6): the server uses it for tag exemptions and
-        // blast rules; other clients use it for the glow
-        ab: player.abilityActive > 0 ? 1 : 0,
-        // airborne flag (§6.4 ramp launch + §9 flight): the server relays it
-        // to the other seats (visual flight arc + contact/tag/blast exemptions)
-        fly: player.flying ? 1 : 0,
-      }));
-    }
+      const keys = window.DustKeys;
+      if (!keys || !local) return;
+      const seat = local.seat;
+      const ai = local.aiCmd;
+      const aiFull = !!ai && !!local.aiFull;
 
-    // fire a cannon blast (§6.6): the server sanity-clamps the point and
-    // relays {t:'blast', x, y, by} to everyone
-    function sendBlast(x, y) {
-      // returns true only when the event actually went out — callers
-      // (detonate) fall back to a local blast when it didn't
-      if (!net.joined || !net.ws || net.ws.readyState !== WebSocket.OPEN) return false;
+      const holds = {};
+      for (const action of ['up', 'down', 'left', 'right', 'boost', 'handbrake']) {
+        holds[action] = keys.isDown(seat, action);
+      }
+      holds.interact = keys.isDown(seat, 'interact') || keys.isDown(seat, 'interactAlt')
+        || !!(ai && ai.interact);
+
+      let throttle = keys.axisValue(seat, 'throttleY')
+        || ((holds.up ? 1 : 0) - (holds.down ? 1 : 0));
+      let steer = keys.axisValue(seat, 'steerX')
+        || ((holds.right ? 1 : 0) - (holds.left ? 1 : 0));
+      if (aiFull) throttle = Number(ai.throttle) || 0;
+      if (ai) {
+        steer = Number(ai.steer) || 0;
+        holds.left = false;
+        holds.right = false;
+      }
+      if (aiFull) {
+        holds.up = false;
+        holds.down = false;
+        holds.boost = false;
+      }
+
+      // presses: drain the seat's queue wholesale — it carries 'ability' and
+      // car1..car6. The sim consumes 'ability' unconditionally every frame,
+      // so it must NEVER be consumed client-side online.
+      const presses = [];
+      const queue = keys.pressQueues && keys.pressQueues[seat];
+      if (queue) {
+        for (const action of queue) presses.push(action);
+        queue.clear();
+      }
+
+      // autopilot fountain pick (§6.2): aiCmd.fmAction carries an FM_LABELS
+      // entry when the AI driver stops at the plaza. Online the sim owns the
+      // menu, so the pick folds into the car key the number keys would press
+      // — the sim gates it, fires it, and refuses through fm_hint. One-shot:
+      // cleared after the fold so a stale pick can't re-queue every frame.
+      if (ai && ai.fmAction) {
+        const labels = typeof FM_LABELS !== 'undefined'
+          ? FM_LABELS : ['RACE', 'TAG', 'STOP', 'RESTART', 'DANCE'];
+        const idx = labels.indexOf(String(ai.fmAction).toUpperCase());
+        ai.fmAction = null;
+        if (idx >= 0) presses.push('car' + (idx + 1));
+      }
+
+      const binds = keys.bindsFor(seat);
+      const carKeys = ['car1', 'car2', 'car3', 'car4', 'car5', 'car6'];
+      const swapKeys = carKeys.map((a) => prettyKeyName(binds[a].code)).join(' / ');
       net.ws.send(JSON.stringify({
-        t: 'blast',
-        x: Math.round(x * 10) / 10,
-        y: Math.round(y * 10) / 10,
+        t: 'input',
+        holds,
+        presses,
+        axis: {
+          throttle: Phaser.Math.Clamp(throttle, -1, 1),
+          steer: Phaser.Math.Clamp(steer, -1, 1),
+        },
+        interactName: prettyKeyName(binds.interact.code),
+        boostName: prettyKeyName(binds.boost.code),
+        touch: document.documentElement.classList.contains('touch-mode'),
+        // compact '1-6' while the car keys sit on the default digits; a
+        // rebind sends the full pretty list instead (the sim splices this
+        // into the shop prompt)
+        swapRange: binds.car1.code === 'Digit1' && binds.car6.code === 'Digit6'
+          ? '1-6' : swapKeys,
+        sens: window.DustHandling ? DustHandling.steer(seat) : 1,
       }));
-      return true;
     }
 
     // raw send for the admin channel (§16) and probes — returns false when
@@ -460,21 +493,6 @@ const DustNet = (() => {
       } catch {
         return false;
       }
-    }
-
-    // fire a cannon shell (§6.6): the server clamps it near the shooter and
-    // relays {t:'shot', x, y, vx, vy, by} so every other client can draw the
-    // projectile in flight — the flight itself stays shooter-authoritative
-    function sendShot(x, y, vx, vy) {
-      if (!net.joined || !net.ws || net.ws.readyState !== WebSocket.OPEN) return false;
-      net.ws.send(JSON.stringify({
-        t: 'shot',
-        x: Math.round(x * 10) / 10,
-        y: Math.round(y * 10) / 10,
-        vx: Math.round(vx),
-        vy: Math.round(vy),
-      }));
-      return true;
     }
 
     // fountain menu (§6.2): ask the server to start / stop / restart a mode
@@ -494,9 +512,7 @@ const DustNet = (() => {
       connect,
       retry,
       reset,
-      sendState,
-      sendBlast,
-      sendShot,
+      sendInput,
       sendMode,
       sendRaw,
       setCar,

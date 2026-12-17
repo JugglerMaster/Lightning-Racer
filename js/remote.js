@@ -1,5 +1,9 @@
 // js/remote.js
-// Renders other players and the server-owned AI traffic.
+// Renders the world from server snapshots: remote players, server-owned AI
+// traffic, cannon shells — AND, since §50, every local seat's own car. The
+// server is the sole simulation authority: there is no local prediction, so
+// each seat's container is driven by its own snapshot row (interpolated like
+// any other car) and the HUD/audio state is mirrored off the row.
 // Snapshots arrive ~30x/second and are smoothed between updates.
 
 // Blaze's FLIGHT arc (§9) runs 3 s; the proxy copies the local car's ramp,
@@ -9,9 +13,10 @@ const FLIGHT_DUR = 3;
 function createRemoteManager(scene) {
   const players = new Map(); // id -> remote player entity
   const ai = new Map();      // id -> server AI entity
-  // ids that belong to a local seat on this PC (1P or 2P split-screen);
-  // those never render as proxies — the local car is drawn directly
-  const selfIds = new Set();
+  // §50: local seat ids are DERIVED from scene.locals (each seat's
+  // net.playerId) — a local seat's row never renders as a proxy; it drives
+  // that seat's own car container instead (see applyLocalPlayer)
+  const localRenders = new Map(); // playerId -> {local, x, y, heading, ...}
 
   const NAME_STYLE = {
     fontFamily: 'monospace',
@@ -27,11 +32,15 @@ function createRemoteManager(scene) {
     return a;
   }
 
-  function setSelfIds(ids) {
-    selfIds.clear();
-    for (const id of ids || []) {
-      if (id) selfIds.add(id);
+  // the local seat this snapshot id belongs to, if any (split-screen: both
+  // seats' rows ride seat 0's connection and both are driven from here)
+  function localSeatFor(id) {
+    const locals = scene.locals || [];
+    for (let i = 0; i < locals.length; i++) {
+      const l = locals[i];
+      if (l && l.net && l.net.playerId === id) return l;
     }
+    return null;
   }
 
   // ---------------------------------------------------------------- entities
@@ -106,6 +115,267 @@ function createRemoteManager(scene) {
     ai.delete(entity.id);
   }
 
+  // ---------------------------------------------------------------- local seats (§50)
+  // A local seat's snapshot row drives that seat's own car container: the
+  // same interpolation the proxies get, plus the presentation the offline
+  // updatePlayer used to own (ability tint, silk alpha, scoop/gust/wings,
+  // flight arc) and the HUD/audio mirrors (speed, terrain, gauges, prompt,
+  // fountain-menu state). Nothing here decides physics — it's a renderer.
+
+  function applyLocalPlayer(info, local, nx, ny) {
+    const id = info.id;
+    let lr = localRenders.get(id);
+    if (!lr) {
+      lr = {
+        id, local,
+        x: nx, y: ny, heading: Number(info.heading) || 0,
+        tx: nx, ty: ny, th: Number(info.heading) || 0,
+        sk: false, dmg: 0, ab: false, fly: false,
+        flightT: 0, snapTimer: 0,
+        // effect emission timers (playerEffects reads them off the row like
+        // a proxy's) — the local car gets the same skid dust / damage smoke
+        dustTimer: 0, skidTimer: 0, smokeTimer: 0,
+        // carEffects extras the proxy path doesn't own: exhaust puff and
+        // the out-of-fuel plume (damage smoke stays on smokeTimer)
+        puffTimer: 0, fuelSmokeTimer: 0,
+      };
+      localRenders.set(id, lr);
+    }
+
+    // a huge jump means a respawn/reconnect: snap instead of sliding
+    if (Math.hypot(nx - lr.x, ny - lr.y) > 400) {
+      lr.x = nx;
+      lr.y = ny;
+      lr.heading = Number(info.heading) || 0;
+      lr.snapTimer = 0.3; // no effect plume at the spawn point
+    }
+    lr.tx = nx;
+    lr.ty = ny;
+    lr.th = Number(info.heading) || 0;
+    lr.sk = !!info.sk;
+    lr.dmg = Number(info.dmg) || 0;
+
+    // ability edges: tint + fire sound, exactly the proxy path (Ridge's
+    // cannon is silent here — its fire crack comes from the shell row)
+    const abOn = !!info.ab;
+    if (abOn !== lr.ab) {
+      lr.ab = abOn;
+      if (abOn && window.DustAudio && lr.local.player && localSeatCarKey(local) !== 'car_ridge') {
+        const opts = abilityOpts(lr);
+        if (opts) {
+          const kind = localSeatCarKind(local);
+          if (kind === 'charge') DustAudio.rumble(opts);
+          else if (kind === 'silk') DustAudio.shimmer(opts);
+          else DustAudio.whoosh(opts);
+        }
+      }
+    }
+
+    // HUD / engine-audio mirrors: the speedometer, gauges, ability dial and
+    // engine tone all read the player/roster objects, and online they are
+    // only as fresh as the snapshot row
+    const p = local.player;
+    const car = local.roster[local.current];
+    p.speed = Number(info.speed) || 0;
+    if (typeof info.terrain === 'string') p.terrain = info.terrain;
+    p.drifting = !!info.sk;
+    p.boost = Number(info.bs) || 0;
+    p.boostActive = !!info.ba;
+    p.abilityCd = Number(info.ac) || 0;
+    p.abilityActive = abOn ? 0.1 : 0;
+    p.flying = !!info.fly;
+    if (car) {
+      if (Number.isFinite(info.fu)) car.fuel = info.fu;
+      if (Number.isFinite(info.dmg)) car.damage = info.dmg;
+    }
+
+    // car swap (§18): the sim's car choice rides the row (a car1–car6 press
+    // near the mechanic swaps it server-side) — keep the local index in sync
+    // so the HUD, gauges and engine sound read the right roster entry
+    const key = info.car || info.key;
+    if (key && car && key !== car.key) {
+      const idx = local.roster.findIndex((c) => c.key === key);
+      if (idx >= 0) {
+        switchCar(scene, local, idx);
+        // the touch CYCLE readout names the car this seat drives (§18) —
+        // keep it honest when the swap came from the server, not a local key
+        if (window.DustTouch && DustTouch.syncCycleLabel) DustTouch.syncCycleLabel();
+      }
+    }
+
+    // HUD prompt (§17): the sim owns the prompt string now (it names this
+    // seat's actual keys from the streamed input's display fields)
+    const hud = scene.huds && scene.huds[local.seat];
+    if (hud && typeof info.prompt === 'string' && hud.prompt !== info.prompt) {
+      hud.prompt = info.prompt;
+    }
+
+    // fountain menu (§6.2): the sim opens/closes it near the plaza and
+    // answers item taps itself — mirror the state so the touch panel shows
+    // (and its taps queue car-key presses; see touch.js/main.js)
+    const fmOpen = !!info.fm;
+    const fmHint = typeof info.fm_hint === 'string' ? info.fm_hint : '';
+    if (fmOpen !== !!local.fmOpen || fmHint !== (local.fmHint || '')) {
+      local.fmOpen = fmOpen;
+      local.fmHint = fmHint;
+      if (typeof renderFountainMenu === 'function') renderFountainMenu(scene);
+    }
+  }
+
+  function localSeatCarKey(local) {
+    const car = local.roster && local.roster[local.current];
+    return car ? car.key : '';
+  }
+
+  function localSeatCarKind(local) {
+    const car = local.roster && local.roster[local.current];
+    return car && car.ability ? car.ability.kind : '';
+  }
+
+  // presentation for one local seat, driven entirely by its snapshot row —
+  // the visuals cars.js updatePlayer used to own (tint/silk/scoop/gust/
+  // wings/flight arc/ground shadow), minus every physics side effect
+  function localVisuals(lr, dt) {
+    const local = lr.local;
+    const p = local.player;
+    const car = local.roster[local.current];
+    const kind = car && car.ability ? car.ability.kind : '';
+    const container = p.container;
+
+    // ability tint: the active ability's colour, a ramp launch's orange, or
+    // clean (the same precedence cars.js uses)
+    if (lr.ab && kind) {
+      p.sprite.setTint(kind === 'charge' ? 0xffd24a
+        : kind === 'gust' ? 0xd9b8ff
+          : kind === 'flight' ? 0xffb37a
+            : 0x9adcf0);
+    } else if (lr.fly) {
+      p.sprite.setTint(0xffb37a);
+    } else {
+      p.sprite.clearTint();
+    }
+
+    // SILK RIDE (§6.6/§25): the seat's own car keeps the softer 0.45 alpha
+    // (other seats see nothing at all)
+    container.setAlpha(lr.ab && kind === 'silk' ? 0.45 : 1);
+
+    // CHARGE scoop (§6.6): the fixed blade rides the nose only while charging
+    if (p.scoop) p.scoop.setVisible(lr.ab && kind === 'charge');
+
+    // GUST cloud line (§7): the baked cloud rides the nose while gusting
+    const gusting = lr.ab && kind === 'gust';
+    if (gusting) {
+      if (!p.gustCloud && scene.textures.exists('gust_cloud')) {
+        p.gustCloud = scene.add.image(0, -GUST_CLOUD_OFF, 'gust_cloud');
+        container.addAt(p.gustCloud, 1); // between shadow and sprite
+      }
+      if (p.gustCloud) {
+        p.gustCloud.setVisible(true);
+        p.gustCloud.setScale(
+          CAR_BASE_SCALE * (1 + Math.sin(scene.state.elapsed * 9) * 0.05), CAR_BASE_SCALE);
+        p.gustCloud.setAlpha(0.85);
+      }
+    } else if (p.gustCloud) {
+      p.gustCloud.setVisible(false);
+    }
+
+    // FLIGHT (§9 + §6.4): the row's fly bit runs this seat's own copy of the
+    // flight arc — flightT drives the same scale/shadow ramp cars.js uses
+    if (lr.fly) {
+      const blazeFlight = car && car.key === 'car_blaze' && lr.ab;
+      const dur = blazeFlight ? FLIGHT_DUR : RAMPS_FLY_DUR;
+      lr.flightT = Math.min(lr.flightT + dt, dur);
+      const t = lr.flightT;
+      const climb = Math.min(0.4, dur * 0.25);
+      const lift = t < climb ? t / climb
+        : t < dur - climb ? 1
+          : Math.max(0, (dur - t) / climb);
+      p.sprite.setScale(CAR_BASE_SCALE * (1 + 0.25 * lift));
+      if (blazeFlight) {
+        if (!p.wings && scene.textures.exists('blaze_wings')) {
+          p.wings = scene.add.image(0, 0, 'blaze_wings');
+          container.addAt(p.wings, 1); // between shadow and sprite
+        }
+        if (p.wings) {
+          p.wings.setVisible(true);
+          p.wings.setScale(
+            CAR_BASE_SCALE * (1 + Math.sin(t * 13) * 0.05), CAR_BASE_SCALE);
+        }
+      }
+      // the shadow detaches: fixed world-space offset, counter-rotated into
+      // the spinning container's local space, shrinking/fading with altitude
+      const th = container.rotation;
+      const cos = Math.cos(th), sin = Math.sin(th);
+      const wx = 1 + lift * 9;
+      const wy = 3 + lift * 13;
+      p.shadow.rotation = -th;
+      p.shadow.x = wx * cos + wy * sin;
+      p.shadow.y = -wx * sin + wy * cos;
+      p.shadow.setScale(1 - lift * 0.35);
+      p.shadow.setAlpha(0.20 * (1 - lift * 0.65));
+    } else {
+      lr.flightT = 0;
+      // back on the ground: snap home, contact shadow with the sun rake
+      if (p.sprite.scale !== CAR_BASE_SCALE || p.wings) {
+        p.sprite.setScale(CAR_BASE_SCALE);
+        if (p.wings) p.wings.setVisible(false);
+      }
+      const th = container.rotation;
+      const cos = Math.cos(th), sin = Math.sin(th);
+      const rake = window.DVFX && DVFX.enabled() ? 2 : 0;
+      const wx = 1 + SUN_RAKE.x * rake;
+      const wy = 3 + SUN_RAKE.y * rake;
+      p.shadow.rotation = -th;
+      p.shadow.x = wx * cos + wy * sin;
+      p.shadow.y = -wx * sin + wy * cos;
+      p.shadow.setScale(1);
+      p.shadow.setAlpha(0.2);
+    }
+
+    // Ground effects cars.js carEffects() owns offline but playerEffects()
+    // doesn't cover: sand plume, exhaust puffs, boost flames, out-of-fuel
+    // smoke — same rates/offsets, driven off the row mirrors (speed,
+    // terrain, boostActive, fuel) instead of local physics. Skid dust and
+    // damage smoke already arrive via playerEffects(lr) above.
+    const spd = p.speed || 0;
+    const bx = -Math.sin(lr.heading);
+    const by = Math.cos(lr.heading);
+    // sand dust — only when NOT already drifting (playerEffects emits the
+    // drift dust on the shared dustTimer)
+    if (!lr.sk && p.terrain === 'sand' && spd > 30 && scene.dust) {
+      lr.dustTimer -= dt;
+      if (lr.dustTimer <= 0) {
+        lr.dustTimer = 0.05;
+        scene.dust.emitParticleAt(lr.x + bx * 15, lr.y + by * 15, 1);
+      }
+    }
+    // §39 exhaust puff: faint grit off the tailpipe, idle-slow / speed-thin
+    lr.puffTimer -= dt;
+    if (!lr.fly && lr.puffTimer <= 0 && scene.exhaustPuff
+        && window.DVFX && DVFX.enabled()) {
+      lr.puffTimer = spd < 60 ? 0.2 : 0.085;
+      scene.exhaustPuff.emitParticleAt(
+        lr.x + bx * 16, lr.y + by * 16, spd < 60 ? 1 : 2);
+    }
+    // boost thruster flames: burst trailing behind the car, tinted to the
+    // car's own body colour — the row's ba bit drives them
+    if (p.boostActive && scene.flames && car) {
+      scene.flameFor(car.color).emitParticleAt(
+        lr.x + bx * 17, lr.y + by * 17, spd > 180 ? 2 : 1);
+    }
+    // out-of-fuel smoke: the plain plume carEffects lays while the tank is
+    // dry and the car moves (its own timer — damage smoke keeps smokeTimer)
+    if (car && car.fuel <= 0 && spd > 8 && scene.smoke) {
+      lr.fuelSmokeTimer -= dt;
+      if (lr.fuelSmokeTimer <= 0) {
+        lr.fuelSmokeTimer = 0.11;
+        scene.smoke.emitParticleAt(lr.x + bx * 15, lr.y + by * 15, 1);
+      }
+    }
+
+    if (lr.snapTimer > 0) lr.snapTimer -= dt;
+  }
+
   // ---------------------------------------------------------------- snapshot
   // §13: stereo placement for a remote car's ability sound — the same
   // falloff as relayed crashes (radius 700 around seat 0, pan span ±380 px).
@@ -136,10 +406,18 @@ function createRemoteManager(scene) {
   }
 
   function applyPlayer(info) {
-    if (!info || typeof info.id !== 'string' || selfIds.has(info.id)) return;
+    if (!info || typeof info.id !== 'string') return;
     const nx = Number(info.x);
     const ny = Number(info.y);
     if (!Number.isFinite(nx) || !Number.isFinite(ny)) return;
+
+    // §50: a local seat's row drives that seat's own car container — no
+    // proxy entity is created for it
+    const localSeat = localSeatFor(info.id);
+    if (localSeat) {
+      applyLocalPlayer(info, localSeat, nx, ny);
+      return;
+    }
 
     let entity = players.get(info.id);
     if (!entity) {
@@ -183,7 +461,8 @@ function createRemoteManager(scene) {
         if (entity.car === 'car_blaze') entity.flightT = 0;
         // §13: remote ability fire sounds, placed like crashes. Ridge's
         // cannon is deliberately silent here — its fire crack comes from
-        // the 'shot' relay (onNetShot), so the two never double up
+        // the shell rows in the snapshot (applyShots), so the two never
+        // double up
         if (window.DustAudio && entity.car !== 'car_ridge') {
           const opts = abilityOpts(entity);
           if (opts) {
@@ -275,17 +554,15 @@ function createRemoteManager(scene) {
     for (const info of list || []) {
       if (!info || typeof info.id !== 'string') continue;
       latest.set(info.id, info);
-      if (selfIds.has(info.id)) continue;
       seen.add(info.id);
+      // local seats route to their container wrapper inside applyPlayer
       applyPlayer(info);
     }
-    // never destroy a local seat's proxy-free id here — the snapshot loop
-    // only removes ids it has actually seen in this pass
     for (const [id, entity] of players) {
-      if (!seen.has(id) && !selfIds.has(id)) destroyPlayer(entity);
+      if (!seen.has(id)) destroyPlayer(entity);
     }
     for (const id of [...latest.keys()]) {
-      if (!seen.has(id) && !selfIds.has(id)) latest.delete(id);
+      if (!seen.has(id)) latest.delete(id);
     }
   }
 
@@ -366,6 +643,63 @@ function createRemoteManager(scene) {
         scene.damageSmoke.emitParticleAt(sx, sy, 1 + Math.round(t * 3));
       }
     }
+  }
+
+  // ---------------------------------------------------------------- shells (§50)
+  // The server's sim owns the real projectile (flight, hit test, burst);
+  // the snapshot carries the live rows and this tab only draws them. A row
+  // is a NEW shot when the owner's list grew or its travelled clock
+  // restarted (a previous shot expired or detonated) — each new row spawns
+  // a cosmetic shell that flies the synced path and fades at range/wall.
+  const shells = [];              // {img, x, y, vx, vy, travelled, range}
+  const shellState = new Map();   // ownerId -> {count, maxT}
+
+  function spawnShell(row) {
+    if (!scene.add) return;
+    const img = scene.add.circle(Number(row.x), Number(row.y), SHELL_R, 0xffa030).setDepth(9);
+    shells.push({
+      img,
+      x: Number(row.x), y: Number(row.y),
+      vx: Number(row.vx) || 0, vy: Number(row.vy) || 0,
+      travelled: 0, range: Number(row.range) || 240,
+    });
+    // §13: the firing crack — every seat hears it (the row includes the
+    // shooter's own shot), placed like a relayed crash
+    if (window.DustAudio && DustAudio.crack && scene.panFor) {
+      const pos = scene.panFor(row.x, row.y);
+      if (pos) DustAudio.crack(pos);
+    }
+  }
+
+  function applyShots(list) {
+    const byOwner = new Map();
+    for (const row of list || []) {
+      if (!row || !Number.isFinite(row.x) || !Number.isFinite(row.y)) continue;
+      const owner = row.owner || '';
+      if (!byOwner.has(owner)) byOwner.set(owner, []);
+      byOwner.get(owner).push(row);
+    }
+    for (const [owner, rows] of byOwner) {
+      const st = shellState.get(owner) || { count: 0, maxT: 0 };
+      rows.forEach((row, i) => {
+        const t = Number(row.travelled) || 0;
+        // new shot: the list grew past the last count, or the travelled
+        // clock restarted (the previous shot for this owner is gone)
+        if (i >= st.count || t < st.maxT - 1) spawnShell(row);
+        if (t > st.maxT) st.maxT = t;
+      });
+      st.count = rows.length;
+      shellState.set(owner, st);
+    }
+    for (const owner of [...shellState.keys()]) {
+      if (!byOwner.has(owner)) shellState.delete(owner);
+    }
+  }
+
+  function destroyShells() {
+    for (const sh of shells) sh.img.destroy();
+    shells.length = 0;
+    shellState.clear();
   }
 
   // ---------------------------------------------------------------- update
@@ -475,6 +809,48 @@ function createRemoteManager(scene) {
       entity.tag.y = entity.y - 26;
       if (entity.snapTimer > 0) entity.snapTimer -= dt;
       playerEffects(entity, dt);
+    }
+    // §50: local seats interpolate exactly like the proxies — the same k,
+    // the same snap threshold — and write straight into the seat's own car
+    // container (the offline physics path never runs online)
+    for (const lr of localRenders.values()) {
+      const dx = lr.tx - lr.x;
+      const dy = lr.ty - lr.y;
+      if (Math.hypot(dx, dy) > 400) {
+        lr.x = lr.tx;
+        lr.y = lr.ty;
+        lr.snapTimer = 0.3;
+      } else {
+        lr.x += dx * k;
+        lr.y += dy * k;
+      }
+      lr.heading += wrapAngle(lr.th - lr.heading) * k;
+      const p = lr.local.player;
+      p.container.x = lr.x;
+      p.container.y = lr.y;
+      p.container.rotation = lr.heading;
+      p.heading = lr.heading;
+      // the local car gets the same skid dust / tyre marks / damage smoke
+      // the proxies emit — the offline carEffects() never runs online
+      playerEffects(lr, dt);
+      localVisuals(lr, dt);
+    }
+    // cannon shells fly on their own copy of the synced path — the sim owns
+    // the real burst, and it reaches this tab as a 'blast' broadcast
+    const shellMin = WORLD.wall + 6;
+    for (let i = shells.length - 1; i >= 0; i--) {
+      const sh = shells[i];
+      sh.x += sh.vx * dt;
+      sh.y += sh.vy * dt;
+      sh.travelled += Math.hypot(sh.vx, sh.vy) * dt;
+      sh.img.setPosition(sh.x, sh.y);
+      if (scene.flames) scene.flames.emitParticleAt(sh.x, sh.y, 1);
+      if (sh.travelled >= sh.range
+          || sh.x < shellMin || sh.x > WORLD.width - shellMin
+          || sh.y < shellMin || sh.y > WORLD.height - shellMin) {
+        sh.img.destroy();
+        shells.splice(i, 1);
+      }
     }
     for (const entity of ai.values()) {
       step(entity, k);
@@ -592,6 +968,8 @@ function createRemoteManager(scene) {
   function clear() {
     for (const entity of [...players.values()]) destroyPlayer(entity);
     for (const entity of [...ai.values()]) destroyAi(entity);
+    destroyShells();
+    localRenders.clear();
   }
 
   function applyWelcome(msg) {
@@ -602,13 +980,13 @@ function createRemoteManager(scene) {
   function applySnapshot(msg) {
     syncPlayers(msg.players);
     syncAi(msg.ai);
+    applyShots(msg.projectiles);
   }
 
   return {
     update,
     applyWelcome,
     applySnapshot,
-    setSelfIds,
     playerDots,
     playerList,
     row: (id) => (id ? latest.get(id) || null : null),

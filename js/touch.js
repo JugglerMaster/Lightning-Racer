@@ -473,9 +473,11 @@ const DustTouch = (() => {
   // ---- CYCLE: one button replaces the six car buttons (§18). Each tap
   // advances to the next car in the roster (wrapping) through the same
   // switchCar path the number keys use — same shop gating (parked at the
-  // mechanic, speed <= 45), same popup / net setCar / engine sound. The label
+  // mechanic, speed <= 45), same popup / engine sound. The label
   // reads out the car this seat is driving, so the tap target doubles as the
-  // roster readout; keyboard swaps keep it honest via main.js. ----
+  // roster readout; keyboard swaps keep it honest via main.js.
+  // §50 online: the server's sim owns the swap — the tap queues the car key
+  // the number keys would press instead of switching locally. ----
 
   function cycleTap(seat) {
     const s = scene();
@@ -493,6 +495,15 @@ const DustTouch = (() => {
       return;
     }
     const next = (local.current + 1) % local.roster.length;
+    if (local.net && local.net.joined) {
+      // queue the car key for the target index (car{i} selects roster index
+      // i-1); the sim gates + switches, and the row's car field syncs
+      // local.current back through the remote manager
+      const queue = window.DustKeys && DustKeys.pressQueues
+        && DustKeys.pressQueues[local.seat];
+      if (queue) queue.add('car' + (next + 1));
+      return;
+    }
     if (!window.switchCar || !switchCar(s, local, next)) return;
     if (local.net) local.net.setCar(local.roster[next].key);
     if (s.showPopup) s.showPopup('NOW DRIVING ' + local.roster[next].name.toUpperCase(), seat);
