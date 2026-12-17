@@ -3612,6 +3612,92 @@ aim target, a brake floor or a recovery gate.
 
 ---
 
+## 50. Netcode rework: server-authoritative simulation `[ ]`
+
+The root problem behind the §47/§49 scar family is authority ambiguity:
+two simulations (JS client, Python server) each own a piece of the truth —
+the client simulates its own car and reports x/y/vx/vy/gauges at ~20 Hz,
+the server mirrors the report and owns AI + contacts — and every
+disagreement between the two becomes a visible bug (§47 velocity-cancel
+blinded the hit gate; §49 phantom closing read `vx = 0` for every remote).
+The rework ends the split: **the server is the sole simulation authority
+for every car**, and clients become input capture + renderer.
+
+### Settled design (grilled 2026-12-17, all 15 questions answered)
+
+- **Server-authoritative movement (option a).** The server owns ALL
+  motion, collisions, crashes, gauges (fuel/damage/boost) and abilities
+  (activation, cooldowns, effects) for players AND AI. Clients capture
+  input and render; their gauges are display-only mirrors.
+- **No prediction, no rollback, no reconciliation.** Clients stream the
+  full resolved input state every frame (~60 Hz); the server applies the
+  latest input per tick. "No prediction" is near status quo — today the
+  client simulates and the server mirrors; the change flips who simulates.
+- **60 Hz tick** (up from 30): `TICK_HZ = 60`.
+- **Pure interpolation for every car, local included.** No extrapolation
+  anywhere. The local seat's rendered car comes from the same snapshot
+  path remotes already use (easing toward the latest server state);
+  the server broadcasts native `vx`/`vy`, subsuming the §49 velocity
+  fixes (and obsoleting `aiTrackVehV` frame-diffing).
+- **Hard flip, straight to authority.** No transitional vx/vy stage, no
+  feature flag, no fallback: the online client-sim path is deleted in one
+  cut. The physics parity gate is the only safety net.
+- **Physics fidelity is a hard gate.** The full JS player physics
+  (drift, terrain grip, ramp flight, fuel/damage speed tax, knock gkx/gky,
+  phasing, boulder charge, cannon, gust, silk, nitro, flight) ports to
+  Python faithfully; `tools/check-parity.mjs` grows a trajectory-diff
+  mode (same recorded input stream, both sides, per-tick state compare)
+  and must be green before the flip lands.
+- **Assist behaviors stay client-side as input generators.** Kid
+  autopilot, assistant driver and the staging convoy keep producing
+  commands locally — they are streamed like key presses, never
+  simulated server-side.
+- **Offline is untouched.** The JS sim path remains the offline world's
+  authority; the two implementations never run together online.
+- **LAN-only, no threat model.** A trusted family LAN: the input protocol
+  is for consistency, not security (no anti-cheat, no rate policing
+  beyond existing sanity clamps).
+
+### What changes
+
+- **Protocol.** New `t: 'input'` message (throttle/steer/handbrake/boost/
+  ability + analog axes + aiCmd override + flags) replaces the ~20 Hz
+  `t: 'state'` send for online play; the server stores the latest input
+  per player and applies it on every tick. Snapshots gain native
+  `vx`/`vy`, full gauges, ability/phase/fly state and projectile rows;
+  `blast`/`shot` become server-emitted instead of client-relayed.
+- **Server world geometry.** `_course_ldtk()` additionally parses the
+  buildings layer and ramp angles; `Course` derives gate posts (mirror of
+  `gatePostsFor`). Parity diffs buildings/ramps/posts like the rest.
+- **Car stats are shared constants.** `tools/dump-car-roster.mjs` grows
+  the full physics stats (maxSpeed/accel/grip/turn/fuelDrain/damageMult/
+  sandSpeed/sandGrip/boostRegen/ability/half) — `npm run check:roster`
+  already fails on drift, so the manifest stays the single source.
+- **`sim.py`** — new module: the Python port of the player physics +
+  collision stack + gauges + abilities + interactions (refuel/repair/
+  food/tow are server-arbitrated now) + projectiles.
+- **Client.** `net.js` gains `sendInput`; `main.js` online mode drops
+  `updatePlayer`/`collideLocals`/`updateProjectiles`/`updateTraffic`/
+  `handleInteractions` for the sim (offline keeps them); `remote.js`
+  interpolation becomes the single rendering path for ALL cars;
+  `cars.js` loses its online-only branches (§47 local sliver push,
+  §49 velocity diffing) while the offline sim stays byte-identical.
+
+### Execution order
+
+1. Roster manifest: full physics stats → regenerate `roster.json`.
+2. Server geometry: buildings + ramp angles + derived gate posts,
+   parity-expanded.
+3. `sim.py` physics port, driven headlessly by a recorded input stream.
+4. Parity trajectory gate green on every registered course.
+5. Server integration: 60 Hz tick, `input` handling, snapshot expansion,
+   server-emitted events, marshal dock on server-owned gauges.
+6. Client hard flip: input streaming + interpolation-only rendering.
+7. Probe suite updated to the new protocol; two-tab flip probe; full
+   suite green.
+
+---
+
 ## Build order
 
 1. ~~**0.1 boost**~~ — done (verified: browser probes + user driving test)
