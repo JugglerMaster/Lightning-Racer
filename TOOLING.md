@@ -286,14 +286,18 @@ PATHEXT extension across all PATH dirs, so an installed gh.exe beats it)
 
 ## AI traffic debugging (no browser needed)
 
-`python tools/sim-ai.py <patrol|damaged|convoy> [seconds]` steps the real
-server `Game.update_ai` headless — no socket, no page — and reports the
-minimum pair distance between AI cars each 5 s plus a stacked-cluster flag
-(3+ cars within 60 px). Cars are 22x36 px and the separation floor is 42 px
-(`AI_RR`), so any sustained sub-42 px reading is the old "AI clump" bug
-shape. Exit code is 1 when >0.5% of frames overlap. Use it after touching
-`update_ai` (server.py) or `updateTraffic` (js/cars.js) — the two must stay
-in parity: same car-following curve, same separation.
+`python tools/sim-ai.py <patrol|damaged|convoy|fuelout> [seconds]` steps the
+real server `Game.update_ai` headless — no socket, no page — and watches for
+stacked clusters (3+ cars within 60 px) and sustained sub-42 px contact (cars
+are 22x36 px, separation floor 42 px, so any sustained reading is the old
+"AI clump" bug shape). `fuelout` spawns all four at fuel 0 staggered along
+the pump approach and adds service-queue telemetry (per-car errand span,
+phase jams, pump-zone crush, fuel starvation) — ping-34cafd's shape. Exit
+code 1 when any pair holds continuous contact > 0.5 s, is blocked behind a
+slower leader > 12 s, or (fuelout) a car goes unserved, starves below 0.10
+fuel for > 30 s, or jams a service phase. Use it after touching `update_ai`
+(server.py) or `updateTraffic` (js/cars.js) — the two must stay in parity:
+same car-following curve, same separation.
 
 ---
 

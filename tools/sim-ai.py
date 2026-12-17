@@ -17,6 +17,9 @@
 #   patrol   — four cars on their spawn ring (the reported bug's shape)
 #   damaged — all four at 50% damage: service errands + queue behaviour
 #   convoy   — all four spawned bunched on one road: does it self-resolve?
+#   fuelout  — all four at fuel 0 at once (ping-34cafd's shape): the pump
+#              queue under busy-hold errand logic — does it drain without
+#              starving anyone, jamming a phase, or grinding the pack?
 #
 # Exit code 1 when any pair stays inside the 42 px separation floor for more
 # than OVERLAP_PERSIST CONTINUOUS seconds, or blocked behind a slower leader
@@ -54,6 +57,26 @@ elif SCEN == "convoy":
     for a in g.ai:
         a["x"], a["y"], a["wp"] = 600.0, 400.0, ahead
     g.ai[0]["x"] = 400.0
+elif SCEN == "fuelout":
+    # ping-34cafd's shape: the pack runs dry together and converges on the
+    # one pump. Spawn the four staggered along the pump's approach segment
+    # (around the queue stand-off, facing the mouth) so all four pick the
+    # same errand within seconds and the busy-hold queue runs 3-4 deep —
+    # the stand-off hold, the one-car-at-a-time bay, and the exit merge all
+    # under load at once. Does it drain, or deadlock? Telemetry below
+    # watches for phase jams, crush, and fuel starvation.
+    ref = g.course.service.get("refuel")
+    mouth, queue = ref["mouth"], ref["queue"]
+    ax, ay = mouth[0] - queue[0], mouth[1] - queue[1]
+    alen = math.hypot(ax, ay) or 1.0
+    ax, ay = ax / alen, ay / alen           # unit vector queue -> mouth
+    px, py = -ay, ax                        # perpendicular (lane stagger)
+    for k, a in enumerate(g.ai):
+        back = 60.0 - k * 35.0              # 60/25/-10/-45 px vs stand-off
+        a["x"] = queue[0] - ax * back + px * (k - 1.5) * 18.0
+        a["y"] = queue[1] - ay * back + py * (k - 1.5) * 18.0
+        a["heading"] = math.atan2(ax, -ay)  # face down the approach
+        a["fuel"] = 0.05
 
 
 def min_pair():
@@ -116,6 +139,64 @@ def track_blocks():
                 block.get((ld["id"], fd["id"]), 0.0) + dt)
 
 
+# Fuelout telemetry (fuelout scenario): the three ping-34cafd symptoms —
+# cars stuck at fuel 0, grinding against each other near the pump, and a
+# queue that never drains. Measures per-car service latency, phase jams
+# (a phase held far longer than its work takes), and pump-zone crush.
+# Phase caps: refuel itself is <= 2 s (0.55/s over a <1 tank), the mouth
+# creep a few seconds, the merge yield at most AI_MERGE_MAX = 4 s —
+# anything past these caps is a jam, not a slow errand. to_mech is
+# excluded: the approach spans the map and its length tracks the spawn
+# distance, so a long to_mech is normal.
+PHASE_JAM_S = {"to_bay": 15.0, "dwell": 8.0, "exit": 20.0}
+FUEL_EMPTY_S = 30.0    # fuel < 0.10 for longer than this = starvation
+svc_start = {}    # car id -> elapsed s when the errand began
+svc_done = {}     # car id -> elapsed s when it rejoined patrol
+phase_worst = {}  # (car, phase) -> longest continuous stay in that phase
+_phase_cur = {}   # car id -> (phase, start)
+fuel_empty = {}   # car id -> seconds spent below 0.10 fuel
+crush_max = 0     # max cars simultaneously within 130 px of the bay
+_refuel_bay = None
+if SCEN == "fuelout":
+    _ref = g.course.service.get("refuel")
+    if _ref is None:
+        print("fuelout: this course has no refuel node — nothing to test")
+        sys.exit(0)
+    _refuel_bay = _ref["bay"]
+
+
+def _flush_phase(car_id):
+    cur = _phase_cur.pop(car_id, None)
+    if cur is not None and cur[0] in PHASE_JAM_S:
+        key = (car_id, cur[0])
+        phase_worst[key] = max(phase_worst.get(key, 0.0),
+                               (now - t0) - cur[1])
+
+
+def track_fuelout():
+    global crush_max
+    near = 0
+    for a in g.ai:
+        svc = a.get("service")
+        if svc is None:
+            if a["id"] in svc_start:
+                svc_done.setdefault(a["id"], now - t0)
+            _flush_phase(a["id"])
+        else:
+            svc_start.setdefault(a["id"], now - t0)
+            ph = svc["phase"]
+            cur = _phase_cur.get(a["id"])
+            if cur is None or cur[0] != ph:
+                _flush_phase(a["id"])
+                _phase_cur[a["id"]] = (ph, now - t0)
+        if a["fuel"] < 0.10:
+            fuel_empty[a["id"]] = fuel_empty.get(a["id"], 0.0) + dt
+        if math.hypot(a["x"] - _refuel_bay[0],
+                      a["y"] - _refuel_bay[1]) < 130:
+            near += 1
+    crush_max = max(crush_max, near)
+
+
 frames = 0
 overlap_frames = 0
 worst = 1e9
@@ -126,6 +207,8 @@ while now < end:
     now += dt
     g.update_ai(dt, now)
     track_blocks()
+    if SCEN == "fuelout":
+        track_fuelout()
     frames += 1
     mp = min_pair()
     worst = min(worst, mp)
@@ -165,6 +248,35 @@ for a in g.ai:
           f"wp={a['wp']} svc={a['service']['phase'] if a['service'] else None} "
           f"lane={a.get('laneTarget', 0):+.0f}")
 
+fuelout_fail = False
+if SCEN == "fuelout":
+    for car_id in list(_phase_cur):     # flush phases still running
+        _flush_phase(car_id)
+    print("\n  fuelout: pump queue health (all cars started at fuel 0.05)")
+    starve_worst = 0.0
+    for a in g.ai:
+        aid = a["id"]
+        s = svc_start.get(aid)
+        d = svc_done.get(aid)
+        span = "never served" if d is None else f"{d - s:.1f} s"
+        fe = fuel_empty.get(aid, 0.0)
+        starve_worst = max(starve_worst, fe)
+        jams = "; ".join(f"{ph} {secs:.1f} s"
+                         for (cid, ph), secs in sorted(phase_worst.items())
+                         if cid == aid) or "-"
+        print(f"    {aid}: errand {span}, fuel-empty {fe:.1f} s, "
+              f"phase jams: {jams}, final fuel {a['fuel']:.2f} "
+              f"dmg {a['damage']:.2f}")
+    unserved = [a["id"] for a in g.ai if a["id"] not in svc_done]
+    jam_fail = any(secs > PHASE_JAM_S[ph]
+                   for (_, ph), secs in phase_worst.items())
+    print(f"  pump crush: max {crush_max} cars within 130 px of the bay")
+    print(f"  unserved: {', '.join(unserved) or 'none'}")
+    fuelout_fail = bool(unserved or starve_worst > FUEL_EMPTY_S or jam_fail)
+    print(f"  verdict: {'FAIL' if fuelout_fail else 'ok'} "
+          f"(starve cap {FUEL_EMPTY_S:.0f} s, jam caps "
+          f"{PHASE_JAM_S}, crush {crush_max})")
+
 # Pass/fail — two symptoms, both per-pair:
 #   - sustained contact: a pair inside the 42 px floor for more than
 #     OVERLAP_PERSIST CONTINUOUS seconds is a stuck clump (the end state of
@@ -185,5 +297,5 @@ for (aid, bid), secs in sorted(contact_worst.items(),
                                key=lambda kv: -kv[1])[:3]:
     if secs > 0:
         print(f"    {bid} inside 42 px of {aid}: up to {secs:.2f} s")
-sys.exit(1 if (max_contact > OVERLAP_PERSIST or max_block > BLOCK_FAIL)
-         else 0)
+sys.exit(1 if (max_contact > OVERLAP_PERSIST or max_block > BLOCK_FAIL
+               or fuelout_fail) else 0)

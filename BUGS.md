@@ -182,4 +182,55 @@ Running list of known bugs and fix notes. Add new items at the top.
 
 ## Open
 
-(none)
+- **AI fuel-out pileup at the gas pump: queued cars lock into a 16-second
+  grind while an exiting car crawls through them** (reported via marshal
+  ping 2026-12-17 ping-34cafd "AI stuck — stuck hitting each other";
+  root cause verified 2026-12-17 with the new `tools/sim-ai.py fuelout`
+  scenario): all four AI ran dry at once and converged on the single pump.
+  The live room showed every car at fuel 0 — a2 mosey 0.08 and a3 ridge 0.12
+  stopped dead at the pump, a0 comet (dmg 0.96) and a1 boulder (dmg 0.83)
+  still coasting in at 52.8 / 32.9 px/s — a transient pileup that
+  self-healed. The headless repro (four cars staggered along the pump
+  approach at fuel 0.05, the clustered shape) turns the transient into a
+  measurable jam: **16.1 s of continuous contact** between two queued cars
+  at the stand-off (fail threshold 0.5 s), **16.3 s** of mutual block time
+  (a1↔a2 pressing each other, neither advancing), queued cars starving
+  below 0.10 fuel for up to **32.9 s**, and a car entering the bay at
+  ~100 px/s taking **0.24 collision damage** grinding through the cluster.
+  A distributed spawn (cars running dry across the map, arriving staggered)
+  drains the same queue cleanly — max contact 0.27 s — so the jam is
+  cluster-dependent, which is why it is intermittent in live play.
+  Mechanism: every queuer targets the SAME stand-off point and holds within
+  55 px of it with no spacing rule between them, so steering convergence
+  fights the 42 px MTV separation floor and settles into a grinding
+  equilibrium at ~32-38 px; the hold radius keeps them 130 px from the
+  mouth, so the d < 50 advance check never fires while busy; meanwhile the
+  exiting car's merge yield counts the held queuers as loop traffic (they
+  sit within ~130 px of the mouth, AI_MERGE_R) and crawls at the 12 % cap
+  through the same zone, extending the cluster until AI_MERGE_MAX = 4 s
+  forces the merge and the exit car physically pushes through. Note the
+  "clear of an exit's path" claim in `_queue_standoff` does not hold for the
+  exit route's ring leg — the exiting car passes right by the stand-off.
+  Fix direction: space queued cars along the approach instead of converging
+  on one point, and/or make queuers yield the stand-off zone to exiting
+  cars (and stop counting held queuers as merge-blocking loop traffic).
+  Mirror any change in trafficbrain.js / js/cars.js (parity rule).
+
+- **Marshal-ping triage queue** — the 2026-12-17 batch of 12 user-reported
+  pings. The ring is RAM-only (bounded per room) and the :8000 restart
+  wiped the live records, so this list is the surviving copy; triage from
+  the top (next up: ping-f3b6bb):
+  - **open** ping-f3b6bb — fountain menu missing
+  - **open** ping-952773 — slow acceleration
+  - **open** ping-2856a6 — cannon shoots through things
+  - **open** ping-f9201e — steering too slow
+  - **open** ping-c3f28a — Blaze wings missing when flying
+  - **open** ping-77c705 — phantom jump away from the spring pad
+  - **open** ping-fc8c66 — white lines over the off-ramp
+  - **open** ping-1bf5d9 — Motel sign off its building
+  - **open** ping-c91cc1 — Diner sign off its building
+  - **open** (id lost in the restart wipe) — one earlier ping from the same
+    batch; needs a re-ping to triage
+  - **root-caused** ping-34cafd — AI stuck / cars hitting each other (the
+    entry above; fix pending)
+  - **fixed** ping-1deb73 — invisible gate posts (8d6db1b)
