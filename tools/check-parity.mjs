@@ -19,6 +19,11 @@
 // physics simulates against: buildings, ramp angles, gate posts, services
 // interact points, parked cars and the fountain basin.
 //
+// Since §50 steps 3–4 it gates the physics itself: the real client sim
+// (tools/simharness.mjs) and the server's port (tools/sim.py) replay the same
+// recorded input stream through the fixture ladder and their trajectories
+// must agree within last-ulp noise — the gate the authority flip waits on.
+//
 // Exit code 1 when any check disagrees — including when either side silently
 // fell back to its built-in constants, which is the same drift shape.
 //
@@ -31,6 +36,7 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import vm from 'node:vm';
+import { runClientTrajectory, parseCourse, LADDER_COURSE } from './simharness.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 // §15 Phase 1: courses are registered in assets/courses/courses.json;
@@ -477,7 +483,105 @@ function compare({ parsed, geometry, applied, error }, server) {
   return results;
 }
 
-function main() {
+// ---------------------------------------------------------------- §50 physics
+// Server-authoritative parity (§50 steps 3–4). tools/simharness.mjs runs the
+// REAL client scripts in a vm through the fixture ladder — warps and set
+// commands pin every drill precondition and the recorded holds are the input
+// stream — and tools/sim.py, the server's physics port, replays the same
+// stream blind. The two trajectories must agree within last-ulp noise: JS
+// Math.exp and Python math.exp differ in the last ulp and the gap compounds
+// over the ladder, so positions/velocities get ~1 px, heading ~1e-3 rad,
+// gauges and timers ~1e-6. The authority flip (step 5+) waits on this row.
+const TRAJ_TICKS = 3000;
+const TRAJ_SEATS = [{ seat: 0, carIndex: 0 }, { seat: 1, carIndex: 0 }];
+// Tolerances are noise budgets, not physics slack: a real divergence shows up
+// as a whole-order-of-magnitude gap and localizes to the first tick that
+// breaks. Anything looser hides drift; anything tighter fails on representation
+// noise alone.
+const TRAJ_TOL = {
+  x: 1, y: 1, vx: 1, vy: 1, speed: 1, gkx: 1, gky: 1,
+  heading: 1e-3,
+  fuel: 1e-6, damage: 1e-6, boost: 1e-6, abilityCd: 1e-6, abilityActive: 1e-6,
+  rampFly: 1e-6, rampCd: 1e-6, crashCooldown: 1e-6, chargeGrace: 1e-6,
+  startGrace: 1e-6, spin: 1e-6, towTimer: 1e-6,
+};
+const TRAJ_EXACT = ['terrain', 'current', 'carKey', 'boostActive', 'flying',
+  'ghost', 'drifting', 'sliding', 'fmOpen'];
+const fmtNum = (n) => (typeof n === 'number' ? String(Math.round(n * 1e6) / 1e6) : show(n));
+
+async function trajectoryParity() {
+  const name = 'physics';
+  const summary = `${TRAJ_TICKS} ticks × ${TRAJ_SEATS.length} seats — client sim vs tools/sim.py`;
+  if (entry.id !== LADDER_COURSE) {
+    return {
+      name, skipped: true, problems: [],
+      summary: `skipped — the fixture ladder targets ${LADDER_COURSE}`,
+    };
+  }
+  const problems = [];
+  let hidden = 0;
+  const add = (msg) => {
+    if (problems.length < 20) problems.push(msg);
+    else hidden += 1;
+  };
+  const cmpRow = (tag, a, b) => {
+    for (const f of TRAJ_EXACT) {
+      if (a[f] !== b[f]) add(`${tag} ${f}: client ${fmtNum(a[f])} vs python ${fmtNum(b[f])}`);
+    }
+    for (const [f, tol] of Object.entries(TRAJ_TOL)) {
+      const d = Math.abs(a[f] - b[f]);
+      if (!(d <= tol)) add(`${tag} ${f}: client ${fmtNum(a[f])} vs python ${fmtNum(b[f])} (d ${fmtNum(d)})`);
+    }
+  };
+
+  let run;
+  try {
+    run = await runClientTrajectory({
+      course: parseCourse(COURSE), seats: TRAJ_SEATS, seed: 7, ticks: TRAJ_TICKS,
+    });
+  } catch (err) {
+    add(`simharness failed: ${err.message}`);
+    return { name, problems, hidden, summary: 'the harness failed to run' };
+  }
+  let sim;
+  try {
+    const input = {
+      geometry: run.geometry, roster: run.roster, frames: run.frames,
+      sets: run.sets, warps: run.warps, seats: TRAJ_SEATS, ticks: TRAJ_TICKS,
+    };
+    const out = execFileSync('python', [path.join(ROOT, 'tools', 'sim.py')],
+      { input: JSON.stringify(input), maxBuffer: 128 * 1024 * 1024 });
+    sim = JSON.parse(out.toString());
+  } catch (err) {
+    const detail = [err.stdout, err.stderr].filter(Boolean).join('\n').trim() || err.message;
+    for (const line of detail.split('\n').slice(0, 5)) add(`tools/sim.py failed: ${line}`);
+    return { name, problems, hidden, summary: 'sim.py failed to run' };
+  }
+
+  if (run.initialState.length !== sim.initialState.length) {
+    add(`initialState: client ${run.initialState.length} seats vs python ${sim.initialState.length}`);
+  }
+  run.initialState.forEach((row, i) => {
+    if (sim.initialState[i]) cmpRow(`initial s${i}`, row, sim.initialState[i]);
+  });
+  if (run.trajectory.length !== sim.trajectory.length) {
+    add(`trajectory length: client ${run.trajectory.length} ticks vs python ${sim.trajectory.length}`);
+  }
+  const n = Math.min(run.trajectory.length, sim.trajectory.length);
+  for (let t = 0; t < n; t++) {
+    const a = run.trajectory[t], b = sim.trajectory[t];
+    if (a.tick !== b.tick) add(`t${t}: tick ${a.tick} vs python ${b.tick}`);
+    if (a.projectiles !== b.projectiles) {
+      add(`t${t} projectiles: client ${a.projectiles} vs python ${b.projectiles}`);
+    }
+    for (let s = 0; s < a.seats.length; s++) {
+      if (b.seats[s]) cmpRow(`t${t} s${s}`, a.seats[s], b.seats[s]);
+    }
+  }
+  return { name, problems, hidden, summary };
+}
+
+async function main() {
   let json;
   try {
     json = JSON.parse(read(COURSE));
@@ -506,14 +610,18 @@ function main() {
   }
 
   const results = compare(client, server);
+  results.push(await trajectoryParity());
   const failed = results.filter((r) => r.problems.length);
   console.log(`course parity — ${entry.id} (${COURSE})`);
   console.log('  client   js/ldtk.js DustLdk.parse -> js/world.js applyCourse -> world()');
   console.log('  server   server.py Course (tools/dump-course-state.py)');
+  console.log('  physics  tools/simharness.mjs (client sim) vs tools/sim.py (server port)');
   console.log('');
   for (const r of results) {
-    console.log(`  ${r.problems.length ? 'FAIL' : 'ok  '}  ${r.name.padEnd(9)} ${r.summary}`);
+    const mark = r.skipped ? 'skip' : (r.problems.length ? 'FAIL' : 'ok  ');
+    console.log(`  ${mark}  ${r.name.padEnd(9)} ${r.summary}`);
     for (const p of r.problems) console.log(`          - ${p}`);
+    if (r.hidden) console.log(`          - … and ${r.hidden} more mismatches`);
   }
   console.log('');
   if (failed.length) {
@@ -522,7 +630,10 @@ function main() {
     console.log('parser tolerance) and re-run: npm run check:course');
     process.exitCode = 1;
   } else {
-    console.log(`course parity OK: client and server agree on all ${results.length} checks.`);
+    const checked = results.filter((r) => !r.skipped).length;
+    const skipped = results.length - checked;
+    console.log(`course parity OK: client and server agree on all ${checked} checks` +
+      (skipped ? ` (${skipped} skipped).` : '.'));
   }
 }
 
