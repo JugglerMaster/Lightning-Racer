@@ -2,10 +2,11 @@
 # The server half of tools/check-parity.mjs: import the real server.py (with
 # its real Course parse of the course file) and print the course geometry it
 # ended up using as one JSON object — gates, the derived road-graph loop +
-# route tables, world size/wall, road bands, AI defs, fountain — plus which
-# of those came from the file and which are the built-in fallbacks
-# (source: false). Import-time "[course]" chatter is swallowed so stdout
-# stays pure JSON.
+# route tables, world size/wall, road bands, AI defs, ramps (with angles),
+# buildings, services interact points, parked cars, the fountain basin and
+# the derived gantry posts — plus which of those came from the file and which
+# are the built-in fallbacks (source: false). Import-time "[course]" chatter
+# is swallowed so stdout stays pure JSON.
 #
 # Usage:  python tools/dump-course-state.py [--course <id>]
 import argparse
@@ -110,8 +111,38 @@ print(json.dumps({
     # toBand() — check-parity diffs them against the client's band objects
     "band_meta": [[b[6], b[7]] for b in course.band_full],
     "ai_defs": course.ai_defs,
+    # (x, y, angle) triples: the §50 physics port launches/lands off them
     "ramps": course.ramps,
     "fountain": list(course.fountain),
+    # §50 server-side geometry for the player physics. Buildings and parked
+    # cars are sorted by (x, y) so check-parity compares them as multisets —
+    # both sides parse in file order and sort stably, so same-(x, y) ties keep
+    # file order on both sides and a reorder can't mask a missing/duplicated
+    # box. The interact points are the services layer keyed by kind (gas /
+    # mechanic / burger / fountain); basin is the misc layer's Fountain bowl
+    # (the collision target, NOT the fountain plaza gate above); posts are
+    # the derived gantry posts in line order.
+    "buildings": sorted(
+        [
+            [b["x"], b["y"], b["w"], b["h"], b["label"], b["key"],
+             b["refuel"], b["repair"], b["food"]]
+            for b in course.buildings
+        ],
+        key=lambda b: (b[0], b[1]),
+    ),
+    "interact": {
+        kind: [s["x"], s["y"], s["r"], s["label"]]
+        for kind, s in course.interact.items()
+    },
+    "parked": sorted(
+        [
+            [p["x"], p["y"], p["rotation"], p["key"]]
+            for p in course.parked
+        ],
+        key=lambda p: (p[0], p[1]),
+    ),
+    "basin": list(course.basin),
+    "posts": [list(p) for p in course.gate_posts],
     # false = that piece is the built-in fallback, not the parsed file
     "source": course.source,
 }))

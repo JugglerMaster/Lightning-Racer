@@ -35,6 +35,16 @@ function loadRoster() {
 
 const { ROSTER, CAR_HALF, CAR_HALF_DEFAULT } = loadRoster();
 
+// §50: the server simulates player physics too, so the manifest carries the
+// full physics stat block — not just the fuel/ability/half bits the relay
+// era needed. Every field maps 1:1 onto the ROSTER entry (no derivation):
+// a typo'd stat fails `npm run check:roster` here instead of diverging in
+// a sim run.
+const PHYS_KEYS = [
+  'maxSpeed', 'accel', 'grip', 'turn', 'fuelDrain', 'damageMult',
+  'sandSpeed', 'sandGrip',
+];
+
 const seen = new Set();
 const cars = ROSTER.map((c) => {
   if (!/^car_[a-z0-9_]+$/.test(c.key)) {
@@ -42,13 +52,28 @@ const cars = ROSTER.map((c) => {
   }
   if (seen.has(c.key)) throw new Error(`ROSTER has a duplicate key ${c.key}`);
   seen.add(c.key);
-  return {
+  const entry = {
     key: c.key,
     name: c.name,
-    fuelDrain: c.fuelDrain,
     abilityKind: c.ability ? c.ability.kind : null,
     half: CAR_HALF[c.key] || CAR_HALF_DEFAULT,
   };
+  for (const k of PHYS_KEYS) {
+    const v = c[k];
+    if (!Number.isFinite(v)) {
+      throw new Error(`ROSTER entry ${c.key} is missing finite physics stat ${k}`);
+    }
+    entry[k] = v;
+  }
+  // boostRegen is optional in the roster (the default lives in js/cars.js);
+  // carry it only when set so the server applies its own default
+  if (Number.isFinite(c.boostRegen)) entry.boostRegen = c.boostRegen;
+  if (c.ability) {
+    const a = c.ability;
+    entry.ability = { kind: a.kind, cd: a.cd };
+    if (Number.isFinite(a.dur)) entry.ability.dur = a.dur;
+  }
+  return entry;
 });
 
 const text = JSON.stringify({

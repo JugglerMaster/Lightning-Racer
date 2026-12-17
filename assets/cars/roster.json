@@ -4,61 +4,132 @@
     {
       "key": "car_comet",
       "name": "Comet",
-      "fuelDrain": 0.007,
       "abilityKind": "nitro",
       "half": {
         "hw": 11,
         "hl": 18
+      },
+      "maxSpeed": 350,
+      "accel": 300,
+      "grip": 7.5,
+      "turn": 3.3,
+      "fuelDrain": 0.007,
+      "damageMult": 1.25,
+      "sandSpeed": 0.55,
+      "sandGrip": 0.42,
+      "ability": {
+        "kind": "nitro",
+        "cd": 6
       }
     },
     {
       "key": "car_boulder",
       "name": "Boulder",
-      "fuelDrain": 0.0085,
       "abilityKind": "charge",
       "half": {
         "hw": 11,
         "hl": 18
+      },
+      "maxSpeed": 300,
+      "accel": 200,
+      "grip": 10,
+      "turn": 2.3,
+      "fuelDrain": 0.0085,
+      "damageMult": 0.5,
+      "sandSpeed": 0.68,
+      "sandGrip": 0.62,
+      "boostRegen": 15,
+      "ability": {
+        "kind": "charge",
+        "cd": 7,
+        "dur": 1
       }
     },
     {
       "key": "car_mosey",
       "name": "Mosey",
-      "fuelDrain": 0.0035,
       "abilityKind": "silk",
       "half": {
         "hw": 11,
         "hl": 18
+      },
+      "maxSpeed": 325,
+      "accel": 245,
+      "grip": 9,
+      "turn": 2.7,
+      "fuelDrain": 0.0035,
+      "damageMult": 1,
+      "sandSpeed": 0.6,
+      "sandGrip": 0.5,
+      "boostRegen": 18,
+      "ability": {
+        "kind": "silk",
+        "cd": 8,
+        "dur": 5
       }
     },
     {
       "key": "car_ridge",
       "name": "Ridge",
-      "fuelDrain": 0.0052,
       "abilityKind": "cannon",
       "half": {
         "hw": 11,
         "hl": 18
+      },
+      "maxSpeed": 330,
+      "accel": 250,
+      "grip": 8,
+      "turn": 2.9,
+      "fuelDrain": 0.0052,
+      "damageMult": 0.8,
+      "sandSpeed": 0.95,
+      "sandGrip": 0.95,
+      "ability": {
+        "kind": "cannon",
+        "cd": 6
       }
     },
     {
       "key": "car_sparkle",
       "name": "Sparkle",
-      "fuelDrain": 0.0065,
       "abilityKind": "gust",
       "half": {
         "hw": 11,
         "hl": 18
+      },
+      "maxSpeed": 350,
+      "accel": 290,
+      "grip": 8.5,
+      "turn": 3,
+      "fuelDrain": 0.0065,
+      "damageMult": 1.1,
+      "sandSpeed": 0.55,
+      "sandGrip": 0.45,
+      "ability": {
+        "kind": "gust",
+        "cd": 6
       }
     },
     {
       "key": "car_blaze",
       "name": "Blaze",
-      "fuelDrain": 0.0058,
       "abilityKind": "flight",
       "half": {
         "hw": 5.5,
         "hl": 18
+      },
+      "maxSpeed": 330,
+      "accel": 270,
+      "grip": 7,
+      "turn": 3.1,
+      "fuelDrain": 0.0058,
+      "damageMult": 0.95,
+      "sandSpeed": 0.6,
+      "sandGrip": 0.48,
+      "ability": {
+        "kind": "flight",
+        "cd": 7,
+        "dur": 3
       }
     }
   ]

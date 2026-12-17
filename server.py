@@ -152,6 +152,17 @@ CRASH_RADIUS = 650
 # ---- fountain plaza modes (§6 of PLAN.md) ----
 # Fallback plaza gate; a course file's services layer overrides it when present.
 FOUNTAIN_X, FOUNTAIN_Y, FOUNTAIN_R = 1600, 1200, 130
+# Fallback basin for the misc layer's Fountain entity — the r 45 bowl cars
+# bounce off (js/world.js FOUNTAIN, js/cars.js collideFountain), NOT the
+# plaza gate FOUNTAIN_R above (the mode menu's INTERACT radius). A course
+# file's misc Fountain overrides it when present.
+FOUNTAIN_BASIN_R = 45
+# Gantry posts (§6.4 rework): one solid square post per gate-line endpoint,
+# pushed radially outward from the ring's centre by its own half-size so the
+# inner face meets the white line (mirror of js/world.js GATE_POST_R /
+# gatePostsFor). Course derives them so the §50 physics port can collide
+# with them; tools/check-parity.mjs diffs them against the client's.
+GATE_POST_R = 7
 # the dirt loop, clockwise — gate 0 is the finish / start line. G2 sits at
 # (2950, 1100), the road-graph node MR on the right straight, well NORTH of
 # the launch pad (2858, 1342): the racing line earns it on the ground before
@@ -653,22 +664,31 @@ def _graph_compile(g):
 def _course_ldtk(path):
     """Read course geometry from one course file — the same file the client
     boots from (see js/ldtk.js and tools/make-course-ldtk.mjs). Entity centres
-    are px + size/2 (point entities pivot at 0.5). Returns
-    (gates, graph, w, h, wall, bands, spawns, ramps, fountain) or None on any
-    problem, in which case the built-in constants stay in force for the course. graph
-    is the roadgraph layer's {nodes, edges} or None when the layer is missing
-    or empty (the caller then keeps the built-in default graph); an INVALID
-    graph rejects the whole file, mirroring the client's applyCourse throw —
-    half-applying a course whose routing disagrees between sides is worse
-    than falling back. bands is None when the roads layer is missing, empty
-    or lacks a full ring — the caller then keeps _ROAD_BANDS_DEFAULT. spawns
-    is the traffic layer's AiSpawn entities in file order (empty when the
-    layer has none); the caller then keeps _AI_DEFS_DEFAULT. ramps is the
-    ramps layer's Ramp entities in file order (empty when the layer has none)
-    — the client launches cars off them; the server only relays the flight
-    flag and ignores the ramps themselves. fountain is the
-    services layer's kind='fountain' InteractPoint as (x, y, radius) or None
-    when missing or malformed; the caller then keeps FOUNTAIN_X/Y/R."""
+    are px + size/2 (point entities pivot at 0.5). Returns a dict or None on
+    any problem, in which case the built-in constants stay in force for the
+    course:
+
+      gates, graph, w, h, wall, bands, spawns, ramps, fountain,
+      buildings, interact, parked, basin
+
+    graph is the roadgraph layer's {nodes, edges} or None when the layer is
+    missing or empty (the caller then keeps the built-in default graph); an
+    INVALID graph rejects the whole file, mirroring the client's applyCourse
+    throw — half-applying a course whose routing disagrees between sides is
+    worse than falling back. bands is None when the roads layer is missing,
+    empty or lacks a full ring — the caller then keeps _ROAD_BANDS_DEFAULT.
+    spawns is the traffic layer's AiSpawn entities in file order (empty when
+    the layer has none); the caller then keeps _AI_DEFS_DEFAULT. ramps is the
+    ramps layer's Ramp entities in file order as (x, y, angle) — angle is the
+    strip axis in radians (0 = E-W), §50: the server's physics port launches
+    and lands cars off them (empty when the layer has none).
+    fountain is the services layer's kind='fountain' InteractPoint as
+    (x, y, radius) or None when missing or malformed; the caller then keeps
+    FOUNTAIN_X/Y/R. buildings / interact / parked are the buildings /
+    services / cars layers parsed the way the client's applyCourse takes
+    them UNCONDITIONALLY (an absent layer is an empty town / no interaction
+    points / no parked cars on BOTH sides, so there is no fallback path);
+    basin is the misc layer's Fountain entity as (x, y, r) or None."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         level = data["levels"][0]
@@ -676,6 +696,9 @@ def _course_ldtk(path):
         ramps_seen = False
         graph = {"nodes": [], "edges": []}
         fountain = None
+        basin = None
+        buildings, parked = [], []
+        interact = {}
         for layer in level.get("layerInstances", []):
             name = layer.get("__identifier")
             for inst in layer.get("entityInstances", []):
@@ -686,13 +709,17 @@ def _course_ldtk(path):
                 if name == "gates":
                     gates.append((vals.get("index", 0), cx, cy))
                 elif name == "ramps":
-                    # point entities, pivot 0.5, no fields: a launch pad on
-                    # the sand (js/world.js RAMPS). ramps_seen tracks whether
-                    # the layer was present at all — an empty layer means the
+                    # point entities, pivot 0.5: a launch pad on the sand
+                    # (js/world.js RAMPS). ramps_seen tracks whether the
+                    # layer was present at all — an empty layer means the
                     # map genuinely has no ramps, a missing one means the file
-                    # predates the feature (the caller keeps its defaults)
+                    # predates the feature (the caller keeps its defaults).
+                    # angle is the strip axis in radians (0 = E-W); a missing
+                    # field defaults to 0 exactly like the client's
+                    # `fieldValue(inst, 'angle') || 0`.
                     ramps_seen = True
-                    ramps.append((cx, cy))
+                    ramps.append((cx, cy,
+                                  float(vals.get("angle") or 0)))
                 elif name == "traffic":
                     kind = inst.get("__identifier")
                     if kind == "AiSpawn":
@@ -745,14 +772,58 @@ def _course_ldtk(path):
                                   vals.get("size") or _road_size_of(bw, bh),
                                   vals.get("dir") or "auto"))
                 elif name == "services":
-                    # The fountain plaza gate: this kind='fountain'
-                    # InteractPoint is what js/ldtk.js exposes as
-                    # INTERACT.fountain and what js/main.js gates the mode
-                    # menu on, so handle_mode mirrors the same radius. NOT
-                    # the misc layer's Fountain entity — that is the visual
-                    # basin (r 45) the client bounces cars off (js/cars.js).
-                    if vals.get("kind") == "fountain":
+                    # Interaction points, keyed by kind — gas / mechanic /
+                    # burger drive the service interactions, kind='fountain'
+                    # is the plaza gate the mode menu checks (handle_mode
+                    # mirrors the same radius). NOT the misc layer's
+                    # Fountain entity — that is the visual basin (r 45) the
+                    # cars bounce off (js/cars.js). The client keeps every
+                    # kind with its `radius || 64` default (js/ldtk.js), so
+                    # the mirror does the same; the client's applyCourse
+                    # takes the layer unconditionally (an absent layer leaves
+                    # INTERACT empty on BOTH sides — no fallback path).
+                    kind = vals.get("kind")
+                    if kind:
+                        interact[kind] = {
+                            "x": cx, "y": cy,
+                            "r": vals.get("radius") or 64,
+                            "label": vals.get("label"),
+                        }
+                    if kind == "fountain":
                         fountain = (cx, cy, vals.get("radius"))
+                elif name == "buildings":
+                    # Town furniture (§50): the axis-aligned boxes the
+                    # player physics collides with (js/cars.js
+                    # collideBuildings). Pivot 0.5, centres like every other
+                    # point entity. Taken unconditionally (see services):
+                    # an absent layer is an empty town on both sides.
+                    buildings.append({
+                        "key": vals.get("key"),
+                        "x": cx, "y": cy,
+                        "w": inst["width"], "h": inst["height"],
+                        "label": vals.get("label"),
+                        "refuel": vals.get("refuel") is True,
+                        "repair": vals.get("repair") is True,
+                        "food": vals.get("food") is True,
+                    })
+                elif name == "cars":
+                    # Parked cars (§50): solid OBB obstacles (js/cars.js
+                    # collideCars); the box rides the entity's key and
+                    # rotation (`rotation || 0` default, js/ldtk.js).
+                    # Unconditional like buildings.
+                    parked.append({
+                        "key": vals.get("key"),
+                        "x": cx, "y": cy,
+                        "rotation": float(vals.get("rotation") or 0),
+                    })
+                elif name == "misc":
+                    # The fountain basin — the bowl cars bounce off
+                    # (js/world.js FOUNTAIN, js/cars.js collideFountain),
+                    # NOT the services plaza gate above. Last entity wins,
+                    # like the client's loop (js/ldtk.js); the radius
+                    # defaults to 45 exactly like the `|| 45` there.
+                    if inst.get("__identifier") == "Fountain":
+                        basin = (cx, cy, vals.get("radius") or 45)
         gates.sort()
         if not gates:
             return None
@@ -780,17 +851,21 @@ def _course_ldtk(path):
         for f in level.get("fieldInstances", []):
             if f.get("__identifier") == "wall" and isinstance(f.get("__value"), (int, float)):
                 wall = int(f["__value"])
-        return (
-            [(g[1], g[2]) for g in gates],
-            graph,
-            int(level.get("pxWid", WORLD_W)),
-            int(level.get("pxHei", WORLD_H)),
-            wall,
-            bands or None,
-            spawns,
-            ramps if ramps_seen else None,
-            fountain,
-        )
+        return {
+            "gates": [(g[1], g[2]) for g in gates],
+            "graph": graph,
+            "w": int(level.get("pxWid", WORLD_W)),
+            "h": int(level.get("pxHei", WORLD_H)),
+            "wall": wall,
+            "bands": bands or None,
+            "spawns": spawns,
+            "ramps": ramps if ramps_seen else None,
+            "fountain": fountain,
+            "buildings": buildings,
+            "interact": interact,
+            "parked": parked,
+            "basin": basin,
+        }
     except Exception as exc:  # missing/corrupt file: keep the defaults
         print(f"[course] {path.name} unavailable, using built-in constants: {exc}")
         return None
@@ -1203,6 +1278,38 @@ def _snap_gate_lines(gates, bands):
     return lines
 
 
+def _gate_posts(lines, band_full):
+    """Derive the gantry posts (mirror of js/world.js gatePostsFor): one solid
+    square post per line endpoint, pushed GATE_POST_R px radially AWAY from the
+    ring's centre so the post's inner face sits exactly on the endpoint (the
+    drivable road stays clear; the §50 physics port collides with them).
+    lines: _snap_gate_lines output; band_full: the (px, py, w, h, name, ...)
+    tuples — the ring bands are looked up by name, first match, exactly like
+    the client's bands.find. Returns [(x, y), ...] in line order (endpoint 1
+    then endpoint 2 per line); the client's GATE_POSTS carries the half-size
+    r = GATE_POST_R on every post, a constant on both sides."""
+    def band(name):
+        for b in band_full:
+            if b[4] == name:
+                return b
+        return None
+
+    left, right = band("left"), band("right")
+    top, bottom = band("top"), band("bottom")
+    if not (left and right and top and bottom):
+        return []
+    cx = (left[0] + right[0] + right[2]) / 2
+    cy = (top[1] + bottom[1] + bottom[3]) / 2
+    posts = []
+    for x1, y1, x2, y2, _nx, _ny in lines:
+        for px, py in ((x1, y1), (x2, y2)):
+            dx, dy = px - cx, py - cy
+            m = math.hypot(dx, dy) or 1.0
+            posts.append((px + dx / m * GATE_POST_R,
+                          py + dy / m * GATE_POST_R))
+    return posts
+
+
 def _crossed_gate(line, x0, y0, x1, y1):
     """True when the segment (x0, y0)->(x1, y1) crosses `line` (a
     _snap_gate_lines entry) from behind to front WITHIN the line's span:
@@ -1328,15 +1435,34 @@ class Course:
         self.bands = [b[:4] for b in self.band_full]
         self.ai_defs = _AI_DEFS_DEFAULT
         self.fountain = (FOUNTAIN_X, FOUNTAIN_Y, FOUNTAIN_R)
+        # The misc layer's Fountain basin (the bowl cars bounce off); the
+        # client keeps its built-in (FOUNTAIN_X/Y, r 45) when the layer is
+        # absent, so the same fallback applies here.
+        self.basin = (FOUNTAIN_X, FOUNTAIN_Y, FOUNTAIN_BASIN_R)
+        # (x, y, angle) triples — the §50 physics port launches and lands
+        # cars off them; empty when the file carries no ramps layer.
         self.ramps = []
+        # §50 server-side geometry for the player physics: the buildings,
+        # services interact points and parked cars come from the file
+        # UNCONDITIONALLY (the client's applyCourse overwrites them even
+        # when the layers are absent, leaving empty lists / an empty dict),
+        # so there is no fallback path and no source flag — a file without
+        # the layers simply has an empty town on both sides.
+        self.buildings = []
+        self.interact = {}
+        self.parked = []
         self.source = {"course": False, "bands": False,
                        "spawns": False, "ramps": False, "fountain": False}
         parsed = _course_ldtk(COURSES_DIR / self.file)
         if parsed:
-            gates, graph, w, h, wall, bands, spawns, ramps, fountain = parsed
-            self.gates = list(gates)
-            self.w, self.h, self.wall = w, h, wall
+            self.gates = list(parsed["gates"])
+            self.w, self.h, self.wall = (parsed["w"], parsed["h"],
+                                         parsed["wall"])
             self.source["course"] = True
+            bands = parsed["bands"]
+            spawns = parsed["spawns"]
+            ramps = parsed["ramps"]
+            fountain = parsed["fountain"]
             if bands:
                 self.band_full = _ldtk_road_bands(bands)
                 self.bands = [b[:4] for b in self.band_full]
@@ -1360,14 +1486,20 @@ class Course:
                     self.source["fountain"] = True
                 except (TypeError, ValueError):
                     pass
+            self.buildings = list(parsed["buildings"])
+            self.interact = {k: dict(v) for k, v
+                             in parsed["interact"].items()}
+            self.parked = list(parsed["parked"])
+            if parsed["basin"]:
+                self.basin = tuple(parsed["basin"])
             print(f"[course] {self.file}: {len(self.gates)} gates, "
                   f"world {self.w}x{self.h}")
 
         # ---- derived: road graph (file's roadgraph layer when valid, the
         # built-in default otherwise), service errands, staging grid
-        self.graph = _graph_compile(parsed[1]) if parsed and parsed[1] \
+        self.graph = _graph_compile(parsed["graph"]) if parsed and parsed["graph"] \
             else _DEFAULT_GRAPH
-        self.graph_source = "file" if parsed and parsed[1] else "default"
+        self.graph_source = "file" if parsed and parsed["graph"] else "default"
         self.waypoints = [(n["x"], n["y"]) for n in self.graph["nodes"]]
         self.service = {
             "repair": _service_geometry(self, "repair"),
@@ -1378,6 +1510,9 @@ class Course:
         # forward normal _tick_race's crossing test credits with (mirror of
         # js/gate-snap.js — tools/check-parity.mjs diffs the two)
         self.gate_lines = _snap_gate_lines(self.gates, self.band_full)
+        # gantry posts: one solid post per line endpoint, radially outside the
+        # ring (mirror of js/world.js gatePostsFor — check-parity diffs them)
+        self.gate_posts = _gate_posts(self.gate_lines, self.band_full)
         # Player spawn points: no course file carries them yet (§15 Phase 2
         # grows its own placement), so every course uses the built-in ring.
         self.spawns = _SPAWNS_DEFAULT

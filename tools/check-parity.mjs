@@ -15,6 +15,10 @@
 //   client   DustLdk.parse() -> applyCourse() -> world() constants
 //   server   import server   -> Course (tools/dump-course-state.py)
 //
+// Since §50 it also covers the collision surface the server-authoritative
+// physics simulates against: buildings, ramp angles, gate posts, services
+// interact points, parked cars and the fountain basin.
+//
 // Exit code 1 when any check disagrees — including when either side silently
 // fell back to its built-in constants, which is the same drift shape.
 //
@@ -329,20 +333,120 @@ function compare({ parsed, geometry, applied, error }, server) {
   }
   add('spawns', spawnProblems, `${cs.length} AI defs, ids a0..a${cs.length - 1}`);
 
-  // ---- corner-jump ramps: file order on both sides (client RAMPS vs server
-  // Course.ramps). The client launches cars off them; the server only relays
-  // the flight flag, so a divergence means one side launches where the other
-  // doesn't see the pads at all ----
+  // ---- corner-jump ramps: file order on both sides (client RAMPS vs
+  // server Course.ramps as (x, y, angle) triples). §50: the server's physics
+  // port launches and lands cars off them, so position AND strip angle must
+  // agree — a divergence means one side launches where the other doesn't see
+  // the pad (or aims the flight differently) ----
   const rampProblems = [];
   const cr = geometry.RAMPS || [];
   const sr = server.ramps || [];
   if (cr.length !== sr.length) rampProblems.push(`count: client ${cr.length} vs server ${sr.length}`);
   for (let i = 0; i < Math.min(cr.length, sr.length); i++) {
-    if (!close(cr[i].x, sr[i][0]) || !close(cr[i].y, sr[i][1])) {
-      rampProblems.push(`#${i}: client ${fmtPt([cr[i].x, cr[i].y])} vs server ${fmtPt(sr[i])}`);
+    if (!close(cr[i].x, sr[i][0]) || !close(cr[i].y, sr[i][1])
+        || !close(cr[i].angle ?? 0, sr[i][2])) {
+      rampProblems.push(`#${i}: client ${fmtPt([cr[i].x, cr[i].y])} a${show(cr[i].angle ?? 0)} vs server ${fmtPt(sr[i].slice(0, 2))} a${show(sr[i][2])}`);
     }
   }
   add('ramps', rampProblems, `${cr.length} launch pads`);
+
+  // ---- buildings (§50): axis-aligned boxes the server's physics collides
+  // with (js/cars.js collideBuildings vs the port). Compared as a multiset —
+  // both sides stable-sort by (x, y) and parse in file order, so same-(x, y)
+  // ties keep file order — with label/key/service flags riding along because
+  // a kind swap is the same drift shape ----
+  const buildingProblems = [];
+  const fmtB = (b) => `${fmtRect(b.slice(0, 4))} ${show(b[4])}/${show(b[5])}${b[6] ? ' refuel' : ''}${b[7] ? ' repair' : ''}${b[8] ? ' food' : ''}`;
+  const cB = [...geometry.BUILDINGS]
+    .map((b) => [b.x, b.y, b.w, b.h, b.label ?? null, b.key ?? null,
+                 !!b.refuel, !!b.repair, !!b.food]);
+  const sB = (server.buildings || []).map((b) => [...b]);
+  const sortB = (a, b) => a[0] - b[0] || a[1] - b[1];
+  cB.sort(sortB);
+  sB.sort(sortB);
+  if (cB.length !== sB.length) buildingProblems.push(`count: client ${cB.length} vs server ${sB.length}`);
+  for (let i = 0; i < Math.max(cB.length, sB.length); i++) {
+    const c = cB[i];
+    const s = sB[i];
+    if (!c || !s) buildingProblems.push(`${i + 1}. box: ${c ? `client-only ${fmtB(c)}` : `server-only ${fmtB(s)}`}`);
+    else if (!c.slice(0, 4).every((v, k) => close(v, s[k]))) buildingProblems.push(`${i + 1}. box: client ${fmtB(c)} vs server ${fmtB(s)}`);
+    else if (c[4] !== s[4] || c[5] !== s[5] || c[6] !== s[6] || c[7] !== s[7] || c[8] !== s[8]) {
+      buildingProblems.push(`${i + 1}. box: client ${fmtB(c)} vs server ${fmtB(s)} (label/key/service flags)`);
+    }
+  }
+  add('buildings', buildingProblems, `${cB.length} boxes`);
+
+  // ---- gate posts: one solid post per line endpoint, pushed radially
+  // outside the ring (js/world.js gatePostsFor vs server _gate_posts). Same
+  // derivation order both sides (per line, endpoint 1 then endpoint 2), so
+  // they compare element-wise; the half-size r = GATE_POST_R is a constant on
+  // both sides. Divergence means cars collide with posts one side doesn't
+  // have (or the other aims a bounce at) ----
+  const postProblems = [];
+  const cp = geometry.GATE_POSTS || [];
+  const sp = server.posts || [];
+  if (cp.length !== sp.length) postProblems.push(`count: client ${cp.length} vs server ${sp.length}`);
+  for (let i = 0; i < Math.min(cp.length, sp.length); i++) {
+    if (!close(cp[i].x, sp[i][0]) || !close(cp[i].y, sp[i][1])) {
+      postProblems.push(`#${i}: client ${fmtPt([cp[i].x, cp[i].y])} vs server ${fmtPt(sp[i])}`);
+    }
+  }
+  add('gate-posts', postProblems, `${cp.length} posts`);
+
+  // ---- services interact points (services layer, keyed by kind — gas /
+  // mechanic / burger / fountain): client INTERACT vs the server's interact
+  // dict. A kind present on only one side means the service interaction
+  // fires on one side and not the other; x/y/r drift moves the trigger ----
+  const interactProblems = [];
+  const ci = geometry.INTERACT || {};
+  const si = server.interact || {};
+  const kinds = [...new Set([...Object.keys(ci), ...Object.keys(si)])].sort();
+  for (const kind of kinds) {
+    const c = ci[kind];
+    const s = si[kind];
+    if (!c || !s) {
+      interactProblems.push(`${kind}: ${c ? 'client-only' : 'server-only'}`);
+    } else if (!close(c.x, s[0]) || !close(c.y, s[1]) || !close(c.r, s[2])
+        || ((c.label ?? null) !== (s[3] ?? null))) {
+      interactProblems.push(`${kind}: client ${fmtPt([c.x, c.y])} r${show(c.r)}${show(c.label)} vs server ${fmtPt([s[0], s[1]])} r${show(s[2])}${show(s[3])}`);
+    }
+  }
+  add('interact', interactProblems, `${kinds.length} kinds`);
+
+  // ---- parked cars (cars layer): solid OBB obstacles (js/cars.js
+  // collideCars vs the §50 server physics). Multiset compare, stable-sorted
+  // by (x, y) like buildings; the box rides the key + rotation ----
+  const parkedProblems = [];
+  const fmtP = (p) => `${fmtPt([p[0], p[1]])} rot ${show(p[2])} ${show(p[3])}`;
+  const cP = [...geometry.PARKED_CARS]
+    .map((p) => [p.x, p.y, p.rotation ?? 0, p.key ?? null]);
+  const sP = (server.parked || []).map((p) => [...p]);
+  const sortP = (a, b) => a[0] - b[0] || a[1] - b[1];
+  cP.sort(sortP);
+  sP.sort(sortP);
+  if (cP.length !== sP.length) parkedProblems.push(`count: client ${cP.length} vs server ${sP.length}`);
+  for (let i = 0; i < Math.max(cP.length, sP.length); i++) {
+    const c = cP[i];
+    const s = sP[i];
+    if (!c || !s) parkedProblems.push(`${i + 1}. car: ${c ? `client-only ${fmtP(c)}` : `server-only ${fmtP(s)}`}`);
+    else if (!close(c[0], s[0]) || !close(c[1], s[1]) || !close(c[2], s[2]) || c[3] !== s[3]) {
+      parkedProblems.push(`${i + 1}. car: client ${fmtP(c)} vs server ${fmtP(s)}`);
+    }
+  }
+  add('parked', parkedProblems, `${cP.length} parked cars`);
+
+  // ---- fountain basin (misc layer Fountain): the bowl cars bounce off
+  // (js/world.js FOUNTAIN vs the server's basin) — NOT the services plaza
+  // gate checked below. Divergence means one side bounces cars off a bowl
+  // that sits elsewhere or has a different radius ----
+  const basinProblems = [];
+  const cbasin = geometry.FOUNTAIN;
+  const sbasin = server.basin || [];
+  if (!close(cbasin.x, sbasin[0]) || !close(cbasin.y, sbasin[1])
+      || !close(cbasin.r, sbasin[2])) {
+    basinProblems.push(`client ${fmtPt([cbasin.x, cbasin.y])} r${show(cbasin.r)} vs server ${fmtPt(sbasin.slice(0, 2))} r${show(sbasin[2])}`);
+  }
+  add('basin', basinProblems, `${fmtPt([cbasin.x, cbasin.y])} r${cbasin.r}`);
 
   // ---- fountain gate: server FOUNTAIN_X/Y/R vs the client's services-layer
   // kind='fountain' InteractPoint — NOT the misc-layer visual basin ----
