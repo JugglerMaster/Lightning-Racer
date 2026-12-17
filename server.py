@@ -4566,6 +4566,35 @@ async def debug_ping_evidence(request):
     return web.json_response(result)
 
 
+async def debug_ping_delete(request):
+    """POST /api/debug/ping-delete {room, ping} — drop a resolved marshal
+    ping (record + evidence) from the room's ring. Cleanup for the
+    marshal: the records are RAM-only, nothing rides the disk, and a
+    delete is permanent."""
+    caller, err = _debug_guard(request)
+    if err:
+        return _debug_error(err[0], err[1])
+    try:
+        body = await request.json()
+    except (json.JSONDecodeError, ValueError):
+        return _debug_error("body must be a JSON object")
+    if not isinstance(body, dict):
+        return _debug_error("body must be a JSON object")
+    room_id = body.get("room")
+    game = ROOMS.get(room_id) if isinstance(room_id, str) else None
+    if game is None:
+        return _debug_error(f"unknown room {room_id!r}", 404)
+    ping_id = body.get("ping")
+    if not isinstance(ping_id, str) or not ping_id:
+        return _debug_error("ping is required")
+    result = race_debug.delete_ping(game, ping_id)
+    if not result.get("ok"):
+        return _debug_error(result.get("error", "ping delete failed"), 404)
+    print(f"[debug] PING-DELETE {ping_id} from room={room_id} "
+          f"(rows={result['deleted'].get('rows')})", flush=True)
+    return web.json_response(result)
+
+
 async def debug_local_report(request):
     """POST /api/debug/local-report {incident_id} — file the incident into
     the repo (a reports/ markdown + a BUGS.md stub). Token-gated like any
@@ -4973,6 +5002,7 @@ def create_app(dev: bool = False):
     app.router.add_post("/api/debug/report", debug_report)
     app.router.add_get("/api/debug/pings", debug_pings)
     app.router.add_get("/api/debug/ping-evidence", debug_ping_evidence)
+    app.router.add_post("/api/debug/ping-delete", debug_ping_delete)
     app.router.add_post("/api/debug/local-report", debug_local_report)
     app.router.add_get("/webgl-test.html", webgl_test)
     app.router.add_get("/sandbox.html", sandbox_page)

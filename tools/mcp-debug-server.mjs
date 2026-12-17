@@ -10,6 +10,7 @@
 //   write tools (act kinds)   only when DV_DEBUG_WRITE=1 at server start
 //   file_bug_report (GitHub)  only when DV_DEBUG_REPORT=1 at server start
 //   file_local_report         always (token-gated route, publishes nothing)
+//   delete_ping               always (token-gated cleanup of resolved pings)
 // The server side re-checks every gate on top of this (race_debug.act and
 // file_bug_report), so a stale listing cannot apply anything.
 //
@@ -180,6 +181,30 @@ const TOOL_DEFS = [
     handler: (a) => api('GET', '/api/debug/ping-evidence', {
       query: { room: str(a.room), ping: str(a.ping), limit: a.limit },
     }),
+  },
+  {
+    name: 'delete_ping',
+    description: 'Drop a resolved marshal ping — record, pre-snapshot and ' +
+      'watch rows — from the room\'s ring. Cleanup once the flagged spot is ' +
+      'filed/fixed (or a mis-ping is spotted). Destructive and permanent: ' +
+      'the records are RAM-only, never written to disk, so once gone the ' +
+      'evidence is gone. Delete only what you are done with.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        room: { type: 'string' },
+        ping: { type: 'string', description: 'ping id, e.g. ping-abc123' },
+      },
+      required: ['room', 'ping'],
+      additionalProperties: false,
+    },
+    gate: null,
+    handler: (a) => {
+      need(a, 'room', 'ping');
+      return api('POST', '/api/debug/ping-delete', {
+        body: { room: str(a.room), ping: str(a.ping) },
+      });
+    },
   },
   {
     name: 'capture_incident',

@@ -23,13 +23,15 @@ Design rules (the plan's, in one place):
 - Marshal pings flag a spot on the map; the ping itself opens a bounded
   evidence watch at once (the rings are too shallow for an AI to ask after
   the fact), and filed reports land in the tracked reports/ dir plus a
-  BUGS.md stub (DV_REPORTS_DIR / DV_BUGS_FILE override for probes).
+  BUGS.md stub (DV_REPORTS_DIR / DV_BUGS_FILE override for probes). The gh
+  filing channel honours DV_GH_BIN so probes can swap in a fake.
 - Tokens/passwords/cookies never appear in logs, incident bundles or
   responses (redact() scrubs them by key name and by value).
 """
 
 from __future__ import annotations
 
+import asyncio
 import collections
 import hashlib
 import hmac
@@ -83,6 +85,15 @@ def bugs_file() -> Path:
     overrides — probes point it at a temp copy so the real file is safe)."""
     d = os.environ.get("DV_BUGS_FILE")
     return Path(d) if d else BASE / "BUGS.md"
+
+
+def gh_bin() -> str:
+    """The gh executable: plain 'gh' from PATH, or DV_GH_BIN. Probes point the
+    override at a fake so the filing path runs without ever near a real issue
+    — a PATH-prepended fake alone is NOT enough on Windows: the loader tries
+    every PATHEXT extension across all PATH dirs, so an installed gh.exe beats
+    a fake gh.cmd no matter where the fake sits in the list."""
+    return os.environ.get("DV_GH_BIN") or "gh"
 
 
 # ---------------------------------------------------------------- auth token
@@ -655,6 +666,22 @@ def ping_evidence(game, ping_id, limit=2000):
         return {"ok": False, "error": f"unknown ping {ping_id!r}"}
     return {"ok": True, "ping": ping_record(ping, with_evidence=True,
                                             limit=limit)}
+
+
+def delete_ping(game, ping_id):
+    """Drop one marshal ping — record, pre-snapshot and watch rows — from
+    the room's ring: the marshal's cleanup once a flagged spot is resolved
+    (or a mis-ping is spotted). RAM-only, so nothing is written anywhere
+    and the evidence is gone for good; an active watch simply stops (the
+    tick/event walkers iterate the ring)."""
+    dbg = _debug(game)
+    if dbg is None:
+        return {"ok": False, "error": "no debug session for this room"}
+    ping = find_ping(dbg, ping_id)
+    if ping is None:
+        return {"ok": False, "error": f"unknown ping {ping_id!r}"}
+    dbg.pings.remove(ping)
+    return {"ok": True, "deleted": ping_record(ping)}
 
 
 def note_ping(game, player, x, y, note):
@@ -1456,8 +1483,12 @@ async def file_bug_report(incident_id, confirm):
     body_path.write_text(body, "utf-8")
     title = f"[incident] {incident_id} — {incident.get('label', '')}"
     try:
-        proc = subprocess.run(
-            ["gh", "issue", "create", "--title", title,
+        # to_thread: the gh call does network I/O and can take seconds —
+        # blocking it here would freeze the whole server event loop (ticks,
+        # WebSocket heartbeats, every other request) for the duration
+        proc = await asyncio.to_thread(
+            subprocess.run,
+            [gh_bin(), "issue", "create", "--title", title,
              "--body-file", str(body_path)],
             capture_output=True, text=True, timeout=30)
     except FileNotFoundError:

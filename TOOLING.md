@@ -208,7 +208,7 @@ pixels — a mis-keyed background or a wrong flip looks fine to it.
 
 ## Live-race debug surface (race_debug)
 
-`race_debug.py` + the ten `/api/debug/*` routes (PLAN §51,
+`race_debug.py` + the eleven `/api/debug/*` routes (PLAN §51,
 `MCP-DEBUG-PLAN.md`) give agents and the `dvctl` CLI a read-mostly window
 into the server's own simulation state — since the §50 flip the server is
 the sole authority, so there is exactly one truth to inspect.
@@ -243,6 +243,7 @@ node tools/dvctl.mjs act unstuck --room dust-valley --player p1 \
 node tools/dvctl.mjs capture dust-valley p1 "stuck at G2"
 node tools/dvctl.mjs pings --room dust-valley
 node tools/dvctl.mjs ping-evidence dust-valley ping-abc123
+node tools/dvctl.mjs ping-delete dust-valley ping-abc123
 node tools/dvctl.mjs local-report inc-20261217-000000-abc123
 ```
 
@@ -270,11 +271,16 @@ kept). Evidence accrues with no agent connected. The AI pulls it later
 (`pings` / `ping-evidence`) and files the report into `reports/` + a
 BUGS.md stub with `file_local_report` — automatic, no confirm, never
 published. `incidents/` is gitignored raw evidence; filed reports land
-uncommitted.
+uncommitted. Once a ping is resolved (or mis-pinged), `ping-delete` /
+`delete_ping` drops it from the ring — record, pre-snapshot and watch
+rows included. The records are RAM-only (bounded ring per room), nothing
+is ever written to disk for them, and a delete is permanent.
 
 `tests/debug-mcp-probe.spec.js` covers the whole surface on four
-gate-variant servers (:8256–:8259) with a mock `gh` on PATH — see
-AGENT_NOTES.md's port table.
+gate-variant servers (:8256–:8259) with the mock gh behind `DV_GH_BIN`
+(a PATH-prepended fake can never win on Windows — the loader tries every
+PATHEXT extension across all PATH dirs, so an installed gh.exe beats it)
+— see AGENT_NOTES.md's port table.
 
 ---
 

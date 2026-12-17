@@ -1,9 +1,10 @@
 // tests/debug-mcp-probe.spec.js — MCP-DEBUG-PLAN.md scenarios 1-7 against
 // four PRIVATE server.py instances, each born with its own debug-gate env:
 //
-//   :8256  all gates open   DV_DEBUG_WRITE=1 + DV_DEBUG_REPORT=1, fake gh on
-//                          PATH, report sinks redirected to a temp dir,
-//                          short ping watch (DV_PING_WATCH_S=4)
+//   :8256  all gates open   DV_DEBUG_WRITE=1 + DV_DEBUG_REPORT=1, gh
+//                          redirected to the fake (DV_GH_BIN), report sinks
+//                          redirected to a temp dir, short ping watch
+//                          (DV_PING_WATCH_S=4)
 //   :8257  token generated  DV_DEBUG_TOKEN unset — the boot must print it
 //   :8258  token disabled   DV_DEBUG_TOKEN="" — every route answers 403
 //   :8259  gates closed     token only: previews work, applies and gh
@@ -14,10 +15,12 @@
 // port, and an orphan keeps the env it was born with — fatal for a probe
 // whose whole point is env-sensitive gate behaviour.
 //
-// The fake gh (a temp dir first on :8256's PATH) logs every invocation, so
-// the filing path is exercised without ever near a real issue — the real
-// gh IS installed on this box and issues #1/#2 were filed by accident
-// before this guard existed.
+// The fake gh (race_debug's DV_GH_BIN override) logs every invocation, so
+// the filing path is exercised without ever near a real issue — the real gh
+// IS installed on this box and issues #1-#4 were filed by accident before
+// this guard existed. A PATH-prepended fake is NOT enough on Windows: the
+// loader tries every PATHEXT extension across all PATH dirs, so an installed
+// gh.exe beats a fake gh.cmd wherever the fake sits — hence the override.
 const { test, expect, chromium } = require('@playwright/test');
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
@@ -38,21 +41,23 @@ const TOKEN_CLOSED = 'probe-closed-token';
 // a stray export in the shell can't leak into (or mask) a gate under test.
 const DEBUG_ENV_KEYS = [
   'DV_DEBUG_TOKEN', 'DV_DEBUG_WRITE', 'DV_DEBUG_REPORT', 'DV_DEBUG_ALLOW_LAN',
-  'DV_INCIDENTS_DIR', 'DV_REPORTS_DIR', 'DV_BUGS_FILE',
+  'DV_INCIDENTS_DIR', 'DV_REPORTS_DIR', 'DV_BUGS_FILE', 'DV_GH_BIN',
   'DV_PING_WATCH_S', 'DV_PING_RADIUS',
 ];
 
 function cleanEnv(extra = {}) {
   const env = { ...process.env };
-  for (const key of DEBUG_ENV_KEYS) delete env[key];
+  // case-insensitive: Windows may carry these keys in any casing
+  for (const key of Object.keys(env)) {
+    if (DEBUG_ENV_KEYS.includes(key.toUpperCase())) delete env[key];
+  }
   return { ...env, DUSTVALLEY_FORCE_CANVAS: '1', ADMIN_PASSWORD, ...extra };
 }
 
 // ---- server plumbing ----------------------------------------------------
 
-function spawnServer(port, extraEnv = {}, opts = {}) {
+function spawnServer(port, extraEnv = {}) {
   const env = cleanEnv(extraEnv);
-  if (opts.pathPrepend) env.PATH = `${opts.pathPrepend}:${env.PATH || ''}`;
   const child = spawn('python', ['server.py', '--port', String(port)], {
     cwd: REPO, env, stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -146,11 +151,27 @@ async function makeFakeGh(dir) {
   const ghDir = path.join(dir, 'fake-gh');
   await fsp.mkdir(ghDir, { recursive: true });
   const log = path.join(dir, 'gh-calls.log');
-  await fsp.writeFile(path.join(ghDir, 'gh'),
+  // race_debug spawns gh with no shell, so the fake must be a directly
+  // executable format and race_debug must be told where it lives (DV_GH_BIN):
+  // a PATH-prepended fake loses to an installed gh.exe on Windows, because
+  // the loader tries every PATHEXT extension across ALL PATH dirs before it
+  // settles on one match.
+  if (process.platform === 'win32') {
+    const bin = path.join(ghDir, 'gh.cmd');
+    // cmd.exe shim with the same contract as the /bin/sh script below: one
+    // log line per invocation, a fake issue URL on stdout.
+    await fsp.writeFile(bin,
+      '@echo off\r\n' +
+      `echo %*>>"${log}"\r\n` +
+      'echo https://github.com/probe/fake/issues/1\r\n');
+    return { dir: ghDir, log, bin };
+  }
+  const bin = path.join(ghDir, 'gh');
+  await fsp.writeFile(bin,
     `#!/bin/sh\nprintf '%s\\n' "$*" >> ${JSON.stringify(log)}\n` +
     'echo https://github.com/probe/fake/issues/1\n',
     { mode: 0o755 });
-  return { dir: ghDir, log };
+  return { dir: ghDir, log, bin };
 }
 
 // ---- MCP stdio client -------------------------------------------------------
@@ -354,7 +375,7 @@ test.beforeAll(async () => {
     DV_REPORTS_DIR: path.join(tmp, 'reports-closed'),
     DV_BUGS_FILE: path.join(tmp, 'BUGS-closed.md'),
   });
-  // :8256 — every gate open, fake gh first on PATH, short ping watch
+  // :8256 — every gate open, gh redirected to the fake, short ping watch
   servers.allGates = spawnServer(PORTS.allGates, {
     DV_DEBUG_TOKEN: TOKEN_ALL,
     DV_DEBUG_WRITE: '1',
@@ -362,9 +383,10 @@ test.beforeAll(async () => {
     DV_INCIDENTS_DIR: paths.incidents,
     DV_REPORTS_DIR: paths.reports,
     DV_BUGS_FILE: paths.bugs,
+    DV_GH_BIN: fakeGh.bin,
     DV_PING_WATCH_S: '4',
     DV_PING_RADIUS: '400',
-  }, { pathPrepend: fakeGh.dir });
+  });
 
   await Promise.all(Object.values(servers).map((s) => waitReady(s)));
 
@@ -387,6 +409,20 @@ test.beforeAll(async () => {
 
 test.afterAll(async () => {
   if (browser) await browser.close();
+  // The servers' stdout/stderr is the only window into route/gate behaviour;
+  // overwrite the previous run's dump so a failing run can be post-mortemed
+  // without re-running (best-effort diagnostics).
+  const logDir = path.join(os.tmpdir(), 'dvdebug-probe-logs');
+  try {
+    await fsp.mkdir(logDir, { recursive: true });
+    for (const [name, state] of Object.entries(servers)) {
+      const text = `=== ${name} :${state.port} exit=${state.exit}` +
+        ` spawnError=${state.spawnError} ===\n` +
+        `--- stdout ---\n${state.stdout}\n` +
+        `--- stderr ---\n${state.stderr}\n`;
+      await fsp.writeFile(path.join(logDir, `${name}.log`), text, 'utf8');
+    }
+  } catch { /* diagnostics are best-effort */ }
   for (const state of Object.values(servers)) await stopServer(state);
   if (tmp) await fsp.rm(tmp, { recursive: true, force: true });
 });
@@ -669,7 +705,7 @@ test('race-aware recovery: race fields preserved, confirm gates hold', async () 
 
 // ---- scenario 7: the marshal ping end-to-end ---------------------------------
 
-test('marshal ping: validation, native watch, evidence pull, repo filing', async () => {
+test('marshal ping: validation, native watch, evidence pull, repo filing, cleanup', async () => {
   // validation refusals
   const badNum = await adminCmd(page,
     { t: 'admin', cmd: 'ping', x: 'abc', y: 5 });
@@ -779,6 +815,24 @@ test('marshal ping: validation, native watch, evidence pull, repo filing', async
       { query: { room: ROOM } })).json.pings,
     15_000, 500, 'the ping watch to seal');
 
+  // cleanup: a ping that is resolved (or mis-pinged) leaves the ring for
+  // good — record, pre-snapshot and watch rows included
+  const gone = await api(PORTS.allGates, 'POST', '/api/debug/ping-delete',
+    { body: { room: ROOM, ping: ack.id } });
+  expect(gone.status).toBe(200);
+  expect(gone.json.ok).toBe(true);
+  expect(gone.json.deleted.id).toBe(ack.id);
+  const afterDelete = await api(PORTS.allGates, 'GET', '/api/debug/pings',
+    { query: { room: ROOM } });
+  expect(afterDelete.json.pings.find((p) => p.id === ack.id),
+    'the deleted ping is gone from the list').toBeUndefined();
+  expect(afterDelete.json.pings.find((p) => p.id === longAck.id),
+    'other pings survive the delete').toBeTruthy();
+  const goneTwice = await api(PORTS.allGates, 'POST', '/api/debug/ping-delete',
+    { body: { room: ROOM, ping: ack.id } });
+  expect(goneTwice.status).toBe(404);
+  expect(goneTwice.json.error).toContain('unknown ping');
+
   // and the token never left the server through any artifact: not the filed
   // report, not the stub, not the (fake) gh invocation. The boot banner's
   // token print is the operator's retrieval path, not a leak — it is
@@ -883,11 +937,21 @@ test('dvctl maps onto the same routes, dry-run by default', async () => {
   expect(pingRows.length, `raw pings output: ${pings.out}`)
     .toBeGreaterThan(0);
   expect(pingRows.some((p) => /^ping-[0-9a-f]{6}$/.test(p.id))).toBe(true);
+
+  // and the CLI can delete one: a resolved ping leaves the ring for good
+  const victim = pingRows[pingRows.length - 1];
+  const del = await runDvctl(['ping-delete', ROOM, victim.id]);
+  expect(del.code, del.err).toBe(0);
+  expect(JSON.parse(del.out).deleted.id).toBe(victim.id);
+  const after = await runDvctl(['pings', '--room', ROOM]);
+  expect(after.code, after.err).toBe(0);
+  expect(JSON.parse(after.out).pings.some((p) => p.id === victim.id),
+    'the deleted ping is gone from the ring').toBe(false);
 });
 
 test('MCP adapter: gate-aware tool listing + JSON-RPC calls', async () => {
   const READ_TOOLS = ['list_rooms', 'get_room_state', 'diagnose_player',
-    'get_recent_events', 'get_pings', 'get_ping_evidence',
+    'get_recent_events', 'get_pings', 'get_ping_evidence', 'delete_ping',
     'capture_incident', 'draft_bug_report', 'file_local_report'];
   const WRITE_TOOLS = ['unstuck_player', 'set_gauge', 'repair_player',
     'refuel_player', 'request_autopilot', 'set_ai_pace', 'control_mode',

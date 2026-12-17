@@ -231,6 +231,13 @@ gate, no confirm):
   `reports/` markdown plus a BUGS.md stub. Automatic by design; publishes
   nothing. See "Marshal ping → AI bug report".
 
+Cleanup tool (token-gated like any debug route; always exposed — no env
+gate, no confirm):
+
+- `delete_ping(room, ping)` — drop a resolved marshal ping (record +
+  pre-snapshot + watch rows) from the room's ring. Permanent: the records
+  are RAM-only, never written to disk. See "Marshal ping → AI bug report".
+
 OpenCode registration (project-local, after implementation):
 
 ```sh
@@ -352,6 +359,10 @@ the server opens a per-ping watch at once and never waits to be asked.
   (`active`/`complete`/`none`) and row count.
 - `GET /api/debug/ping-evidence?room=&ping=&limit=` — the full pull for one
   ping: record + pre-snapshot + watch rows.
+- `POST /api/debug/ping-delete {room, ping}` — drop one ping (record +
+  pre-snapshot + watch rows) from the ring: marshal cleanup once a spot is
+  resolved or mis-pinged. RAM-only records, never written to disk, so a
+  delete is permanent; an active watch simply stops.
 - MCP read tools `get_pings(room, limit)` and `get_ping_evidence(room, ping)`
   — the AI's entry points for "what did the marshal flag, and what happened
   there?".
@@ -372,6 +383,8 @@ the server opens a per-ping watch at once and never waits to be asked.
 5. `file_local_report(incident_id)` — files into the repo (below). Automatic:
    no confirm step and no `DV_DEBUG_REPORT` gate — that gate stays on the
    GitHub path. Token auth still applies; it's a debug route like any other.
+6. Done with it? `delete_ping(room, ping)` drops the resolved ping from the
+   ring — cleanup, not required (the ring is bounded either way).
 
 ### Local report sink (`reports/` + a BUGS.md stub)
 

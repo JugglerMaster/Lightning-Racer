@@ -19,6 +19,7 @@
 //         node tools/dvctl.mjs local-report inc-20261217-...   # reports/ + BUGS.md stub
 //         node tools/dvctl.mjs pings [--room dust-valley] [--limit 20]
 //         node tools/dvctl.mjs ping-evidence dust-valley ping-abc123 [--limit 500]
+//         node tools/dvctl.mjs ping-delete dust-valley ping-abc123
 //
 // Env: DV_DEBUG_URL (default http://127.0.0.1:8000 — the server's default
 // port), DV_DEBUG_TOKEN (required; the server prints its generated token at
@@ -211,6 +212,12 @@ async function cmdPingEvidence(pos, flags) {
   }));
 }
 
+async function cmdPingDelete(pos) {
+  const [room, ping] = pos;
+  if (!room || !ping) fail('ping-delete needs <room> <ping-id>');
+  out(await api('POST', '/api/debug/ping-delete', { body: { room, ping } }));
+}
+
 const COMMANDS = {
   rooms: cmdRooms,
   view: cmdView,
@@ -223,6 +230,7 @@ const COMMANDS = {
   'local-report': cmdLocalReport,
   pings: cmdPings,
   'ping-evidence': cmdPingEvidence,
+  'ping-delete': cmdPingDelete,
 };
 
 // ------------------------------------------------------------------ main
@@ -248,6 +256,7 @@ Usage: node tools/dvctl.mjs <command> [args] [--flags]
   local-report <incident-id>              file into reports/ + BUGS.md stub
   pings [--room R] [--limit N]            marshal-flagged spots
   ping-evidence <room> <ping-id> [--limit N]
+  ping-delete <room> <ping-id>            drop a resolved ping + its evidence
 
 Env: DV_DEBUG_URL (default http://127.0.0.1:8000), DV_DEBUG_TOKEN (required).`;
 
