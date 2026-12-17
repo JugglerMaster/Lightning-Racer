@@ -192,7 +192,6 @@ COUNTDOWN_STEP = 1.0
 # records the hit, _tick_tag arbitrates). The per-pair cooldown below stops a
 # sustained contact from flipping the role back and forth every tick.
 TAG_SWAP_CD = 1.5
-BLAST_SANITY = 300      # a blast further than this from its sender is clamped
 # §6.6 rework: the cannon burst is a compact cannon-sized pop — the server's
 # AI-traffic damage check uses this radius (mirrors BLAST_R in js/cars.js)
 CANNON_BLAST_R = 40.0
@@ -1886,9 +1885,10 @@ class Game:
                 "speed": float(ai["cruise"]) * 0.8 * self._ai_speed_scale(),
                 "vx": 0.0,
                 "vy": 0.0,
-                # cannon knock impulse (handle_blast adds to it, update_ai
-                # applies + decays it — vx/vy are recomputed from heading
-                # every tick, so a plain impulse there would be overwritten)
+                # cannon knock impulse (the blast-event drain adds to it,
+                # update_ai applies + decays it — vx/vy are recomputed from
+                # heading every tick, so a plain impulse there would be
+                # overwritten)
                 "kx": 0.0,
                 "ky": 0.0,
                 # §26 gust blow-away: one-shot "touched the cloud" flag,
@@ -2069,7 +2069,12 @@ class Game:
         self._init_sim_scene()
         loc = self.sim_locals.get(player.slot)
         if loc is None:
-            return
+            # the seat left earlier (remove_player dropped its Local) and
+            # rejoined: re-seed a fresh one — the explicit writes below
+            # place the car back where the Player says it is
+            loc = self.simmod.Local(player.slot, self.sim_scene.roster)
+            self.sim_locals[player.slot] = loc
+            self.sim_scene.locals.append(loc)
         loc.player.x = player.x
         loc.player.y = player.y
         loc.player.heading = player.heading
@@ -2096,6 +2101,40 @@ class Game:
         if self.sim_scene is None:
             return None
         return self.sim_locals.get(player.slot)
+
+    def _sim_admin_gauges(self, target: Player, *, fuel=None, damage=None,
+                          boost=None):
+        """Write dock-adjusted gauges straight into the seat's sim state
+        (§50): fuel and damage live on the sim Car, boost on the sim Player.
+        The mirror runs before the admin command could ever land between
+        ticks, so writing the Player fields alone would be overwritten —
+        the sim is the authority. The next tick's mirror carries the values
+        back to the fields the dock reads for its acks."""
+        loc = self._get_sim_local(target)
+        if loc is None:
+            return
+        car = loc.roster[loc.player.current]
+        if fuel is not None:
+            car.fuel = fuel
+        if damage is not None:
+            car.damage = damage
+        if boost is not None:
+            loc.player.boost = boost
+
+    def _sim_warp(self, target: Player, x: float, y: float):
+        """Warp the seat's sim car to (x, y) and kill its momentum (§50):
+        a teleport that kept the old velocity would launch the car out of
+        the new spot on the first tick after landing. The Player's px/py
+        stay where the teleport handler put them — the gate crossing test
+        still measures from the pre-teleport spot."""
+        loc = self._get_sim_local(target)
+        if loc is None:
+            return
+        p = loc.player
+        p.x, p.y = x, y
+        p.vx = p.vy = 0.0
+        p.speed = 0.0
+        p.gkx = p.gky = 0.0
 
     # ------------------------------------------------------ traffic pace (§35)
 
@@ -2164,6 +2203,15 @@ class Game:
         for key in [key for key in self.tag_pair_cd if key.startswith(prefix) or key.endswith(suffix)]:
             self.tag_pair_cd.pop(key, None)
         # a pending tag_hit on the leaver is simply dropped by arbitration
+        # §50: drop the leaver's sim Local so the ghost car stops being
+        # simulated — stale held keys would otherwise keep it driving around
+        # the room forever. A rejoin re-seeds a fresh Local through
+        # _sync_player_to_sim (add_player runs it on every join).
+        if self.sim_scene is not None:
+            loc = self.sim_locals.pop(player.slot, None)
+            if loc is not None:
+                with suppress(ValueError):
+                    self.sim_scene.locals.remove(loc)
 
     def joined_players(self):
         return [p for p in self.players.values() if p.joined]
@@ -2569,12 +2617,13 @@ class Game:
         """{t:'admin', cmd, ...} — accepted only on admin-marked connections.
         Commands: set (fuel/damage/boost 0..1), teleport (x/y or landmark),
         repair, refuel, autopilot (manual/assist/kid, relayed to the target
-        client — the roster is authoritative on the client), kick, ai_speed
-        (room-wide traffic pace %), mode (start/stop/restart race/tag/dance).
-        Fuel, boost and damage live in the client rosters, so every state
-        change is relayed to the target as {t:'admin_apply'} (or force_drive)
-        and mirrored here for the dock's gauges; the target also gets a subtle
-        {t:'admin_note'} toast. Every action is console-logged."""
+        client — the driver mode is client-side input generation), kick,
+        ai_speed (room-wide traffic pace %), mode (start/stop/restart
+        race/tag/dance). §50: the seat's sim state is the authority, so the
+        gauge commands write straight into it (fuel/damage per-car, boost
+        per-player) and the target still gets the {t:'admin_apply'} relay
+        plus a subtle {t:'admin_note'} toast. Every action is console-
+        logged."""
         if ADMIN_PASSWORD is None or not player.admin:
             await self.send(player.ws, {
                 "t": "admin_error", "message": "admin login required",
@@ -2727,6 +2776,11 @@ class Game:
             target.fuel = applied.get("fuel", target.fuel)
             target.dmg = applied.get("damage", target.dmg)
             target.boost = applied.get("boost", target.boost)
+            # §50: the sim is the authority — write the gauges straight into
+            # the seat's sim state (fuel/damage per-car, boost per-player)
+            self._sim_admin_gauges(target, fuel=applied.get("fuel"),
+                                   damage=applied.get("damage"),
+                                   boost=applied.get("boost"))
             print(f"[admin] SET {log}: {applied}", flush=True)
             await self.send(target.ws, {"t": "admin_apply", **applied})
             await self.send(target.ws, {
@@ -2774,6 +2828,8 @@ class Game:
             # teleport that hops a gate line counts, same as a relayed drive
             target.px, target.py = target.x, target.y
             target.x, target.y = tx, ty
+            # §50: warp the sim car too, momentum zeroed
+            self._sim_warp(target, tx, ty)
             await self.send(target.ws, {
                 "t": "admin_apply", "x": round(tx, 1), "y": round(ty, 1),
             })
@@ -2789,6 +2845,7 @@ class Game:
         if cmd == "repair":
             print(f"[admin] REPAIR {log}", flush=True)
             target.dmg = 0.0
+            self._sim_admin_gauges(target, damage=0.0)
             await self.send(target.ws, {"t": "admin_apply", "damage": 0.0})
             await self.send(target.ws, {
                 "t": "admin_note", "text": "the marshals repaired your car",
@@ -2802,6 +2859,7 @@ class Game:
         if cmd == "refuel":
             print(f"[admin] REFUEL {log}", flush=True)
             target.fuel = 1.0
+            self._sim_admin_gauges(target, fuel=1.0)
             await self.send(target.ws, {"t": "admin_apply", "fuel": 1.0})
             await self.send(target.ws, {
                 "t": "admin_note", "text": "the marshals refueled your car",
@@ -2828,62 +2886,6 @@ class Game:
         await self.send(player.ws, {
             "t": "admin_ack", "action": "autopilot", "target": target.id,
             "mode": mode,
-        })
-
-    async def handle_blast(self, player: Player, data):
-        """Relay a cannon blast, sanity-clamped near the shooter, skipping them."""
-        if not player.joined or not isinstance(data, dict):
-            return
-        x = clamp(number(data.get("x"), player.x), 0.0, float(self.course.w))
-        y = clamp(number(data.get("y"), player.y), 0.0, float(self.course.h))
-        dx, dy = x - player.x, y - player.y
-        distance = math.hypot(dx, dy)
-        if distance > BLAST_SANITY:
-            scale = BLAST_SANITY / distance
-            x = player.x + dx * scale
-            y = player.y + dy * scale
-        await self.send_others(player, {
-            "t": "blast", "x": round(x, 1), "y": round(y, 1), "by": player.id,
-        })
-        # AI traffic eats the blast server-side: damage + a decaying knock
-        # impulse (update_ai applies kx/ky on top of the driven velocity,
-        # since vx/vy are recomputed from heading every tick). Only AI within
-        # the compact blast radius takes the hit (§6.6 rework, mirrors
-        # BLAST_R in js/cars.js).
-        for ai in self.ai:
-            adx = ai["x"] - x
-            ady = ai["y"] - y
-            d = math.hypot(adx, ady)
-            if d > CANNON_BLAST_R:
-                continue
-            ai["damage"] = min(1, ai["damage"] + 0.22)
-            ai["cruise"] = self._ai_cruise(ai)
-            if d > 1:
-                ai["kx"] = ai["kx"] + adx / d * 120
-                ai["ky"] = ai["ky"] + ady / d * 120
-
-    async def handle_shot(self, player: Player, data):
-        """Relay a cannon shell's launch state (§6.6) so every other client
-        can draw the projectile in flight. The shell is cosmetic here: the
-        shooter's own sim owns the flight and the burst (relayed back as a
-        'blast' once it lands), so this only needs the start point, the
-        velocity and the shooter's id — clamped to sane values near the
-        shooter, same spirit as handle_blast."""
-        if not player.joined or not isinstance(data, dict):
-            return
-        x = clamp(number(data.get("x"), player.x), 0.0, float(self.course.w))
-        y = clamp(number(data.get("y"), player.y), 0.0, float(self.course.h))
-        vx = clamp(number(data.get("vx"), 0.0), -900.0, 900.0)
-        vy = clamp(number(data.get("vy"), 0.0), -900.0, 900.0)
-        dx, dy = x - player.x, y - player.y
-        distance = math.hypot(dx, dy)
-        if distance > 60:
-            scale = 60 / distance
-            x = player.x + dx * scale
-            y = player.y + dy * scale
-        await self.send_others(player, {
-            "t": "shot", "x": round(x, 1), "y": round(y, 1),
-            "vx": round(vx, 1), "vy": round(vy, 1), "by": player.id,
         })
 
     # ------------------------------------------------------------- mode ticks
@@ -2949,6 +2951,13 @@ class Game:
                 # §19: lap 1 starts now — every lap after this is measured
                 # from its own gate-0 crossing
                 p.lap_at = now
+            # §50: race-start grace on the sim players — mirrors the client's
+            # START_GRACE phase-through window. resolve_contacts already
+            # skips dynamic contacts for the same span (go_at); the sim's
+            # own phase gating (buildings, posts, basin) follows along so a
+            # packed grid drives off clean on every authority at once.
+            for loc in self.sim_locals.values():
+                loc.player.startGrace = START_GRACE
             await self.broadcast_msg({"t": "go"})
             await self.broadcast_msg({"t": "mode", "mode": "race", "phase": "racing"})
 
@@ -3064,38 +3073,6 @@ class Game:
         await self.broadcast_msg({
             "t": "tagged", "from": old_it, "to": hit,
         })
-
-    def handle_state(self, player: Player, data):
-        if not player.joined or not isinstance(data, dict):
-            return
-        course = self.course
-        # remember where the car was before this relay lands: the gate check
-        # credits a line only when (px, py) -> (x, y) crosses it, so a
-        # relayed drive across the line counts where a radius around the
-        # gate point never did
-        player.px, player.py = player.x, player.y
-        player.x = clamp(number(data.get("x"), player.x), course.wall + PLAYER_RADIUS, course.w - course.wall - PLAYER_RADIUS)
-        player.y = clamp(number(data.get("y"), player.y), course.wall + PLAYER_RADIUS, course.h - course.wall - PLAYER_RADIUS)
-        player.heading = wrap_angle(number(data.get("heading"), player.heading))
-        player.vx = clamp(number(data.get("vx"), player.vx), -1000, 1000)
-        player.vy = clamp(number(data.get("vy"), player.vy), -1000, 1000)
-        car = data.get("car")
-        # VALID_CARS is a set: an unhashable car (a list/dict from a buggy or
-        # malicious client) would raise TypeError here, and the dispatch
-        # catch-all would kick that player out of the room
-        if isinstance(car, str) and car in VALID_CARS:
-            player.car = car
-        player.sk = bool(data.get("sk"))
-        player.dmg = clamp(number(data.get("dmg"), player.dmg), 0.0, 1.0)
-        player.ab = bool(data.get("ab"))
-        # corner-jump ramp flight flag (§6.4): pure visual relay — the client
-        # says whether this car is airborne; the server only echoes it to the
-        # other seats and exempts fliers from contacts (see resolve_contacts)
-        player.fly = bool(data.get("fly"))
-        # marshal dock gauges (§16): mirrors relayed by the owning client;
-        # the admin panel's set commands write here and relay the result back
-        player.fuel = clamp(number(data.get("fu"), player.fuel), 0.0, 1.0)
-        player.boost = clamp(number(data.get("bs"), player.boost), 0.0, 1.0)
 
     async def handle_input(self, player: Player, data):
         """§50: the client sends inputs (~60 Hz), the server drives sim.step
@@ -4011,6 +3988,10 @@ class Game:
             player.car = sim_car.key
             player.ab = loc.player.abilityActive > 0
             player.fly = loc.player.flying or loc.player.rampFly
+            # drift flag for the remote cars' skid particles (was relayed by
+            # the old client state messages; the sim's drifting flag is the
+            # same predicate net.js used to send)
+            player.sk = loc.player.drifting
             # mirror HUD prompt
             if 0 <= seat < len(self.sim_scene.huds):
                 player.prompt = self.sim_scene.huds[seat].get("prompt", "")
@@ -4071,12 +4052,31 @@ class Game:
                 self.crash_queue.append((x, y, impact, car_key))
             elif etype == "blast":
                 # broadcast to ALL seats (FX + sound for everyone)
+                bx = event.get("x", 0.0)
+                by = event.get("y", 0.0)
                 await self.broadcast_msg({
                     "t": "blast",
-                    "x": round(event.get("x", 0.0), 1),
-                    "y": round(event.get("y", 0.0), 1),
+                    "x": round(bx, 1),
+                    "y": round(by, 1),
                     "seat": event.get("seat"),
                 })
+                # AI traffic eats the blast server-side: damage + a decaying
+                # knock impulse (update_ai applies kx/ky on top of the driven
+                # velocity, since vx/vy are recomputed from heading every
+                # tick). Only AI within the compact blast radius takes the hit
+                # (§6.6 rework, mirrors BLAST_R in js/cars.js). The shooter's
+                # own sim already applied the blast to the player cars.
+                for ai in self.ai:
+                    adx = ai["x"] - bx
+                    ady = ai["y"] - by
+                    d = math.hypot(adx, ady)
+                    if d > CANNON_BLAST_R:
+                        continue
+                    ai["damage"] = min(1, ai["damage"] + 0.22)
+                    ai["cruise"] = self._ai_cruise(ai)
+                    if d > 1:
+                        ai["kx"] = ai["kx"] + adx / d * 120
+                        ai["ky"] = ai["ky"] + ady / d * 120
             elif etype == "fountain":
                 # arbitrate the mode (start race/tag, stop, restart, dance)
                 seat = event.get("seat")
@@ -4545,10 +4545,6 @@ async def websocket_handler(request):
                         await game.handle_input(player, data)
                     elif kind == "mode":
                         await game.handle_mode(player, data)
-                    elif kind == "blast":
-                        await game.handle_blast(player, data)
-                    elif kind == "shot":
-                        await game.handle_shot(player, data)
                     elif kind == "aidev":
                         await game.handle_aidev(player, data)
                     elif kind == "admin_login":
