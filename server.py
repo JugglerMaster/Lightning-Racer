@@ -4088,6 +4088,15 @@ class Game:
         if self.sim_scene is not None and self.players:
             # set onlineCount for fire_fountain_item's online>=2 checks
             self.sim_scene.onlineCount = len(self.joined_players())
+            # gantry posts are solid exactly when the client draws them — race
+            # mode, any phase except staging (mirror of js/main.js updateGateFx:
+            # on = kind === 'race' && phase !== 'stage'). sim.py defaults the
+            # flag True for the parity fixtures and the server never flipped it,
+            # so between races the server crashed cars against posts that were
+            # never rendered: the "hitting object that's invisible" crashes at
+            # the gate lines (ping-1deb73).
+            self.sim_scene.gateGantry["visible"] = (
+                self.mode == "race" and self.mode_phase != "stage")
             # drive the sim (contacts=False: the server runs its own seat-vs-seat
             # pair loop in resolve_contacts instead)
             self.simmod.step(self.sim_scene, TICK_DT, contacts=False)

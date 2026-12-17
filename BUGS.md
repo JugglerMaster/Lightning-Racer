@@ -4,6 +4,25 @@ Running list of known bugs and fix notes. Add new items at the top.
 
 ## Fixed
 
+- **Invisible gate posts crashed cars between races** (reported via marshal
+  ping 2026-12-17 — "hitting object that's invisible"; fixed 2026-12-17):
+  the §50 physics port (`tools/sim.py`) collides cars against the gantry
+  posts (`collide_gate_posts`), gated on `scene.gateGantry['visible']` —
+  but `Scene.__init__` hardcodes the flag True (the parity fixtures never
+  flip it) and `server.py` never set it either, while the client only
+  *draws* the gantry while a race is up (`js/main.js` `updateGateFx`:
+  race mode, any phase except staging). Between races the posts were
+  invisible but solid: driving around the map crashed cars against
+  nothing at the gate lines — the ping's crash cluster ((2628,1748)
+  impact 298, (2611,1729) impact 107, (2589,1776) impact 89) sits exactly
+  on G3/G4's posts. `tick_once` now mirrors the client's rule every tick:
+  `visible = mode == 'race' and mode_phase != 'stage'` — solid during
+  countdown/racing/results (the client draws them then too), inert during
+  staging, tag, dance and free roam. Repro (private :8251 server, raw-WS
+  driver): driving at a G0 post at 350 px/s crashed twice (impact 315 +
+  81.5) and wedged at speed 1 before the fix; after it, zero crashes and
+  the car drives through at full speed.
+
 - **AI traffic cars orbited corners and stalled at gates** (reported in
   play 2026-12-16; fixed 2026-12-16): loop traffic ground to a halt at
   corners and gate lines — worse the faster it went (the marshal dock's
