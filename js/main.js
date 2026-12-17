@@ -3302,7 +3302,10 @@ class DustValleyScene extends Phaser.Scene {
       // back (they'd be dead weight fighting the snapshot render).
       if (!this.multiplayer) updateGustWind(this, dt);
       for (const local of this.locals) {
-        if (local.net) {
+        // Offline seats never join (§50), so local.net exists but is not
+        // joined — the guard must test joined or offline free-roam loses
+        // its physics entirely (collision probes caught this)
+        if (local.net && local.net.joined) {
           // Online: the server's sim is the authority for the player car
           // (§50) — no local physics, no contact passes, no projectile/gust
           // motion. The client is input capture + renderer:
