@@ -4163,6 +4163,156 @@ debug-mcp-probe:662 contention flake that is 12/12 green standalone.
 
 ---
 
+## 54. One-touch service — a button sends the AI to the shop `[~]`
+
+**Motivation (user ask 2026-12-18):** a kid presses one button and the AI
+drives their car to the shop and fills the tank. Two halves: **(a)** the
+button + errand — today the autopilot only services itself once fuel or
+damage crosses a threshold (`AI_FUEL_TRIGGER = 0.22` /
+`AI_DMG_TRIGGER = 0.30`, `js/autopilot.js:54-55`), so a kid waits for a
+near-empty tank before anything happens; **(b)** hardening the refuel leg —
+live play reports the AI is *still flaky at filling up with gas*.
+
+**What exists (§4 foundation):** per-seat drive modes
+(`localStorage.dv_handling`, `DustHandling.setMode/mode`), full autopilot in
+kid mode (`js/autopilot.js`), road-graph routing (`AI_GRAPH`, directed BFS),
+service stops from the graph's service nodes (GAS → refuel, MECH → repair;
+`js/world.js:345-346` = `server.py:325-326`), interact-point fallbacks (gas
+1300,806 r64 / mechanic 1300,1592 r68 — `js/world.js:269-270`), and a
+refuel/repair state machine: graduated approach caps (110/60/24 px/s), a
+coast-to-stop final approach inside 34 px, interact hold, done at
+`fuel >= 0.999` (`js/autopilot.js:557-571`), plus the out-of-fuel tow path
+(`:431-446`). The sim's pump gate: within the 64 px radius, speed ≤ 45,
+holding interact → +0.55 fuel/s (`tools/sim.py:1456-1467`).
+
+### Button + request plumbing
+
+- **New one-shot action `service`** (`js/keys.js:11-28`): rides the press
+  queue like car1-6/interactAlt (`consumePress`/`onEdge`, `js/keys.js:6-9`);
+  default seat 0 `KeyG` (free — seat 0 never binds G; seat 1's ability owns
+  G there), seat 1 `KeyV`, group 'World & Cars', label "Service (auto-drive
+  to shop)". Rebindable like every other action.
+- **Touch:** one more per-seat button beside CYCLE — `index.html`
+  `#tcTop`/`#tcTop2` clusters, `<button data-touch="service">SERVICE</button>`
+  (the CYCLE pattern at `index.html:1129-1134`); `js/touch.js` `bindTap`
+  feeds the same virtual action (`js/touch.js:452-466`), so keyboard and
+  touch share one code path. The edit-mode drag layout
+  (`#touchUI.editing [data-touch]`) picks it up for free.
+- **Consumption:** `main.js` polls `inp.pressed('service')` per seat each
+  frame → `DustAutopilot.requestService(seat)` — a module-level per-seat
+  pending record (`seat → {steps, t}`) in `js/autopilot.js`, deliberately
+  **outside** `local.ai` so an admin teleport (which nulls `local.ai` to
+  reset autopilot state, `tests/ai-driver-probe.spec.js:110-112`) can't eat
+  the request. No new wire message: the errand is client-side like the rest
+  of the autopilot; the server sees only ordinary inputs.
+
+### Errand design
+
+- **Request semantics:** one pending request per seat. Consumed when the car
+  is mobile (patrol/transit, past stage/countdown — during stage/countdown
+  the request stays pending until GO). While already mid-errand the tap is a
+  no-op (the car is already on its way). `fuel <= 0` keeps its existing
+  priority: the tow path owns the car; the request waits for the tow drop.
+- **Errand shape — full service:** damage > `AI_DMG_TRIGGER` → MECH first
+  (repair), then GAS (refuel); otherwise straight to GAS. One tap covers
+  "drive to the mechanic and fill up" — the user's phrasing — and a damaged
+  car that skipped the shop would arrive leaking at the pump. Implementation:
+  the request sets `ai.svc = ['mech', 'gas']` (or `['gas']`); each completed
+  stop pops the queue (`js/autopilot.js:533-556`'s done branch routes to the
+  next queued goal instead of patrol); an empty queue ends the errand.
+- **Mode gating:** kid mode runs the full errand; assist mode routes (AI
+  steering) and holds interact at the stop while the player keeps gas/brake
+  (the §4 assist-service behaviour, `js/autopilot.js:388-390`); manual mode
+  leaves the button inert with a hint to the CONTROLS panel. A course without
+  a pump/shop never triggers the errand (`aiServiceStop` → null,
+  `js/autopilot.js:47-52`).
+- **Feedback:** a one-line note on request ("On our way to the shop" /
+  "Heading to the pump") via the HUD popup text (`hud.popupText`,
+  `js/hud.js:233`); at the stop the sim's own prompts take over (REFUELING...
+  / REPAIRING..., `tools/sim.py:1463,1503`). The SERVICE button shows a
+  pressed/disabled look while an errand is pending or running, so the kid
+  gets visible confirmation.
+
+### Refuel reliability hardening (the flaky-fill fixes)
+
+Code-grounded failure modes in the current refuel leg, all `js/autopilot.js`
+unless noted:
+
+1. **Interact-hold dead zone (5-8 px/s creep).** The final approach brakes
+   when `speed > 5` (`:562-564`) but only holds interact when `speed < 8` —
+   a car creeping through that band (pushed by a queue, bumped by traffic,
+   on a slope) brakes *without* holding interact and drifts through the bay.
+   Fix: **latch the stop sequence once `d < 34`** — brake/handbrake until
+   `speed < 1`, then hold interact with hysteresis (release only when fuel is
+   full or the car moves > 10 px/s again). The 60 px early interact (`:569`)
+   stays, but only inside the latched state.
+2. **Overshoot into the bay.** The graduated caps + the -0.4 brake coast can
+   overshoot the stop point on a slope or when pushed; today the recovery is
+   just re-approach (orbiting). Fix: the latch's handbrake holds the car at
+   the point; an overshoot past 60 px backs out and re-approaches once before
+   the leg is declared blocked.
+3. **Occupied-bay loop.** The 64 px pump radius effectively fits one car; a
+   stalled occupant (player or AI) means the AI wedges on it, stuck-recovery
+   backs out, re-plans to the same goal → wedge/back-out loop (the same shape
+   as the 2026-12-10 showroom wedge, `:542-553`). Fix: approach-leg blocked
+   detection (the stuck counter, or 8 s without progress toward the stop
+   point) → **wait at distance ~150 px back along the approach axis**,
+   mirroring the server AI's queue standoff (`AI_QUEUE_STANDOFF`,
+   `server.py:1068`), retrying; bay still occupied after 30 s → give up
+   (patrol + "Pump is busy" note); the fuel threshold re-triggers the errand
+   later. Same treatment for MECH.
+4. **Assist interplay (no code change):** the sim's speed ≤ 45 gate
+   (`tools/sim.py:1457`) keeps refuelling correct while the player brakes;
+   the latch only arms in kid mode.
+5. **Tow hand-off:** fuel ≤ 0 mid-errand → tow mode (`:431-446`) teleports to
+   the pump; the refuel finishes in place — the `ai.svc` queue survives the
+   tow (cleared only on completion or give-up).
+
+### Edge cases / decisions
+
+- **Any phase, no grace interaction:** the errand works in free roam and
+  during races (the autopilot already patrols while a race is up); during
+  stage/countdown the request simply waits for GO — it never moves the car
+  on its own, so the stage-grace work is untouched.
+- **Race cost:** leaving the course mid-race to refuel costs the race —
+  allowed, same as today's automatic errands (the sim has no penalty).
+- **No server change, no parity impact:** client input generation only; the
+  sim's pump/shop gates, rates and prompts are untouched. Parity stays 17/17.
+
+### Test plan
+
+- **`tests/service-probe.spec.js`** (new; dedicated server on a fresh port
+  ~8252, the `ai-driver-probe` harness — `joinGame` / `adminLogin` /
+  `adminTeleport` with speed kick + `local.ai = null` reset,
+  `DustHandling.setMode(0, 'kid')`):
+  1. Happy path: low-fuel car placed on the loop, press SERVICE (keyboard
+     `KeyG` and the touch button) → the car leaves patrol, stops within 34 px
+     of the GAS stop, fuel climbs to ≥ 0.999, then it resumes patrol.
+  2. Damaged + low fuel → MECH first (damage → ≤ 0.004), then GAS.
+  3. Request during stage/countdown (race started from the dock) → held,
+     consumed at GO.
+  4. Request while already refuelling → no-op, no re-route.
+  5. Occupied bay: a second car parked inside the pump radius → the requester
+     waits at distance and refuels once the bay clears; assert no
+     wedge/back-out oscillation around the bay (position variance bound).
+  6. Manual mode: request leaves the car alone (inert button).
+- **Gates:** `tools/check-parity.mjs` (17/17 — no sim code touched), full
+  Playwright suite (the five baseline reds excepted), `node --check` on every
+  changed js, live check on :8000 at the next restart (probes never disrupt
+  the user's active session — dedicated ports only).
+
+### Rollout
+
+1. `js/keys.js` + `index.html` + `js/touch.js`: action, SERVICE button, tap
+   wiring.
+2. `js/main.js`: press-queue consumption → `DustAutopilot.requestService`.
+3. `js/autopilot.js`: request consumption, `ai.svc` queue, stop latch +
+   hysteresis, occupied-bay wait/give-up, notes.
+4. Probe + gates, then the usual commit pattern (feature commit with the
+   claim row in progress, docs commit flipping it to shipped).
+
+---
+
 ## Build order
 
 1. ~~**0.1 boost**~~ — done (verified: browser probes + user driving test)
