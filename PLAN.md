@@ -2943,8 +2943,24 @@ impact from roaming AI has to still hurt.
   - `onNetModeEnd` zeroes it for all locals — a STOP during
     stage/countdown must not leave the window armed; the cars are solid
     again.
+- **Server static mirror (`server.py`, 2026-12-18):** user bug: "when race
+  mode starts, players don't drive through objects and get stuck". The
+  client mirror above is inert online (§50: joined seats skip
+  `updatePlayer`), and the sim's STATIC stack (collide_buildings / posts /
+  basin / parked cars) is gated only on `player.phase` — which the server
+  armed only at GO. Meanwhile the convoy driver walks every seat car in a
+  straight line across the town's buildings, so a staging car pinned
+  against the first static it crossed while the convoy floored the
+  throttle. The server now mirrors the client window onto the sim Local:
+  `STAGE_PHASE_GRACE = 30.0` beside `START_GRACE`, armed on every seat's
+  Local in `_start_race` and for a mid-stage/countdown joiner in
+  `add_player` (the mirror of `onNetWelcome`'s convoy branch), zeroed in
+  `_end_mode` (the mirror of `onNetModeEnd`); GO still re-arms the short
+  `START_GRACE`. The window self-expires — stage + countdown run ≤ ~23 s
+  against the 30 s margin, and the sim decrements it every step.
 - Both layers carry the same window as §30's grace does: client folds it
-  into `player.phase` (push gates), server skips contact resolution.
+  into `player.phase` (push gates), server skips contact resolution and —
+  since 2026-12-18 — phases the sim's static stack too.
 
 ### Verified
 
@@ -2956,6 +2972,17 @@ impact from roaming AI has to still hurt.
   280 on the default 80% pace) relays a hit; the whole window stays
   bump-free while `phase` holds; STOP during the window zeroes the armed
   grace and clears `phase` on both seats.
+- **2026-12-18 follow-up test:** the same spec grew a third test — the host
+  warped onto the gas station's center axis (x 1300, 40 px south of the
+  south face) during the stage crosses the box head-on: pre-fix the solid
+  static stack pins it at y ≈ 930 for the whole window (headless check:
+  every one of the 10 grid slots pins — the grid block sits directly north
+  of the axis, so the convoy's proportional steer stays head-on and
+  steering can't peel the car off the face); post-fix it is at y ≈ 775 by
+  1.4 s, clear of the north face. The STOP half releases the convoy driver
+  first (an armed driver never lets the car sit at the fountain), ends the
+  mode, and proves the town is solid again (resting against the face,
+  y > 920). Verified pre-fix RED against HEAD's server.py, post-fix GREEN.
 - `python -m py_compile server.py`, `node --check` on cars/main: clean.
 
 ---

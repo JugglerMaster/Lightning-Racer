@@ -4,6 +4,29 @@ Running list of known bugs and fix notes. Add new items at the top.
 
 ## Fixed
 
+- **Race start: cars circle the start line instead of sitting in the grid**
+  (reported in play 2026-12-18 via marshal ping ping-c742c9; evidence:
+  `reports/20261218-inc-20261218-154418-2dadfa.md` + its addendum; fixed
+  2026-12-18): the cars circled once around the start line instead of
+  turning and sitting in their exact grid slots. Root cause: since §50,
+  staging is server-authoritative — the client's staging driver only chases
+  the slot in a straight line (no reverse, no in-place spin, no pathing;
+  `js/main.js:745-786`) while the server sim kept statics solid through the
+  stage/countdown window even though the client phases through everything in
+  that same window (`STAGE_PHASE_GRACE`, `js/cars.js:123-132`). A car
+  clipped by a static couldn't dock and the straight-line chase circled the
+  obstacle until the 20 s stage timeout. Pre-§50 the local magnet-glide +
+  in-place spin (`js/main.js:789-804`) is what made the car "turn and sit in
+  the exact spot". Fix: the server-mirrored `STAGE_PHASE_GRACE = 30.0`
+  (armed at `_start_race` and for stage/countdown joiners, zeroed in
+  `_end_mode`; GO re-arm unchanged) — probe test 3 verified pre-fix RED /
+  post-fix GREEN, parity 17/17. The capture-time auto-diagnosis
+  ("sand_speed_cap") is the room state after the race had ended, not the
+  bug. Known residual: the AI idle ring (34 px) is wider than the server
+  arrival ring (30 px) — a 4 px deadband where a stopped car waits out the
+  timeout; follow-up to align the rings. The live :8000 server picks the fix
+  up at its next restart.
+
 - **AI fuel-out pileup at the gas pump: queued cars lock into a 16-second
   grind while an exiting car crawls through them** (reported via marshal
   ping 2026-12-17 ping-34cafd "AI stuck — stuck hitting each other";
@@ -241,27 +264,6 @@ Running list of known bugs and fix notes. Add new items at the top.
   traffic (`js/remote.js`). The HUD damage bar is unchanged.
 
 ## Open
-
-- **Race start: cars circle the start line instead of sitting in the grid**
-  (reported in play 2026-12-18 via marshal ping ping-c742c9; evidence:
-  `reports/20261218-inc-20261218-154418-2dadfa.md` + its addendum): the cars
-  circled once around the start line instead of turning and sitting in their
-  exact grid slots. Root cause: since §50, staging is server-authoritative —
-  the client's staging driver only chases the slot in a straight line (no
-  reverse, no in-place spin, no pathing; `js/main.js:745-786`) while the server
-  sim kept statics solid through the stage/countdown window even though the
-  client phases through everything in that same window (`STAGE_PHASE_GRACE`,
-  `js/cars.js:123-132`). A car clipped by a static couldn't dock and the
-  straight-line chase circled the obstacle until the 20 s stage timeout.
-  Pre-§50 the local magnet-glide + in-place spin (`js/main.js:789-804`) is what
-  made the car "turn and sit in the exact spot". Fix pending commit: the
-  server-mirrored `STAGE_PHASE_GRACE = 30.0` (armed at `_start_race` and for
-  stage/countdown joiners, zeroed in `_end_mode`; GO re-arm unchanged). Probe
-  test 3 is pre-fix RED / post-fix GREEN; parity 17/17. The capture-time
-  auto-diagnosis ("sand_speed_cap") is the room state after the race had ended,
-  not the bug. Known residual: the AI idle ring (34 px) is wider than the
-  server arrival ring (30 px) — a 4 px deadband where a stopped car waits out
-  the timeout; follow-up to align the rings.
 
 - **Driving view judders; worse since the §50 server-authoritative rewrite**
   (reported in play 2026-12-17): the user sees a jittery screen while driving

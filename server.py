@@ -213,6 +213,20 @@ RACE_RESULT_HOLD = 6.0  # seconds the results stay up before free roam
 # message (stage) through the countdown nobody is shoved either — see the
 # phase-through window gate at the top of resolve_contacts.
 START_GRACE = 2.0
+# §38 static mirror (user bug 2026-12-18: "when the race mode starts, players
+# don't drive through objects and get stuck"): the client arms STAGE_PHASE_GRACE
+# (js/cars.js, 30 s) across the whole stage/countdown window, but online the
+# client's phase is inert (§50 — joined seats skip updatePlayer) and the sim's
+# STATIC stack (collide_buildings / posts / basin / parked cars) is gated only
+# on player.phase, which the server armed only at GO. Meanwhile the convoy
+# driver walks every seat car in a straight line across the town's buildings,
+# so a staging car pins against the first static it crosses while the convoy
+# floors the throttle. This is the server-side mirror of the client window:
+# armed on every seat's sim Local at _start_race (and for a mid-stage joiner),
+# zeroed in _end_mode; GO still re-arms the short START_GRACE. 30 s covers
+# stage + countdown (STAGE_TIMEOUT 20 s + COUNTDOWN_STEP x3 ~= 23 s) with
+# margin, and the sim decrements it every step, so the window self-expires.
+STAGE_PHASE_GRACE = 30.0
 # Traffic pace knob (§35): ai_speed_pct is a percentage of the FASTEST player
 # car's top speed (AI_SPEED_REF — the Comet at 350 px/s), NOT of each AI's own
 # cruise. Every AI car shares one scale factor, so their spread (Boulder slow,
@@ -2360,6 +2374,14 @@ class Game:
             self.debug.note_join(slot)
         # §50: sync the player's initial state to the sim
         self._sync_player_to_sim(player)
+        # §38 static mirror: a joiner during stage/countdown lands inside the
+        # phase-through window too — arm the same long grace on their sim
+        # Local (the client arms it in onNetWelcome's convoy branch), or the
+        # staging car pins against the first static it crosses.
+        if self.mode == "race" and self.mode_phase in ("stage", "countdown"):
+            loc = self.sim_locals.get(player.slot)
+            if loc is not None:
+                loc.player.startGrace = STAGE_PHASE_GRACE
         # mid-race joiner (§6.3): auto-marked arrived and handed a free grid
         # slot when one exists, so they simply flow into the running race
         if self.mode == "race" and self.stage_slots:
@@ -2617,6 +2639,14 @@ class Game:
         self.stage_deadline = now + STAGE_TIMEOUT
         for p in racers:
             self._reset_race_fields(p, now)
+        # §38 static mirror: arm the phase-through window on every seat's sim
+        # Local — the client arms the same STAGE_PHASE_GRACE in onNetMode, but
+        # online the client phase is inert (§50), so without this a staging car
+        # pins against the first static the convoy walks it across. GO re-arms
+        # the short START_GRACE; the sim decrements the window every step, so
+        # it self-expires if the race never reaches GO.
+        for loc in self.sim_locals.values():
+            loc.player.startGrace = STAGE_PHASE_GRACE
         await self.broadcast_msg({"t": "mode", "mode": "race", "phase": "stage"})
         await self.broadcast_msg({"t": "stage", "slots": self.stage_slot_payload()})
 
@@ -2669,6 +2699,11 @@ class Game:
             p.lap_at = 0.0
             p.laps = []
             p.pb = False
+        # §38 static mirror: STOP during stage/countdown leaves the cars solid
+        # — zero the armed STAGE_PHASE_GRACE on every sim Local (the mirror of
+        # onNetModeEnd's zeroing on the client). GO re-arms the short grace.
+        for loc in self.sim_locals.values():
+            loc.player.startGrace = 0.0
         await self.broadcast_msg({"t": "modeEnd"})
 
     async def _restart_mode(self, now: float):

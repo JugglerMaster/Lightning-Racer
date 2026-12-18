@@ -41,6 +41,19 @@
 // still relays a hit — AI roams the grid while players wait to start, and
 // being run into must still hurt. A STOP during the window must zero the
 // client's armed grace (onNetModeEnd).
+//
+// The third test covers the SERVER side of the §38 window — the static
+// stack. The client's convoy driver walks every seat car in a straight line
+// from the spawn ring to the grid, across the town's buildings; online the
+// client phase is inert (§50), so the statics have to phase on the server
+// too or a staging car pins against the first static it crosses while the
+// convoy floors the throttle (the user-reported bug). The server sim now
+// carries the same STAGE_PHASE_GRACE the client arms (server.py): stage
+// arms it on every seat, a mid-stage joiner gets it too, GO re-arms the
+// short START_GRACE, and _end_mode zeroes it (the mirror of onNetModeEnd).
+// The proof is positional: warp a staging car into the gas-station approach
+// and the convoy carries it out across the building; STOP makes the town
+// solid again (the same warp is blocked at the face).
 const { test, expect } = require('@playwright/test');
 const { startDedicatedServer, stopDedicatedServer } = require('./dedicated-server');
 
@@ -461,6 +474,104 @@ test('phase-through window: seats and traffic phase until GO, AI damage still la
     return { grace: p.startGrace };
   });
   expect(rivalStopped.grace, 'the rival seat is zeroed too').toBe(0);
+
+  expect(errors, 'no page errors').toEqual([]);
+});
+
+test('staging phase-through: the server phases the statics for a convoy-walking car, STOP makes them solid', async ({ page, context }) => {
+  const rival = await context.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(String(e)));
+  rival.on('pageerror', (e) => errors.push(String(e)));
+
+  await joinGame(page, 'Host');
+  await joinGame(rival, 'Rival');
+  await adminLogin(page);
+  await adminLogin(rival);
+
+  // park both seats at the fountain (the menu lives there)
+  await placeCar(page, 1600, 1200);
+  await placeCar(rival, 1620, 1220);
+  await page.waitForTimeout(300);
+
+  // ---- start RACE through the fountain menu (key 1 = race) ----
+  await page.waitForFunction(
+    () => window.dustValley.scene.scenes[0].locals[0].fmOpen,
+    null, { timeout: 5000 },
+  );
+  await page.evaluate(() => {
+    DustKeys.setVirtual(0, 'car1', true);
+    DustKeys.setVirtual(0, 'car1', false);
+  });
+  for (const p of [page, rival]) {
+    await p.waitForFunction(
+      () => {
+        const s = window.dustValley.scene.scenes[0];
+        return !!(s.modeInfo && s.modeInfo.kind === 'race' && s.modeInfo.phase === 'stage');
+      },
+      null, { timeout: 40000 },
+    );
+  }
+
+  // ---- the client mirror arms the long window on the host seat ----
+  const armed = await graceState(page);
+  expect(armed.grace, 'stage arms the phase-through grace').toBeGreaterThan(20);
+
+  // ---- warp the host into the gas-station approach during the stage ----
+  // The gas-station box is x 1252..1348, y 848..912 (sim BUILDINGS: center
+  // (1300, 880), 96x64). The car lands ON the box's center axis (x 1300),
+  // 40 px south of the south face at 250 px/s heading north, so the convoy's
+  // straight-line walk to the grid (rows y 375/425) carries it across the
+  // building head-on. Pre-fix the server sim's static stack is solid for
+  // staging cars (startGrace armed only at GO): the axial MTV push pins the
+  // car against the south face at y ~= 930 for the whole window — headless
+  // check: every one of the 10 grid slots pins at y 930.2..931.4 for 3 s,
+  // because the grid block sits almost directly north of the axis, so the
+  // proportional steer stays head-on and steering can't peel the car off the
+  // face. Post-fix the STAGE_PHASE_GRACE window phases the statics: every
+  // slot crosses (y 773.6..777.2 at 1.4 s — past the north face 848 minus
+  // the 18 px half-length, with ~53 px of margin).
+  await adminTeleport(page, 1300, 952, 0, 250);
+  await page.waitForTimeout(1400);
+  const through = await graceState(page);
+  expect(through.grace, 'still inside the phase-through window').toBeGreaterThan(0);
+  expect(through.y, 'the convoy carries the staging car across the gas station').toBeLessThan(815);
+
+  // ---- STOP: _end_mode zeroes the armed window on the server ----
+  // Release the host's convoy driver FIRST: updateStagingAI's online branch
+  // is a pure input generator, so while armed it keeps floor-driving the car
+  // toward its slot and the car never sits at the fountain long enough for
+  // the menu to open (disarmStaging clears aiCmd/aiFull, so the next input
+  // messages carry zero axes).
+  await page.evaluate(() => {
+    window.dustValley.scene.scenes[0].disarmStaging(
+      window.dustValley.scene.scenes[0].locals[0],
+    );
+  });
+  await placeCar(page, 1600, 1200);
+  await page.waitForTimeout(300);
+  await page.waitForFunction(
+    () => window.dustValley.scene.scenes[0].locals[0].fmOpen,
+    null, { timeout: 8000 },
+  );
+  await page.evaluate(() => {
+    DustKeys.setVirtual(0, 'car3', true);
+    DustKeys.setVirtual(0, 'car3', false);
+  });
+  await page.waitForFunction(
+    () => !window.dustValley.scene.scenes[0].modeInfo,
+    null, { timeout: 10000 },
+  );
+  await page.waitForTimeout(250);
+
+  // ---- free roam: the town is solid again ----
+  // Same warp, same kick — with the window zeroed the sim's static stack
+  // blocks the car at the south face (resting center y >= 912 + 18 = 930;
+  // assert > 920) instead of letting it phase through to the grid side.
+  await adminTeleport(page, 1300, 952, 0, 250);
+  await page.waitForTimeout(700);
+  const solid = await graceState(page);
+  expect(solid.y, 'statics are solid again after the mode ends').toBeGreaterThan(920);
 
   expect(errors, 'no page errors').toEqual([]);
 });
