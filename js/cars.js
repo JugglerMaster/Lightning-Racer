@@ -638,11 +638,12 @@ function updatePlayer(scene, local, dt) {
     // authority — 25% for very gentle steering, 200% for razor sharp
     const sens = window.DustHandling ? DustHandling.steer(local.seat) : 1;
     // speed dulls quick steering: above ~90 px/s the turn authority falls to
-    // about a third at top speed, so flicking the wheel at speed barely
-    // nudges the car
-    const speedDull = 1 - 0.65 * Phaser.Math.Clamp((speedAbs - 90) / 240, 0, 1);
+    // about a half at top speed, so flicking the wheel at speed still bites —
+    // the old third floor read as slow (2026-12-18 tuning pass, user ask);
+    // holding a direction charges the rest back (below)
+    const speedDull = 1 - 0.5 * Phaser.Math.Clamp((speedAbs - 90) / 240, 0, 1);
     // ...but holding one direction charges a grip bonus: it starts ramping
-    // after ~0.25s and is full after ~1s, restoring full turn rate —
+    // after ~0.15s and is full after ~0.75s, restoring full turn rate —
     // a sustained hold still carves a sharp corner even at speed. Release or
     // flip direction and the charge drops instantly. Same-DIRECTION, not same
     // VALUE: analog axes (touchstick tremor, gamepad stick noise, the AI
@@ -656,7 +657,7 @@ function updatePlayer(scene, local, dt) {
       player.steerHold = 0;
     }
     player.lastSteer = steer;
-    const charge = Phaser.Math.Clamp((player.steerHold - 0.25) / 0.75, 0, 1);
+    const charge = Phaser.Math.Clamp((player.steerHold - 0.15) / 0.6, 0, 1);
     // lerp from the dulled rate to 1.0 (never sharper than the old constant);
     // SILK RIDE corners at the full turn rate — no speed dulling at all.
     // The brake slide multiplies turn authority: a tighter turning radius

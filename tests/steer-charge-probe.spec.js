@@ -19,7 +19,7 @@
 // Method (the steering-experiment measurement, frozen into a test): wind up
 // eastbound along the top straight (y=400) to ~300 px/s, steer RIGHT into
 // the open infield sand, hold ~2.2 s, and compare the charged turn rate
-// (t+1200..1700 ms, after the 0.25 s ramp + 1 s full charge) of a
+// (t+1200..1700 ms, after the 0.15 s ramp + 0.75 s full charge) of a
 // jittered 0.7 ± 0.02 feed (the touchstick shape) against a constant 0.7
 // feed (the control that charged even under the old equality gate).
 // Pre-fix the jittered rate was ~0.70x the constant one (1.15 vs 1.65

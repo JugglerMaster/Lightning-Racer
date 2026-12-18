@@ -307,8 +307,10 @@ persistence).
 - **Steering sensitivity slider** (25–200 %, per seat) in the CONTROLS →
   HANDLING panel; multiplies `car.turn` — verified linear (1.66°/6.63°/
   13.26° per frame at 25/100/200 %). High-speed steering dulls from 90 px/s
-  to a 0.35× floor; holding a steer direction charges the turn up to a 1.25 s
-  cap so slow-speed manoeuvring isn't twitchy.
+  to a 0.5× floor (0.35× before the 2026-12-18 tuning pass — the user still
+  found it slow at speed); holding a steer direction charges the turn back —
+  full at 0.75 s (was 1.0 s) — up to a 1.25 s hold cap so slow-speed
+  manoeuvring isn't twitchy.
 - **Drive modes** — `localStorage.dv_handling` per seat, now
   `{steer, drive}` with `drive ∈ 'manual' | 'assist' | 'kid'`; the old
   boolean `kid` migrates on load. API: `DustHandling.setMode / cycleMode /

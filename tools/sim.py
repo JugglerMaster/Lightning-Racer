@@ -1199,13 +1199,16 @@ def update_player(scene, local, dt):
         # (same-DIRECTION, not same value: analog axes jitter every frame —
         # float equality starved the charge under touchstick/gamepad input,
         # ping-35e008 / ping-f9201e)
-        speedDull = 1.0 - 0.65 * clamp((speedAbs - 90.0) / 240.0, 0.0, 1.0)
+        # 2026-12-18 tuning pass (user ask: steering still felt slow): the
+        # top-speed floor rose 0.35x -> 0.50x and the charge ramp is 0.15s ->
+        # 0.75s full (was 0.25s -> 1.0s); mirrored in js/cars.js updatePlayer
+        speedDull = 1.0 - 0.5 * clamp((speedAbs - 90.0) / 240.0, 0.0, 1.0)
         if steer != 0.0 and steer * player.lastSteer > 0.0:
             player.steerHold = min(1.25, player.steerHold + dt)
         else:
             player.steerHold = 0.0
         player.lastSteer = steer
-        charge = clamp((player.steerHold - 0.25) / 0.75, 0.0, 1.0)
+        charge = clamp((player.steerHold - 0.15) / 0.6, 0.0, 1.0)
         turnMul = ((1.0 if silk else speedDull + charge * (1.0 - speedDull))
                    * (1.25 if sliding else 1.0)
                    * (HANDBRAKE_TURN if handbrake else 1.0)
