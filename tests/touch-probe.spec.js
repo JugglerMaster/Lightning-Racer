@@ -15,12 +15,39 @@
 // the tightest viewports, and each seat's CYCLE / stick route to that seat's
 // car and DustKeys axes only.
 //
+// §50 note: the server's sim owns placement and the car swap. The CYCLE
+// tests place through the admin teleport channel (each seat admin-logs-in on
+// its own connection — seat 2 rides window.DustNet2 — and warps its own car)
+// and wait on the mirrored snapshot state (`local.current` flips when the
+// swapped car key rides the row back), not the fixed client-side
+// container writes + timeouts the offline audit ran with. The whole file
+// runs against a private world: the swap tests need an admin channel (a
+// shared port would inherit whatever password the spawning shell had) and a
+// quiet one (a sibling tab's car could bump ours off the shop mid-measure).
+//
 // Baseline before the audit fixes: the single non-wrapping #tcTop row (~576 px
 // of buttons) pushes HAND / II / MOVE past the right edge on portrait phones.
 const { test, expect } = require('@playwright/test');
+const { startDedicatedServer, stopDedicatedServer } = require('./dedicated-server');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+
+// private world for the whole file (see the §50 note in the header): the
+// CYCLE tests admin-teleport their seats onto the shop, so the server must
+// carry a known admin password — an explicit one, not the spawning shell's
+const DEDICATED_PORT = 8260;
+const ADMIN_PASSWORD = 'touch-probe';
+let dedicated = null;
+
+test.beforeAll(async () => {
+  dedicated = await startDedicatedServer(DEDICATED_PORT, { ADMIN_PASSWORD });
+});
+
+test.afterAll(async () => {
+  stopDedicatedServer(dedicated);
+  dedicated = null;
+});
 
 const DEVICES = [
   { name: 'iphone-se-portrait', viewport: { width: 375, height: 667 } },
@@ -34,7 +61,7 @@ const DEVICES = [
 const SHOT_DIR = path.join(os.tmpdir(), 'opencode', 'touch-matrix');
 
 async function joinWithTouchOn(page) {
-  await page.goto('/?touch=1');
+  await page.goto(dedicated.base + '/?touch=1');
   await page.fill('#nameInput', 'touch-audit');
   await page.click('#joinBtn');
   await page.waitForFunction(
@@ -53,7 +80,7 @@ async function joinWithTouchOn(page) {
 // connecting. The scene must exist first — applyLocalPlayers() reaches the
 // scene through window.dustValley and is a no-op before boot finishes.
 async function joinWithTouchOn2P(page) {
-  await page.goto('/?touch=1');
+  await page.goto(dedicated.base + '/?touch=1');
   await page.waitForFunction(
     () => window.dustValley && window.dustValley.scene &&
       window.dustValley.scene.getScene('dust-valley'),
@@ -67,6 +94,101 @@ async function joinWithTouchOn2P(page) {
     () => document.getElementById('touchUI').classList.contains('on'),
     null, { timeout: 10000 },
   );
+}
+
+// ---- §50 placement + swap waiting (the CYCLE tests) ----------------------
+// The admin channel on the joined tab, per seat: seat 2 rides its own
+// connection (window.DustNet2), so each seat authenticates and warps its own
+// car — the same wire path as the fountain / checkpoint probes.
+
+async function adminLogin(page, seat) {
+  await page.evaluate(({ pw, seat }) => {
+    window.__acks = window.__acks || { 0: [], 1: [] };
+    const net = seat === 1 ? window.DustNet2 : window.DustNet;
+    net.on('admin-message', (m) => window.__acks[seat].push(m));
+    net.sendRaw({ t: 'admin_login', password: pw });
+  }, { pw: ADMIN_PASSWORD, seat });
+  await page.waitForFunction(
+    (seat) => window.__acks[seat].some(
+      (a) => a.t === 'admin_ack' && a.action === 'login',
+    ),
+    seat, { timeout: 8000 },
+  );
+}
+
+// Teleport this seat's own car to (x, y), momentum zeroed (no heading/speed:
+// the shop gate needs the car stopped). The landing spot is clamped to the
+// course walls server-side, so the mirror is checked by distance, not by
+// absolute position.
+async function adminTeleport(page, seat, x, y) {
+  const id = await page.evaluate((seat) => {
+    const net = seat === 1 ? window.DustNet2 : window.DustNet;
+    return net.playerId;
+  }, seat);
+  await page.evaluate(({ seat, id, x, y }) => {
+    const net = seat === 1 ? window.DustNet2 : window.DustNet;
+    net.sendRaw({ t: 'admin', cmd: 'teleport', target: id, x, y });
+  }, { seat, id, x, y });
+}
+
+// Park a seat at the mechanic shop, stopped. offset shifts the landing spot
+// along x so two parked seats stay apart inside the bay.
+async function parkAtMechanic(page, seat, offset) {
+  const spot = await page.evaluate((offset) => {
+    const m = INTERACT.mechanic;
+    return { x: m.x + (offset || 0), y: m.y };
+  }, offset || 0);
+  await adminTeleport(page, seat, spot.x, spot.y);
+}
+
+// The mirror lands at the teleport spot within a snapshot cadence; both the
+// sim's shop gate and the client's own CYCLE gate read the mirrored position.
+// inside=true waits for the bay radius, false for the car to be out of it.
+async function waitMech(page, seat, inside) {
+  await page.waitForFunction(({ seat, inside }) => {
+    const s = window.dustValley.scene.scenes[0];
+    const p = s.locals[seat].player;
+    const mech = INTERACT.mechanic;
+    const d = Math.hypot(p.container.x - mech.x, p.container.y - mech.y);
+    return inside ? d < mech.r : d > mech.r;
+  }, { seat, inside }, { timeout: 10000 });
+}
+
+// The swap is server-decided: the queued car key is consumed at the shop and
+// the new car rides the snapshot row back (remote.js syncs local.current +
+// the CYCLE readout). Wait for the index, never a fixed timeout — a next tap
+// fired before the swap lands would compute its target from a stale index.
+async function waitCurrent(page, seat, expected) {
+  await page.waitForFunction(({ seat, expected }) => {
+    const s = window.dustValley.scene.scenes[0];
+    return s.locals[seat].current === expected;
+  }, { seat, expected }, { timeout: 10000 });
+}
+
+// The marshal dock opens after admin-login and, on a phone-sized viewport,
+// its 292 px panel covers most of the screen — including the CYCLE buttons
+// (z-index 35 eats the taps). Collapse it the way a driver would once the
+// placement is done: the panel hides, the little MARSHAL tab stays at the
+// right edge, and the keyboard capture goes back to the car.
+async function collapseMarshalDock(page) {
+  await page.click('#adCollapse');
+  await page.waitForFunction(() => {
+    const dock = document.getElementById('adminDock');
+    const panel = dock && dock.querySelector('.ad-panel');
+    return !!(dock && dock.classList.contains('ad-collapsed') &&
+      panel && getComputedStyle(panel).display === 'none');
+  }, null, { timeout: 5000 });
+}
+
+// Both seats' player ids exist server-side (join acks landed) before any
+// teleport is sent.
+async function waitJoined(page, seats) {
+  await page.waitForFunction((seats) => {
+    const s = window.dustValley.scene.scenes[0];
+    return s.locals.slice(0, seats).every(
+      (l) => l.net && l.net.joined && l.net.playerId,
+    );
+  }, seats, { timeout: 20000 });
 }
 
 async function measure(page) {
@@ -173,7 +295,7 @@ test('an off-screen control is healed back into the visible area', async ({ page
 // display:none until the game joins).
 test('the overlay box tracks the visual viewport', async ({ page }) => {
   await page.setViewportSize({ width: 412, height: 915 });
-  await page.goto('/?touch=1');
+  await page.goto(dedicated.base + '/?touch=1');
   await page.waitForFunction(
     () => document.getElementById('touchUI').style.width !== '',
     null, { timeout: 10000 },
@@ -217,23 +339,20 @@ test('CYCLE advances the roster through the shop-gated switchCar path', async ({
     };
   });
 
-  // parked at the mechanic shop, stopped: every tap is legal
-  await page.evaluate(() => {
-    const p = window.dustValley.scene.scenes[0].locals[0].player;
-    const mech = INTERACT.mechanic;
-    p.container.x = mech.x;
-    p.container.y = mech.y;
-    p.vx = 0;
-    p.vy = 0;
-  });
-  await page.waitForTimeout(200);
+  // parked at the mechanic shop, stopped: every tap is legal (§50: the sim
+  // gates the swap, so the placement is the admin teleport, not a client write)
+  await waitJoined(page, 1);
+  await adminLogin(page, 0);
+  await parkAtMechanic(page, 0);
+  await waitMech(page, 0, true);
+  await collapseMarshalDock(page);
 
   const start = await readState();
   expect(start.label, 'the button reads out the car being driven').toBe(start.carName);
 
   for (let i = 1; i <= start.rosterLen; i++) {
     await page.click('[data-touch="cycle"]');
-    await page.waitForTimeout(120);
+    await waitCurrent(page, 0, (start.current + i) % start.rosterLen);
     const st = await readState();
     expect(st.current, `tap ${i} advances the roster`).toBe((start.current + i) % start.rosterLen);
     expect(st.label, `tap ${i} readout follows the car`).toBe(st.carName);
@@ -243,17 +362,12 @@ test('CYCLE advances the roster through the shop-gated switchCar path', async ({
   expect(wrapped.current, 'the roster wraps').toBe(start.current);
 
   // away from the shop the same taps are refused: the keyboard gate applies
-  await page.evaluate(() => {
-    const p = window.dustValley.scene.scenes[0].locals[0].player;
-    p.container.x = 700;
-    p.container.y = 1000;
-    p.vx = 0;
-    p.vy = 0;
-  });
-  await page.waitForTimeout(200);
+  // (the refusal is the client's — the tap never queues the car key)
+  await adminTeleport(page, 0, 700, 1000);
+  await waitMech(page, 0, false);
   const gated = await readState();
   await page.click('[data-touch="cycle"]');
-  await page.waitForTimeout(150);
+  await page.waitForTimeout(400);
   const still = await readState();
   expect(still.current, 'no shop, no swap').toBe(gated.current);
   expect(still.label, 'the readout does not drift').toBe(gated.carName);
@@ -406,25 +520,23 @@ test('seat 2\'s CYCLE swaps seat 2\'s car only', async ({ page }) => {
   });
 
   // both cars parked at the mechanic shop, stopped: every tap is legal
-  await page.evaluate(() => {
-    const s = window.dustValley.scene.scenes[0];
-    for (const local of s.locals) {
-      const p = local.player;
-      const mech = INTERACT.mechanic;
-      p.container.x = mech.x;
-      p.container.y = mech.y;
-      p.vx = 0;
-      p.vy = 0;
-    }
-  });
-  await page.waitForTimeout(200);
+  // (§50: admin-teleport placement per seat — seat 2 rides its own
+  // connection; the offsets keep the pair apart inside the bay radius)
+  await waitJoined(page, 2);
+  await adminLogin(page, 0);
+  await adminLogin(page, 1);
+  await parkAtMechanic(page, 0, -20);
+  await parkAtMechanic(page, 1, 20);
+  await waitMech(page, 0, true);
+  await waitMech(page, 1, true);
+  await collapseMarshalDock(page);
 
   const start = await readState();
   expect(start.p1.label, 'seat 1 readout follows its car').toBe(start.p1.carName);
   expect(start.p2.label, 'seat 2 readout follows its car').toBe(start.p2.carName);
 
   await page.click('#tcCycle2');
-  await page.waitForTimeout(150);
+  await waitCurrent(page, 1, (start.p2.current + 1) % start.p2.rosterLen);
   const after = await readState();
   expect(after.p2.current, 'seat 2 CYCLE advances seat 2').toBe((start.p2.current + 1) % after.p2.rosterLen);
   expect(after.p2.label, 'seat 2 readout follows the swap').toBe(after.p2.carName);
@@ -432,7 +544,7 @@ test('seat 2\'s CYCLE swaps seat 2\'s car only', async ({ page }) => {
   expect(after.p1.label, 'seat 1 readout does not drift').toBe(start.p1.carName);
 
   await page.click('#tcCycle');
-  await page.waitForTimeout(150);
+  await waitCurrent(page, 0, (start.p1.current + 1) % start.p1.rosterLen);
   const after2 = await readState();
   expect(after2.p1.current, 'seat 1 CYCLE advances seat 1').toBe((start.p1.current + 1) % after2.p1.rosterLen);
   expect(after2.p1.label).toBe(after2.p1.carName);

@@ -101,6 +101,14 @@ async function parkAtFountain(page) {
     () => window.dustValley.scene.scenes[0].locals[0].fmOpen,
     null, { timeout: 8000 },
   );
+  // the strip renders a frame or two after fmOpen flips (online the client's
+  // per-frame renderFountainStrip pass writes stripState) — under 4-worker
+  // load that gap is wide enough for a read to land in it, so settle on the
+  // strip itself, not just the flag
+  await page.waitForFunction(
+    () => !!window.dustValley.scene.scenes[0].huds[0].stripState,
+    null, { timeout: 5000 },
+  );
 }
 
 // the seat's HUD service strip (§17): separator entries filtered out, so the
