@@ -1132,8 +1132,11 @@ def update_player(scene, local, dt):
     if speedAbs > 3.0 and not spinning:
         dirn = 1.0 if fwd >= 0 else -1.0
         # speed dulls quick steering; a held direction charges turn back
+        # (same-DIRECTION, not same value: analog axes jitter every frame —
+        # float equality starved the charge under touchstick/gamepad input,
+        # ping-35e008 / ping-f9201e)
         speedDull = 1.0 - 0.65 * clamp((speedAbs - 90.0) / 240.0, 0.0, 1.0)
-        if steer != 0 and steer == player.lastSteer:
+        if steer != 0.0 and steer * player.lastSteer > 0.0:
             player.steerHold = min(1.25, player.steerHold + dt)
         else:
             player.steerHold = 0.0

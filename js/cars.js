@@ -255,7 +255,7 @@ function createPlayer(scene, local) {
     boost: 0,           // 0..1 boost meter, filled by eating at the Burger Dog
     boostActive: false, // true this frame while SPACE is feeding the meter
     steerHold: 0,       // seconds the current steer direction has been held
-    lastSteer: 0,       // steer direction of the current hold (-1/0/1)
+    lastSteer: 0,       // last steer value fed (binary -1/0/1 or analog)
     // car ability (§6.6): cooldown seconds left, active-effect seconds left,
     // and the ghost flag that disables every collision (staging fallback)
     abilityCd: 0, abilityActive: 0, abilityCdMax: 0,
@@ -625,8 +625,13 @@ function updatePlayer(scene, local, dt) {
     // ...but holding one direction charges a grip bonus: it starts ramping
     // after ~0.25s and is full after ~1s, restoring full turn rate —
     // a sustained hold still carves a sharp corner even at speed. Release or
-    // flip direction and the charge drops instantly.
-    if (steer !== 0 && steer === player.lastSteer) {
+    // flip direction and the charge drops instantly. Same-DIRECTION, not same
+    // VALUE: analog axes (touchstick tremor, gamepad stick noise, the AI
+    // fold) jitter every frame, and the float-equality gate this used to be
+    // never re-satisfies under them — starved charge, dulled steering at
+    // speed (ping-35e008 / ping-f9201e). Binary holds (-1/0/1) behave
+    // identically under either gate.
+    if (steer !== 0 && steer * player.lastSteer > 0) {
       player.steerHold = Math.min(1.25, player.steerHold + dt);
     } else {
       player.steerHold = 0;
