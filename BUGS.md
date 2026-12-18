@@ -239,7 +239,7 @@ Running list of known bugs and fix notes. Add new items at the top.
 - **Marshal-ping triage queue** — the 2026-12-17 batch of 12 user-reported
   pings. The ring is RAM-only (bounded per room) and the :8000 restart
   wiped the live records, so this list is the surviving copy; triage from
-  the top (next up: ping-c3f28a):
+  the top (next up: ping-77c705):
   - **fixed** ping-f3b6bb — fountain menu missing (three parts: online seats
     never got the strip rendered, the server's fountain dispatch branched on
     the pre-flip action vocabulary, and `sim_scene.modeInfo` was never synced
@@ -270,8 +270,31 @@ Running list of known bugs and fix notes. Add new items at the top.
     mirror + edge presentation, and rewrote the probe entirely on the
     marshal admin teleport channel with the presentation assertions the
     note asked for — details in the AGENT_NOTES claim row)
-  - **open** ping-f9201e — steering too slow
-  - **open** ping-c3f28a — Blaze wings missing when flying
+  - **fixed** ping-35e008 — cars drift left/right when steering (fixed in
+    b2712ec together with ping-f9201e — one root cause: the steer-hold charge
+    gate was a float equality written for binary ±1 steering, so analog axes
+    never charged and the car understeered wide in both directions; fixed
+    with a same-direction comparison. This row was filed late — the fix
+    commit only touched the queue pointer — details in the AGENT_NOTES
+    claim row)
+  - **fixed** ping-f9201e — steering too slow (fixed in b2712ec together with
+    ping-35e008 — same steer-hold charge defect: analog axes never charged,
+    so a jittered 90° sweep ran ~50% longer than keyboard; post-fix measured
+    1860 → 1520 ms ≈ constant 1505 ms. New :8263 steer-charge probe with a
+    negative control, details in the AGENT_NOTES claim row)
+  - **fixed** ping-c3f28a — Blaze wings missing when flying (the "missing"
+    half was the ping-e03d00 defect window: applyLocalPlayer never wrote
+    lr.fly, so the local seat's whole flight presentation — wings included —
+    was dead code online, restored by 89746db; a two-tab proof on a private
+    :8264 server shows the ability path working end to end, 244/244 flight
+    frames with wings up on both seats. Triage then found the remaining
+    defect: the remote proxy's Blaze gate checked the car key only, never
+    the ab bit, so a Blaze RAMP launch (fly=1, ab=0) grew the proxy wings
+    every other seat hides — "a ramp launch is a jump, not a flight
+    ability" — and ran the 1.5 s ramp arc at the 3 s ability duration; the
+    gate now mirrors the local seat's (car_blaze && ab). New :8265 wings
+    probe pins both halves, negative control verified pre-fix: 95/95 ramp
+    frames wore proxy wings. Details in the AGENT_NOTES claim row)
   - **open** ping-77c705 — phantom jump away from the spring pad
   - **open** ping-fc8c66 — white lines over the off-ramp
   - **open** ping-1bf5d9 — Motel sign off its building

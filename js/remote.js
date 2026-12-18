@@ -784,11 +784,15 @@ function createRemoteManager(scene) {
       }
       // FLIGHT (§9 + §6.4 ramp): a remote car with the `fly` bit up rides its
       // own copy of the flight arc — flightT drives the same scale/shadow
-      // ramp the local car uses, scaled to the car's own flight duration
-      // (Blaze's 3 s ability arc, everyone else's 1.5 s ramp launch: climb,
-      // cruise, settle)
+      // ramp the local car uses, scaled to the car's own flight duration.
+      // The duration follows the SAME gate as the wings and the local seat:
+      // Blaze + the ability bit (ab) is the 3 s FLIGHT arc; a ramp launch is
+      // a 1.5 s jump for everyone, Blaze included — the sim sets only
+      // rampFly there, so ab stays 0 through the ramp arc (climb, cruise,
+      // settle)
       if (entity.fly) {
-        const dur = entity.car === 'car_blaze' ? FLIGHT_DUR : RAMPS_FLY_DUR;
+        const blazeFlight = entity.car === 'car_blaze' && entity.ab;
+        const dur = blazeFlight ? FLIGHT_DUR : RAMPS_FLY_DUR;
         entity.flightT = Math.min(entity.flightT + dt, dur);
         const t = entity.flightT;
         const climb = Math.min(0.4, dur * 0.25);
@@ -799,8 +803,8 @@ function createRemoteManager(scene) {
         // FLIGHT wings (§9): the baked wing pair rides the Blaze proxy too —
         // same lazy image + span-pulsing flap as the local car, gone the
         // instant the arc ends. Blaze-only: a ramp launch is a jump, not a
-        // flight ability
-        if (entity.car === 'car_blaze') {
+        // flight ability — hence the ab bit, mirroring the local seat's gate
+        if (blazeFlight) {
           if (!entity.wings && scene.textures.exists('blaze_wings')) {
             entity.wings = scene.add.image(0, 0, 'blaze_wings');
             entity.container.addAt(entity.wings, 1); // between shadow and sprite
