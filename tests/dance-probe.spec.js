@@ -11,10 +11,11 @@
 //     loop off each client's own clock (js/audio.js)
 //   - visuals: the fountain strobe + red roof lamps are pure client render
 //     from mode state + local clock (js/main.js updateDanceFx, js/remote.js)
-//   - handling (the §14 core): while dancing the turn rate is x2.5, the sand
-//     penalty lifts and the top-speed cap rises to the car's raw maximum —
-//     online the SERVER sim owns all of it (tools/sim.py update_player reads
-//     the mirrored modeInfo), so the probe measures the achieved behaviour
+//   - handling (the §14 core): while dancing the sand penalty lifts and the
+//     top-speed cap rises to the car's raw maximum; steering is NOT touched
+//     (§53 — the 2.5x turn multiplier is gone, user ask 2026-12-18). Online
+//     the SERVER sim owns all of it (tools/sim.py update_player reads the
+//     mirrored modeInfo), so the probe measures the achieved behaviour
 //     through the mirrored snapshot fields (speed / heading), not the
 //     client's own physics fields
 //
@@ -26,7 +27,8 @@
 //   - strobe: the fountain glow sprite rides along while the party is up
 //   - handling (the §14 core): on open sand the dance cap is the car's raw
 //     maxSpeed (effectiveMaxSpeed 350 vs 192.5 sand-capped), the achieved top
-//     speed climbs with it, and a sustained left turn carves far tighter
+//     speed climbs with it, and a sustained left turn carves exactly as tight
+//     as off-dance (§53 steering parity)
 //   - DANCE-again stop: pressing the menu entry a second time ends the mode
 //     cleanly (music off, banner/strobe hidden)
 //   - STOP-entry stop: key 3 ends it too
@@ -246,10 +248,12 @@ async function sandRun(page, ms, seed) {
 }
 
 // sustained left turn: full throttle + full left for `ms`, heading delta in
-// radians. The steer-hold charge saturates after ~1 s, so past that the only
-// difference between dance and no-dance is the 2.5x turn multiplier. The
-// heading delta stays valid online: the sim accumulates heading unwrapped and
-// the client tracks it through small per-snapshot deltas (remote.js).
+// radians. The steer-hold charge saturates after ~0.75 s, so past that the
+// speed term of turnMul fully recovers and dance and no-dance carve the same
+// heading delta — §53 removed the 2.5x turn multiplier (user ask
+// 2026-12-18). The heading delta stays valid online: the sim accumulates
+// heading unwrapped and the client tracks it through small per-snapshot
+// deltas (remote.js).
 async function turnRun(page, ms, seed) {
   await adminTeleport(page, 700, 1000, Math.PI / 2, seed);
   await page.waitForTimeout(200);
@@ -365,11 +369,16 @@ test('dance probe: solo menu start, banner, music, strobe, sand handling, DANCE-
   const plainTurn = await turnRun(page, 2000, 150);
 
   // the dance handling advantages, measured against the same car on the
-  // same sand: achieved top speed ~1.5x, sustained turn ~2x (the cap itself —
-  // 350 vs 192.5 — lives in the server sim and never mirrors; the achieved
-  // speeds carry that comparison)
+  // same sand: achieved top speed ~1.5x (the cap itself — 350 vs 192.5 —
+  // lives in the server sim and never mirrors; the achieved speeds carry
+  // that comparison). Steering is not one of them: §53 (user ask
+  // 2026-12-18) removed the 2.5x turn multiplier, so the same car on the
+  // same sand carves the same heading delta with and without the party —
+  // the steer-hold charge saturates by ~0.75 s and both runs sit past the
+  // 90 px/s dull knee, so the speed term of turnMul fully recovers in both.
   expect(danceRun.speed / plainRun.speed, 'dance lifts the achieved top speed').toBeGreaterThan(1.2);
-  expect(danceTurn / plainTurn, 'dance greases the floor (2.5x turn)').toBeGreaterThan(1.5);
+  expect(danceTurn / plainTurn, 'dance leaves steering exactly as free roam (§53)').toBeGreaterThan(0.9);
+  expect(danceTurn / plainTurn, 'dance leaves steering exactly as free roam (§53)').toBeLessThan(1.1);
 
   // ---- phase 5: restart through the menu, then stop with the STOP entry ----
   await parkAtFountain(page);

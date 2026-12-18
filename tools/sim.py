@@ -1209,10 +1209,12 @@ def update_player(scene, local, dt):
             player.steerHold = 0.0
         player.lastSteer = steer
         charge = clamp((player.steerHold - 0.15) / 0.6, 0.0, 1.0)
+        # DANCE no longer adds a turn factor (§53, user ask 2026-12-18: dance
+        # mode made the car turn "really fast") — steering reads exactly as in
+        # free roam while the party is up; mirrored in js/cars.js updatePlayer
         turnMul = ((1.0 if silk else speedDull + charge * (1.0 - speedDull))
                    * (1.25 if sliding else 1.0)
-                   * (HANDBRAKE_TURN if handbrake else 1.0)
-                   * (2.5 if dancing else 1.0))
+                   * (HANDBRAKE_TURN if handbrake else 1.0))
         player.heading += (steer * car.turn * player_sens(local)
                            * min(1.0, speedAbs / 90.0) * turnMul * dirn * dt)
     else:

@@ -1403,7 +1403,9 @@ player, high turning speed, and everyone drives on dirt at max speed.
   remote players too. Per-seat in split-screen.
 - **Handling while active** (client-side, `updatePlayer`):
   - turn-rate multiplier (e.g. steer ×2.5) — cars pivot like dance-floor
-    spins;
+    spins; **removed 2026-12-18 (§53)** — user ask: dance mode made the car
+    turn "really fast", steering should not be affected; the factor is out of
+    both physics layers and dance corners exactly as free roam;
   - "everyone drives on dirt at max speed": treat the terrain as dirt for
     everyone (no sand drag penalty — mirror the `charging` exemption at
     `cars.js:370/425`) and lift the top-speed cap to the car's maximum.
@@ -1449,13 +1451,14 @@ player, high turning speed, and everyone drives on dirt at max speed.
   `remotes.danceLights()` (lazy per-player circles, 4 Hz flash) — all pure
   client render from mode state + the local clock.
 - **Handling** (`updatePlayer`): `dancing` lifts the sand penalty (with the
-  `charging`/`flying` exemptions), skips both damage top-speed stoppers, and
-  multiplies turn authority ×2.5 on top of the brake-slide bonus. Abilities,
-  AI traffic and the fuel errand are untouched.
+  `charging`/`flying` exemptions) and skips both damage top-speed stoppers.
+  Abilities, AI traffic and the fuel errand are untouched. (The ×2.5 turn
+  authority multiplier was removed 2026-12-18 — §53, user ask.)
 - **Probe**: `tests/dance-probe.spec.js` (dedicated server :8237, one tab) —
   solo menu start, banner, music flag, strobe + lamp, seeded sand runs
-  (cap 350 vs 192.5, terminal climb, 2.5x turn carve), DANCE-again stop,
-  menu restart, STOP-entry stop.
+  (cap 350 vs 192.5, terminal climb; the 2.5x turn carve assertion flipped to
+  a steering-parity window by §53), DANCE-again stop, menu restart,
+  STOP-entry stop.
 
 ---
 
@@ -4047,7 +4050,7 @@ target's car from anywhere, plus a CAR row in the dock's TARGET section.
 
 ---
 
-## 53. Dance-mode steering — the floor stops greasing `[ ]`
+## 53. Dance-mode steering — the floor stops greasing `[x]`
 
 User report (2026-12-18): dance mode "makes the car turn really fast" —
 steering should not be affected. §14 designed a 2.5× turn-rate multiplier as
@@ -4120,6 +4123,16 @@ AI traffic is untouched either way (`dancing` is read only in
 3. `PLAN.md` §14 annotations.
 4. Gates, then the usual commit pattern (feature commit with the claim row in
    progress, docs commit flipping it to shipped).
+
+### As built (2026-12-18)
+
+Shipped as planned: the factor and its comments are out of both layers in one
+feature commit, the probe assertion now reads the two-sided 0.9-1.1 window —
+measured in-window standalone (20.4 s) and in-suite — and §14 carries the
+annotations. Gates: parity 17/17; node/py checks clean; full suite 122 passed
+/ 7 failed at workers=4 in 2.8 m — the five baseline reds, start-grace test 3
+(the paused stage-grace WIP, deliberately uncommitted), and a
+debug-mcp-probe:662 contention flake that is 12/12 green standalone.
 
 ---
 

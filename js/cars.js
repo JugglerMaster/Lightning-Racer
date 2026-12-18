@@ -447,9 +447,12 @@ function updatePlayer(scene, local, dt) {
   // firing — top speed and accel pick up the burst multipliers below
   const gusting = player.abilityActive > 0 && car.ability && car.ability.kind === 'gust';
   // DANCE (§14): the fountain party is on. Handling loosens for every seat —
-  // turn rate climbs 2.5x, the sand penalty lifts and the top-speed cap rises
-  // to the car's raw maximum (damage stoppers included, mirroring how CHARGE
-  // ignores the terrain). Abilities stay fully usable; AI traffic is untouched.
+  // the sand penalty lifts and the top-speed cap rises to the car's raw
+  // maximum (damage stoppers included, mirroring how CHARGE ignores the
+  // terrain). Steering is NOT loosened: §14's 2.5x turn multiplier is gone
+  // (§53, user ask 2026-12-18 — dance mode made the car turn "really fast"),
+  // so the party corners exactly as free roam. Abilities stay fully usable;
+  // AI traffic is untouched.
   const dancing = !!scene.modeInfo && scene.modeInfo.kind === 'dance';
   // Boulder's static scoop (§6.6): the fixed blade rides the nose only while
   // CHARGE is up and is gone the instant the charge ends — no particles
@@ -662,13 +665,14 @@ function updatePlayer(scene, local, dt) {
     // SILK RIDE corners at the full turn rate — no speed dulling at all.
     // The brake slide multiplies turn authority: a tighter turning radius
     // than steering alone can give at any speed — a boost, not a spin.
-    // DANCE (§14) adds its own 2.5x on top: the floor is greased. The
-    // handbrake adds HANDBRAKE_TURN on top: locking the rear lets the nose
-    // pivot sharper than grip alone — the drift's rotation, not just its slide
+    // The handbrake adds HANDBRAKE_TURN on top: locking the rear lets the
+    // nose pivot sharper than grip alone — the drift's rotation, not just its
+    // slide. DANCE used to add its own 2.5x here (§14: "the floor is greased")
+    // — removed by user ask 2026-12-18 (§53): steering reads exactly as in
+    // free roam while the party is up.
     const turnMul = (silk ? 1 : speedDull + charge * (1 - speedDull))
       * (sliding ? 1.25 : 1)
-      * (handbrake ? HANDBRAKE_TURN : 1)
-      * (dancing ? 2.5 : 1);
+      * (handbrake ? HANDBRAKE_TURN : 1);
     player.heading += steer * car.turn * sens * Math.min(1, speedAbs / 90) * turnMul * dir * dt;
   } else {
     player.steerHold = 0;
