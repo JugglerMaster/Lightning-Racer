@@ -450,7 +450,10 @@
         f.x >= b.x && f.x <= b.x + b.w && f.y >= b.y && f.y <= b.y + b.h);
       if (holds) plaza = { x: f.x, y: f.y, r: 150 };
     }
-    return { dash: !!loopSurf.dash, plaza };
+    // The doc's ramp strips cut the rim exactly like the committed map
+    // (ping-fc8c66), so the editor shows the turnout mouths before saving.
+    return { dash: !!loopSurf.dash, plaza,
+             ramps: rampStripBoxes(state.doc.ramps || []) };
   }
 
   // ----------------------------------------------------------------- draw
@@ -802,6 +805,7 @@
           doc.gates, snapRoad,
           doc.bands.filter((b) => b.band === 'driveway'),
           doc.bands.filter((b) => b.band === 'fountain'),
+          rampStripBoxes(doc.ramps || []),
         );
         const posts = gatePostsFor(snap, snapRoad);
         for (let i = 0; i < snap.length; i++) {

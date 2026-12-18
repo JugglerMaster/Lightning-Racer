@@ -1,7 +1,8 @@
 # tools/dump-course-state.py
 # The server half of tools/check-parity.mjs: import the real server.py (with
 # its real Course parse of the course file) and print the course geometry it
-# ended up using as one JSON object — gates, the derived road-graph loop +
+# ended up using as one JSON object — gates, their snapped lines, the
+# mouth-broken rim elements (ping-fc8c66), the derived road-graph loop +
 # route tables, world size/wall, road bands, AI defs, ramps (with angles) +
 # their hidden-geometry clips, buildings, services interact points, parked
 # cars, the fountain basin and the derived gantry posts — plus which of those
@@ -90,6 +91,17 @@ print(json.dumps({
     # paths) + the forward normal _tick_race's crossing test credits with
     # (mirror of js/gate-snap.js — check-parity diffs the client's GATE_LINES)
     "gate_lines": course.gate_lines,
+    # rim elements (ping-fc8c66): the mouth-broken inner rim itself — the
+    # white-line geometry the gate snap's endpoint 2 reads. The §34 turnout
+    # mouth sits between gates far enough that no gate line touches the cut,
+    # so gate_lines alone can never catch a client/server rim divergence;
+    # check-parity diffs these elements IN ORDER against the client's
+    # RoadLines.compute rim (the server's _snap_closest tie-breaks are
+    # first-wins over scan order).
+    "rim_elements": [
+        list(e) for e in server._snap_rim_elements(
+            course.band_full, server._ramp_strip_boxes(course.ramps))
+    ],
     "waypoints": course.waypoints,
     "graph_source": course.graph_source,
     "loop": [[n["name"], n["x"], n["y"]] for n in _graph["nodes"]],

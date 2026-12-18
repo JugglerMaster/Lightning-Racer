@@ -1172,11 +1172,68 @@ def _snap_outer_elements(bands):
     ]
 
 
-def _snap_rim_elements(bands):
+# The visible turnout strip's oriented box (ping-fc8c66) — mirror of
+# rampStripBoxes() in js/world.js. Constants mirror js/textures.js
+# drawRampPad (the baked 196x112 strip runs stubL 6 .. padR 190 along the
+# angle axis and padT 6 .. padB 106 across it): hl = (190-6)/2, hw = (106-6)/2,
+# centred (6+190)/2 - 130 = -32 px back from the pad entity along the axis
+# (the texture's anchor is the pad body's centre). Hardcoded rather than read
+# from a texture module, exactly like js/world.js.
+def _ramp_strip_boxes(ramps):
+    dx = (6 + 190) / 2 - 130   # -32: entity -> strip centre along the axis
+    hl = (190 - 6) / 2         # 92
+    hw = (106 - 6) / 2         # 50
+    return [
+        {
+            "x": x + dx * math.cos(angle or 0.0),
+            "y": y + dx * math.sin(angle or 0.0),
+            "angle": angle or 0.0,
+            "hl": hl,
+            "hw": hw,
+        }
+        for x, y, angle in ramps
+    ]
+
+
+def _line_covered_by_box(line_coord, span_lo, span_hi, box, horiz):
+    """Portion of the line {cross = line_coord, along in [span_lo, span_hi]}
+    covered by an ORIENTED box {x, y, angle, hl, hw}, or None — op-for-op
+    mirror of lineCoveredByBox() in js/roadlines.js (slab method: walk the
+    line in its own parameter, clip each box axis's interval; a line axis
+    parallel to a box axis is satisfied everywhere or nowhere on it).
+    tools/check-parity.mjs diffs the resulting rim elements on both sides."""
+    ca, sa = math.cos(box["angle"] or 0.0), math.sin(box["angle"] or 0.0)
+    if horiz:
+        dy = line_coord - box["y"]
+        a_u, b_u = ca, dy * sa - box["x"] * ca
+        a_v, b_v = -sa, box["x"] * sa + dy * ca
+    else:
+        dx = line_coord - box["x"]
+        a_u, b_u = sa, dx * ca - box["y"] * sa
+        a_v, b_v = ca, -dx * sa - box["y"] * ca
+    lo, hi = span_lo, span_hi
+
+    def clip(a, b, half):
+        nonlocal lo, hi
+        if abs(a) < 1e-9:           # parallel axis: satisfied everywhere or
+            return abs(b) <= half   # nowhere (the JS EPS guard, op for op)
+        t0, t1 = (-half - b) / a, (half - b) / a
+        if t0 > t1:
+            t0, t1 = t1, t0
+        lo, hi = max(lo, t0), min(hi, t1)
+        return True
+
+    if not (clip(a_u, b_u, box["hl"]) and clip(a_v, b_v, box["hw"])):
+        return None
+    return (lo, hi) if hi - lo > 1e-9 else None
+
+
+def _snap_rim_elements(bands, ramps=()):
     """The inner rim, mirroring js/roadlines.js exactly: four filleted sides,
     each broken wherever a non-pad appendage (bands[4:]) covers the side line
     with positive-length overlap (a MOUTH — the openings the white lines must
-    not cross). The old code only broke the top/bottom rims and filtered the
+    not cross) — or wherever a ramp strip box (ramps, from _ramp_strip_boxes;
+    ping-fc8c66) covers it. The old code only broke the top/bottom rims and filtered the
     mouth sources by name (driveway / fountain); the engine — and therefore
     this mirror — treats every non-pad appendage as a potential mouth, on all
     four sides. Element order matches the engine's (top segs, right segs,
@@ -1207,6 +1264,12 @@ def _snap_rim_elements(bands):
                 a, c = max(lo, byy), min(hi, byy + bh2)
             if c - a > 1e-9:
                 out.append((a, c))
+        # the ramp strip boxes cut the rims too (ping-fc8c66 — the §34
+        # turnout mouths): same cut list, same sort, every side
+        for box in ramps:
+            cov = _line_covered_by_box(coord, lo, hi, box, horiz)
+            if cov:
+                out.append(cov)
         out.sort()
         return out
 
@@ -1253,15 +1316,17 @@ def _snap_closest(elems, px, py):
     return best
 
 
-def _snap_gate_lines(gates, bands):
+def _snap_gate_lines(gates, bands, ramps=()):
     """Derive every gate line from its point alone (mirror of js/gate-snap.js
     GateSnap.all). gates: [(x, y), ...] in race order; bands: the full
-    (px, py, w, h, name, pad) tuples with the four ring bands first. Returns
+    (px, py, w, h, name, pad) tuples with the four ring bands first; ramps:
+    the ramp strip boxes (_ramp_strip_boxes output — ping-fc8c66) that cut
+    the rim endpoint 2 snaps to. Returns
     [(x1, y1, x2, y2, nx, ny), ...]: endpoint 1 on the outer edge line,
     endpoint 2 on the mouth-broken inner rim, (nx, ny) the unit forward
     normal (chord rule)."""
     outer = _snap_outer_elements(bands)
-    rim = _snap_rim_elements(bands)
+    rim = _snap_rim_elements(bands, ramps)
     n = len(gates)
     lines = []
     for i, (gx, gy) in enumerate(gates):
@@ -1518,8 +1583,11 @@ class Course:
         self.grid = self._derive_grid()
         # gate lines: each gate's line snapped to the white guide paths + the
         # forward normal _tick_race's crossing test credits with (mirror of
-        # js/gate-snap.js — tools/check-parity.mjs diffs the two)
-        self.gate_lines = _snap_gate_lines(self.gates, self.band_full)
+        # js/gate-snap.js — tools/check-parity.mjs diffs the two). The ramp
+        # strip boxes cut the rim the lines snap to (ping-fc8c66), so they
+        # ride along — same derivation as js/world.js's applyCourse.
+        self.gate_lines = _snap_gate_lines(self.gates, self.band_full,
+                                           _ramp_strip_boxes(self.ramps))
         # gantry posts: one solid post per line endpoint, radially outside the
         # ring (mirror of js/world.js gatePostsFor — check-parity diffs them)
         self.gate_posts = _gate_posts(self.gate_lines, self.band_full)

@@ -310,7 +310,22 @@ Running list of known bugs and fix notes. Add new items at the top.
     both derivations (16 checks), and ramp-jump-probe phase 0 pins the
     silence with three negative seeds driving through the whole phantom
     stretch before any launch. Details in the AGENT_NOTES claim row)
-  - **open** ping-fc8c66 — white lines over the off-ramp
+  - **fixed** ping-fc8c66 — white line over the ramp turnout mouth (the
+    user-reported marshal ping): the ring's continuous white inner rim line
+    at x=2900 (the right band's inner edge) ran across the §34 turnout's
+    mouth where the strip emerges from under the band — §34's own docs
+    called that continuity intended, and that WAS the bug. Fixed with rim
+    cuts: RoadLines.compute takes opts.ramps (the visible strip's oriented
+    boxes, world.js rampStripBoxes), a generic OBB↔axis-line slab
+    intersection merges the covered span into the existing
+    mouths/subtractSpans flow and cuts ALL FOUR rim sides — omitting ramps
+    leaves the output byte-identical. The gate snap threads the boxes too
+    (no gate sits near the mouth — no line moves); the parity gate now diffs
+    the rim elements themselves in order (17 checks), golden category 8
+    derives the mouth spans independently of the slab test, and
+    ramp-rim-probe (:8272) pins the PAINTED rim: two right-side segs
+    splitting at [1229.3, 1370.7], the same compute without the boxes
+    unbroken, GATE_LINES unchanged. Details in the AGENT_NOTES claim row)
   - **open** ping-1bf5d9 — Motel sign off its building
   - **open** ping-c91cc1 — Diner sign off its building
   - **open** (id lost in the restart wipe) — one earlier ping from the same

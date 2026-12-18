@@ -101,10 +101,17 @@ function loadClient(json) {
       { filename: 'js/world.js' },
     );
   };
+  // The rim elements ride along: the ramp strips cut the inner rim between
+  // two gates (ping-fc8c66), so gate_lines alone can never catch a
+  // client/server rim divergence — diff the elements themselves (the
+  // server's _snap_closest tie-breaks are first-wins over scan order).
+  const rimTail = `const __g = world();
+__g.RIM_ELEMENTS = RoadLines.compute(roadBands(), { ramps: rampStripBoxes(RAMPS) }).rim;
+__g`;
   try {
-    return { parsed, geometry: runWorld('applyCourse(__course);\nworld();'), applied: true, error: null };
+    return { parsed, geometry: runWorld(`applyCourse(__course);\n${rimTail}`), applied: true, error: null };
   } catch (err) {
-    return { parsed, geometry: runWorld('world();'), applied: false, error: err.message };
+    return { parsed, geometry: runWorld(rimTail), applied: false, error: err.message };
   }
 }
 
@@ -169,6 +176,36 @@ function compare({ parsed, geometry, applied, error }, server) {
     }
   }
   add('gate-lines', lineProblems, `${cl.length} snapped lines + normals`);
+
+  // ---- rim elements (ping-fc8c66): the mouth-broken inner rim itself —
+  // the client's RoadLines.compute rim (with the ramp strip boxes) vs the
+  // server's _snap_rim_elements mirror, element for element IN ORDER (the
+  // server's _snap_closest tie-breaks are first-wins over scan order, so a
+  // reordering moves a gate line even when every span matches). The §34
+  // turnout mouth sits between gates far enough that no gate line touches
+  // the cut — gate_lines above can never catch a divergence here ----
+  const rimProblems = [];
+  const fmtElem = (e) => e[0] === 'seg'
+    ? `seg ${fmtPt(e[1])}->${fmtPt(e[2])}`
+    : `arc ${fmtPt(e[1])} r${fmtNum(e[2])} ${fmtNum(e[3])}..${fmtNum(e[4])}`;
+  const cRim = (geometry.RIM_ELEMENTS || []).map((e) => e.kind === 'seg'
+    ? ['seg', [e.a[0], e.a[1]], [e.b[0], e.b[1]]]
+    : ['arc', [e.cx, e.cy], e.r, e.a0, e.a1]);
+  const sRim = server.rim_elements || [];
+  if (cRim.length !== sRim.length) rimProblems.push(`count: client ${cRim.length} vs server ${sRim.length}`);
+  for (let i = 0; i < Math.min(cRim.length, sRim.length); i++) {
+    const c = cRim[i], s = sRim[i];
+    if (c[0] !== s[0]) {
+      rimProblems.push(`#${i}: kind: client ${c[0]} vs server ${s[0]}`);
+    } else if (c[0] === 'seg'
+        ? !(close(c[1][0], s[1][0]) && close(c[1][1], s[1][1])
+            && close(c[2][0], s[2][0]) && close(c[2][1], s[2][1]))
+        : !(close(c[1][0], s[1][0]) && close(c[1][1], s[1][1])
+            && close(c[2], s[2]) && close(c[3], s[3]) && close(c[4], s[4]))) {
+      rimProblems.push(`#${i}: client ${fmtElem(c)} vs server ${fmtElem(s)}`);
+    }
+  }
+  add('rim-elements', rimProblems, `${cRim.length} rim segs+arcs, in order`);
 
   // ---- road graph (Phase B): the AI routing backbone. js/roadgraph.js and
   // the server.py port must derive the SAME patrol loop, route table and

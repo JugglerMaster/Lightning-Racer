@@ -187,6 +187,31 @@ function deriveRampClips() {
 }
 let RAMPS_CLIPS = deriveRampClips();
 
+// The visible turnout strip's oriented box (ping-fc8c66): what js/roadlines.js
+// cuts the rim lines with where the strip emerges from under a band. Constants
+// mirror js/textures.js drawRampPad — the baked 196x112 strip runs stubL 6 ..
+// padR 190 along the angle axis and padT 6 .. padB 106 across it — so the box
+// is half the VISIBLE strip: hl = (190-6)/2, hw = (106-6)/2, centred
+// (6+190)/2 - 130 = -32 px back from the pad entity along the axis (the
+// texture's anchor ax = 130 is the pad body's centre, where the entity sits).
+// Hardcoded rather than read from RAMP_TEX: world.js loads before textures.js
+// (index.html / editor.html order), and server.py hardcodes the same mirror.
+function rampStripBoxes(ramps) {
+  const DX = (6 + 190) / 2 - 130;   // -32: entity -> strip centre along the axis
+  const HL = (190 - 6) / 2;         // 92
+  const HW = (106 - 6) / 2;         // 50
+  return ramps.map((r) => {
+    const a = r.angle || 0;
+    return {
+      x: r.x + DX * Math.cos(a),
+      y: r.y + DX * Math.sin(a),
+      angle: a,
+      hl: HL,
+      hw: HW,
+    };
+  });
+}
+
 // Course markings (§6.4 rework): each gate line is DERIVED from its point by
 // js/gate-snap.js — the endpoints snap to the outer edge line and the
 // mouth-broken inner rim (the white paths main.js paints), so every line
@@ -194,8 +219,10 @@ let RAMPS_CLIPS = deriveRampClips();
 // the gantry whose posts stand on the endpoints. nx/ny is the unit forward
 // normal (chord rule: the perpendicular pointing along the race direction)
 // the server's crossing test credits with. Recomputed by applyCourse whenever
-// a course file swaps the gates or the road bands.
-let GATE_LINES = GateSnap.all(RACE_GATES, ROAD, DRIVEWAYS, FOUNTAIN_ROAD);
+// a course file swaps the gates or the road bands. The ramp strip boxes cut
+// the rims the lines snap to (ping-fc8c66), so they ride along.
+let GATE_LINES = GateSnap.all(RACE_GATES, ROAD, DRIVEWAYS, FOUNTAIN_ROAD,
+  rampStripBoxes(RAMPS));
 
 // Finish band: ~one car thick (the sprite is 22x36) spanning the snapped G0
 // line — a checkered strip of alternating dark/pale cells (finishBandFor).
@@ -438,20 +465,25 @@ function applyCourse(c) {
   // kind rides along so screen-space renderers (the minimap's gate ticks)
   // can tell the finish line from a checkpoint on any course
   RACE_GATES = c.gates.map((g) => ({ x: g.x, y: g.y, kind: g.kind || 'checkpoint' }));
-  GATE_LINES = GateSnap.all(c.gates, ROAD, DRIVEWAYS, FOUNTAIN_ROAD);
-  GATE_POSTS = gatePostsFor(GATE_LINES, ROAD);
-  const finishIdx = c.gates.findIndex((g) => g.kind === 'finish');
-  if (finishIdx >= 0) FINISH_BAND = finishBandFor(GATE_LINES[finishIdx]);
 
   // ramps layer: a file that carries it replaces the built-in ramp list; a
   // file without it keeps the defaults above (an old course still boots,
-  // exactly like the roadgraph layer)
+  // exactly like the roadgraph layer). Swapped BEFORE the gate lines below —
+  // the ramp strip boxes cut the rim lines the gate lines snap to
+  // (ping-fc8c66), so deriving the lines from the old list would snap the
+  // gates to rims a course's own ramps should have broken.
   if (Array.isArray(c.ramps)) {
     RAMPS = c.ramps.map((r) => ({ x: r.x, y: r.y, angle: r.angle || 0 }));
   }
   // the hidden-geometry clips follow the ramps AND the bands (both swapped
   // above) — re-derive from the new geometry (ping-77c705)
   RAMPS_CLIPS = deriveRampClips();
+
+  GATE_LINES = GateSnap.all(c.gates, ROAD, DRIVEWAYS, FOUNTAIN_ROAD,
+    rampStripBoxes(RAMPS));
+  GATE_POSTS = gatePostsFor(GATE_LINES, ROAD);
+  const finishIdx = c.gates.findIndex((g) => g.kind === 'finish');
+  if (finishIdx >= 0) FINISH_BAND = finishBandFor(GATE_LINES[finishIdx]);
 
   BUILDINGS = c.buildings.map((b) => {
     const out = { key: b.key, x: b.x, y: b.y, w: b.w, h: b.h, label: b.label };

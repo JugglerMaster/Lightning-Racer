@@ -99,6 +99,40 @@ const RoadLines = (function () {
     return hi - lo > EPS ? [lo, hi] : null;
   }
 
+  // Portion of the line {cross = lineCoord, along in [spanLo, spanHi]} covered
+  // by an ORIENTED box O {x, y, angle, hl, hw} (centred at (x, y), half-length
+  // hl along its angle axis, half-width hw across it), or null — same covered-
+  // span semantics as lineCoveredBy. The slab method walks the line in its own
+  // parameter and clips each box axis's interval; a line axis parallel to a box
+  // axis is satisfied everywhere or nowhere on that axis. server.py's
+  // _line_covered_by_box mirrors this arithmetic op-for-op (check-parity diffs
+  // the resulting rim elements).
+  function lineCoveredByBox(lineCoord, spanLo, spanHi, O, horiz) {
+    const ca = Math.cos(O.angle || 0), sa = Math.sin(O.angle || 0);
+    let aU, bU, aV, bV;   // along-axis / across-axis coefficients of the
+                          // point offset from the box centre: a*t + b
+    if (horiz) {
+      const dy = lineCoord - O.y;
+      aU = ca;  bU = dy * sa - O.x * ca;
+      aV = -sa; bV = O.x * sa + dy * ca;
+    } else {
+      const dx = lineCoord - O.x;
+      aU = sa;  bU = dx * ca - O.y * sa;
+      aV = ca;  bV = -dx * sa - O.y * ca;
+    }
+    let lo = spanLo, hi = spanHi;
+    const clip = (a, b, half) => {
+      if (Math.abs(a) < EPS) return Math.abs(b) <= half;  // parallel axis
+      let t0 = (-half - b) / a, t1 = (half - b) / a;
+      if (t0 > t1) { const s = t0; t0 = t1; t1 = s; }
+      lo = Math.max(lo, t0);
+      hi = Math.min(hi, t1);
+      return true;
+    };
+    if (!clip(aU, bU, O.hl) || !clip(aV, bV, O.hw)) return null;
+    return hi - lo > EPS ? [lo, hi] : null;
+  }
+
   // ---- appendage side lines ----
   // Each span after coverage subtraction + plaza clamping becomes one entry;
   // bandIndex points back at the input band (the renderer looks up its
@@ -163,10 +197,14 @@ const RoadLines = (function () {
   // bands: [{x, y, w, h, name?, dir?, pad?}, ...] (name may arrive as `band`,
   // the LDtk field name). opts.plaza: {x, y, r} plaza circle or null;
   // opts.dash: whether the ring surface calls for centre dashes.
+  // opts.ramps: oriented boxes {x, y, angle, hl, hw} whose strips cut the rim
+  // (the §34 turnout mouths — ping-fc8c66); omit them and the output is
+  // byte-identical to the pre-ramp-cut engine.
   function compute(bands, opts) {
     opts = opts || {};
     const plaza = opts.plaza || null;
     const wantDash = !!opts.dash;
+    const ramps = opts.ramps || [];
 
     // split the ring out (first band of each ring name wins; duplicates fall
     // through as appendages)
@@ -216,12 +254,18 @@ const RoadLines = (function () {
     // A non-pad appendage whose closed rect contains a rim side line with
     // positive-length overlap breaks it. (The old code's mouth sources were
     // the non-pad driveways + fountain spurs; the plaza band qualifies the
-    // same way if it ever reaches a rim.)
+    // same way if it ever reaches a rim.) The ramp strips break the rims too
+    // (ping-fc8c66 — the §34 turnout's mouth): their boxes join the same cut
+    // list, on every side, so a strip crossing any rim line opens it.
     const mouthSources = bands.filter((b, i) => !ringIdx.has(i) && !b.pad);
     const rimSide = (horiz, coord, lo, hi) => {
       const cuts = [];
       for (const O of mouthSources) {
         const cov = lineCoveredBy(coord, lo, hi, O, horiz);
+        if (cov) cuts.push(cov);
+      }
+      for (const r of ramps) {
+        const cov = lineCoveredByBox(coord, lo, hi, r, horiz);
         if (cov) cuts.push(cov);
       }
       cuts.sort((p, q) => p[0] - q[0]);

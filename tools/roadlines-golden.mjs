@@ -18,6 +18,10 @@
 //     a vm) against a closest-point scan over the engine's own outer/rim
 //     elements — element order included, because gate-snap's tie-breaks
 //     (closestOnElements' strict <) depend on scan order.
+//   - category 8 checks the ramp-mouth cuts (ping-fc8c66): the visible
+//     turnout strips break the inner rim where they emerge from under a
+//     band, with the expected spans derived independently of the engine's
+//     slab intersection.
 //
 // Inputs are built the way main.js boot builds them: DustLdk.parse ->
 // applyCourse -> world() constants, so the engine and the old code see the
@@ -550,6 +554,154 @@ const old = oldPaint(ROAD, DRIVEWAYS, FOUNTAIN_ROAD, FOUNTAIN);
   add('gate-lines', issues, `${real.length} lines + normals vs real js/gate-snap.js`);
 }
 
+// 8. ramp mouths (ping-fc8c66): the visible turnout strips cut the inner rim
+//    where they emerge from under a band. The expected spans are derived here
+//    INDEPENDENTLY of the engine's slab intersection: the strip's four edges,
+//    walked as segments, cross the rim line at (at most) two points, and the
+//    interval between them — clipped to the side's span — is the mouth. The
+//    engine's mouths must be exactly the union of the band mouths (categories
+//    3/6 proved those against the old renderer) and the strip spans; sides the
+//    strips don't cut, and every arc, must not move a byte; and the gate
+//    lines — no gate sits near the §34 mouth — must be unchanged.
+{
+  const issues = [];
+  const boxes = vm.runInNewContext('rampStripBoxes(RAMPS);', ctx,
+    { filename: 'rampStripBoxes(RAMPS)' });
+  const withRamps = RoadLines.compute(engineBands, {
+    plaza: plazaBand ? { x: FOUNTAIN.x, y: FOUNTAIN.y, r: 150 } : null,
+    dash: !!loopSurf.dash,
+    ramps: boxes,
+  });
+
+  const ix0 = ROAD.left.x + ROAD.left.w, iy0 = ROAD.top.y + ROAD.top.h;
+  const ix1 = ROAD.right.x, iy1 = ROAD.bottom.y;
+  // Independent box-vs-line span: walk the strip's four edges as segments and
+  // collect where each crosses the side's line — a line crossing a convex box
+  // transversally hits exactly two edges, which bound the span (a line
+  // touching one vertex registers the same point twice → zero-length → no
+  // cut, matching the engine's positive-length rule). Deliberately a
+  // different algorithm from the engine's slab test: same answer, independent
+  // code path.
+  const boxSpanOnLine = (horiz, coord, lo, hi, B) => {
+    const ca = Math.cos(B.angle || 0), sa = Math.sin(B.angle || 0);
+    const corners = [];
+    for (const [su, sv] of [[1, 1], [1, -1], [-1, -1], [-1, 1]]) {
+      corners.push([
+        B.x + su * B.hl * ca - sv * B.hw * sa,
+        B.y + su * B.hl * sa + sv * B.hw * ca,
+      ]);
+    }
+    const at = [];
+    for (let i = 0; i < 4; i++) {
+      const [x0, y0] = corners[i], [x1, y1] = corners[(i + 1) % 4];
+      const d = horiz ? y1 - y0 : x1 - x0;
+      if (Math.abs(d) < EPS) continue;      // edge parallel to the line
+      const t = horiz ? (coord - y0) / d : (coord - x0) / d;
+      if (t < 0 || t > 1) continue;         // crossing outside the edge
+      at.push(horiz ? x0 + t * (x1 - x0) : y0 + t * (y1 - y0));
+    }
+    if (at.length < 2) return null;
+    const a = Math.max(lo, Math.min(...at));
+    const b = Math.min(hi, Math.max(...at));
+    return b - a > EPS ? [a, b] : null;
+  };
+  // The merge the engine performs: band mouths + strip spans, unioned and
+  // sorted by start (cloned — the merge mutates the spans).
+  const mergeSpans = (spans) => {
+    const s = spans.filter(Boolean).map(([a, b]) => [a, b])
+      .sort((p, q) => p[0] - q[0]);
+    const out = [];
+    for (const [a, b] of s) {
+      const last = out[out.length - 1];
+      if (last && a <= last[1]) last[1] = Math.max(last[1], b);
+      else out.push([a, b]);
+    }
+    return out;
+  };
+  // Which rim elements belong to which side (the arcs never move).
+  const sideOf = (e, side) => {
+    if (e.kind !== 'seg') return false;
+    if (side === 'top') return e.a[1] === iy0;
+    if (side === 'bottom') return e.a[1] === iy1;
+    if (side === 'left') return e.a[0] === ix0;
+    return e.a[0] === ix1;                      // right
+  };
+  const key = (e) => e.kind === 'seg'
+    ? `s${fmt(e.a[0])},${fmt(e.a[1])},${fmt(e.b[0])},${fmt(e.b[1])}`
+    : `a${fmt(e.cx)},${fmt(e.cy)},${fmt(e.r)},${fmt(e.a0)},${fmt(e.a1)}`;
+
+  const sides = [
+    ['top', true, iy0, ix0, ix1],
+    ['right', false, ix1, iy0, iy1],
+    ['bottom', true, iy1, ix0, ix1],
+    ['left', false, ix0, iy0, iy1],
+  ];
+  // The sides the strips actually cut — the only sides whose segs may
+  // legitimately differ between the two computes (that split itself is
+  // verified above via mouths + seg endpoints)
+  const rampCut = sides
+    .filter(([, horiz, coord, lo, hi]) =>
+      boxes.some((B) => boxSpanOnLine(horiz, coord, lo, hi, B)))
+    .map(([name]) => name);
+  for (const [name, horiz, coord, lo, hi] of sides) {
+    const want = mergeSpans([
+      ...engine.mouths[name],
+      ...boxes.map((B) => boxSpanOnLine(horiz, coord, lo, hi, B)),
+    ]);
+    const got = withRamps.mouths[name];
+    if (want.length !== got.length) {
+      issues.push(`${name} rim mouths: ${got.length} vs ${want.length} expected`);
+      continue;
+    }
+    for (let k = 0; k < want.length; k++) {
+      if (!close(got[k][0], want[k][0]) || !close(got[k][1], want[k][1])) {
+        issues.push(`${name} rim mouth #${k}: engine [${fmt(got[k][0])}, ${fmt(got[k][1])}] vs expected [${fmt(want[k][0])}, ${fmt(want[k][1])}]`);
+      }
+    }
+    if (got.length) {
+      // the rim splits at every mouth: both bounds must appear as endpoints
+      // of that side's segs
+      const along = (e) => (horiz ? [e.a[0], e.b[0]] : [e.a[1], e.b[1]]);
+      const ends = withRamps.rim.filter((e) => sideOf(e, name)).flatMap(along);
+      for (const [a, b] of got) {
+        if (!ends.some((v) => close(v, a)) || !ends.some((v) => close(v, b))) {
+          issues.push(`${name} rim segs don't split at mouth [${fmt(a)}, ${fmt(b)}]`);
+        }
+      }
+    }
+    // every side the strips don't cut, and every arc: byte-identical to the
+    // ramps-less engine
+    const rest = (rim) => rim.filter((e) => !sideOf(e, name)
+      && !rampCut.some((s) => sideOf(e, s))).map(key);
+    const wr = rest(engine.rim), gr = rest(withRamps.rim);
+    if (wr.length !== gr.length) {
+      issues.push(`${name}: other rim elements: ${gr.length} vs ${wr.length}`);
+    } else {
+      for (let k = 0; k < wr.length; k++) {
+        if (wr[k] !== gr[k]) issues.push(`${name}: other rim element #${k}: ${gr[k]} vs ${wr[k]}`);
+      }
+    }
+  }
+
+  // gate lines: endpoint 2 snaps to the rim — the §34 mouth sits between
+  // gates far enough that the cut must not move any line
+  const plain = GateSnap.all(RACE_GATES, ROAD, DRIVEWAYS, FOUNTAIN_ROAD);
+  const ramped = GateSnap.all(RACE_GATES, ROAD, DRIVEWAYS, FOUNTAIN_ROAD, boxes);
+  if (plain.length !== ramped.length) {
+    issues.push(`gate lines with ramps: ${ramped.length} vs ${plain.length}`);
+  } else {
+    for (let i = 0; i < plain.length; i++) {
+      const a = [plain[i].x1, plain[i].y1, plain[i].x2, plain[i].y2, plain[i].nx, plain[i].ny];
+      const b = [ramped[i].x1, ramped[i].y1, ramped[i].x2, ramped[i].y2, ramped[i].nx, ramped[i].ny];
+      if (!a.every((v, k) => close(v, b[k]))) issues.push(`gate #${i} moved by the ramp cut`);
+    }
+  }
+  add('ramp-mouths', issues,
+    `${boxes.length} strip boxes, cut on ${rampCut.length} side(s)`
+    + (rampCut.length ? ` (${rampCut.join(', ')})` : '')
+    + ', gate lines stable');
+}
+
 // ------------------------------------------------------------------- report
 console.log(`roadlines golden — ${entry.id} (${COURSE})`);
 console.log('  engine   js/roadlines.js RoadLines.compute (vm)');
@@ -571,5 +723,5 @@ if (failed) {
   console.log('transcriptions here) and re-run: node tools/roadlines-golden.mjs');
   process.exitCode = 1;
 } else {
-  console.log(`roadlines golden OK: engine reproduces the old geometry on all ${results.length} categories.`);
+  console.log(`roadlines golden OK: engine reproduces the old geometry (plus the ramp-mouth cuts) on all ${results.length} categories.`);
 }

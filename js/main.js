@@ -361,7 +361,15 @@ function buildWorld(scene) {
   const lines = RoadLines.compute(bands, {
     plaza: plazaBand ? { x: FOUNTAIN.x, y: FOUNTAIN.y, r: PLAZA_R } : null,
     dash: !!loopSurf.dash,
+    // the visible ramp strips cut the inner rim where they emerge from under
+    // a band — the §34 turnout mouths (ping-fc8c66). Paint only: the strip
+    // textures themselves are drawn by the ramp renderer, unchanged.
+    ramps: rampStripBoxes(RAMPS),
   });
+  // Read-only handle on the painted guide geometry, like scene.roadWear /
+  // scene.sandPatches: probes read the rim the map actually shows
+  // (tests/ramp-rim-probe.spec.js asserts the §34 mouth break)
+  scene.roadLines = lines;
 
   // Spandrels at the four inner corners: fill between the sharp hole
   // corner and the guide-line arc so the line sits exactly on the

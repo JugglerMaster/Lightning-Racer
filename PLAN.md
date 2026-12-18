@@ -2697,7 +2697,8 @@ branch diverges from the main line, with the pad directly after the turn-off.
   gap; the white edge lines and edge lights run the full length, so the
   visible stretches emerge from under the band right at the main line's edge
   line and diverge SW into the pad — the switch read, with the road's own
-  edge line staying continuous above them (§31's paint-wins stack). The
+  edge line staying continuous above them (§31's paint-wins stack — later
+  reported as a bug and fixed, see the ping-fc8c66 addendum). The
   shadow skirt spans stub→lip; pad body, lip taper and tread rings unchanged.
 - **`RAMP_TEX` metrics (`js/textures.js`):** the one-sided stub breaks the
   texture-centre symmetry — the texture is no longer centred on the ramp
@@ -2727,6 +2728,26 @@ stretched onto the asphalt above it — the phantom jump (§27 addendum). The
 trigger now clips at the band edge facing the pad centre plus the grace: the
 visible mouth still catches inside-line drivers, the hidden stretch launches
 nobody.
+
+### Addendum — the rim line breaks at the mouth (ping-fc8c66)
+
+User-reported marshal ping: the ring's continuous white inner rim line at
+x=2900 (the right band's inner edge) ran straight across the turnout's mouth
+instead of breaking where the strip emerges from under the band — the
+continuity documented above was itself the bug. `RoadLines.compute` now takes
+`opts.ramps`: the visible strip's oriented boxes (world.js `rampStripBoxes`,
+constants mirrored from `js/textures.js drawRampPad`), cut against the rim by
+a generic OBB↔axis-line slab intersection (EPS-guarded for parallel axes) on
+ALL FOUR sides, merging into the existing mouths/subtractSpans flow. Omitting
+`ramps` leaves the output byte-identical, so the frozen golden's transcription
+stays valid. The gate snap threads the boxes through as an optional argument —
+no gate sits near the mouth, so no line moves. `tools/check-parity.mjs` diffs
+the rim elements themselves in order (the gate lines can never catch a rim
+divergence between two gates), golden category 8 derives the mouth spans
+independently of the slab test, and `tests/ramp-rim-probe.spec.js` (:8272)
+pins the PAINTED rim (main.js keeps a read-only `scene.roadLines` handle):
+two right-side segs splitting at [1229.3, 1370.7], the same compute without
+the boxes unbroken, and GATE_LINES unchanged.
 
 ---
 

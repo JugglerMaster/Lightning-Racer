@@ -77,12 +77,16 @@ const GateSnap = (() => {
   // name; world.js's constants, the LDtk parse and the editor's raw bands all
   // carry it) first, then every driveway / fountain spur as an appendage.
   // Plaza clamping and centre dashes are renderer concerns: the snap only
-  // reads outer + rim, so opts stay empty.
-  function guideLines(road, driveways, fountainRoad) {
+  // reads outer + rim. `ramps` — the visible turnout strip boxes (world.js
+  // rampStripBoxes) — join the rim's mouth cuts (ping-fc8c66): a strip that
+  // breaks the rim opens a mouth there, and a gate line ending on the cut
+  // edge lands ON the mouth instead of the line running over it. Omitted =
+  // the pre-ramp-cut geometry.
+  function guideLines(road, driveways, fountainRoad, ramps) {
     return RoadLines.compute(
       [road.top, road.bottom, road.left, road.right]
         .concat(driveways, fountainRoad),
-      {},
+      { ramps: ramps || [] },
     );
   }
 
@@ -110,8 +114,8 @@ const GateSnap = (() => {
 
   // All gate lines with forward normals: the guide lines are computed ONCE
   // for the whole course, then closest-point + chord rule per gate.
-  function all(gates, road, driveways, fountainRoad) {
-    const lines = guideLines(road, driveways, fountainRoad);
+  function all(gates, road, driveways, fountainRoad, ramps) {
+    const lines = guideLines(road, driveways, fountainRoad, ramps);
     return gates.map((g, i) => {
       const ln = lineFor(g, lines);
       const [tx, ty] = travelDir(gates, i);
