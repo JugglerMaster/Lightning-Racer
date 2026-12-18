@@ -30,7 +30,9 @@
 //     host's solo finish leaves it open until the rival laps too
 const { test, expect } = require('@playwright/test');
 const { startDedicatedServer, stopDedicatedServer } = require('./dedicated-server');
+const { execSync } = require('child_process');
 const fs = require('fs');
+const net = require('net');
 const os = require('os');
 const path = require('path');
 
@@ -42,7 +44,33 @@ const COURSES_TMP = path.join(os.tmpdir(), 'dv-bestlap-courses');
 const REC_FILE = path.join(COURSES_TMP, 'records.json');
 let dedicated = null;
 
+// A TCP connect probe: true when something answers on the port.
+function portOpen(port) {
+  return new Promise((resolve) => {
+    const s = net.connect({ port, host: '127.0.0.1' });
+    s.setTimeout(500);
+    s.on('connect', () => { s.destroy(); resolve(true); });
+    s.on('error', () => resolve(false));
+    s.on('timeout', () => { s.destroy(); resolve(false); });
+  });
+}
+
 test.beforeAll(async () => {
+  // An orphan on the port (a previous run whose worker died before afterAll,
+  // or a leftover from an interrupted session) would be REUSED by
+  // startDedicatedServer with its birth env — and its in-memory BESTLAPS,
+  // loaded from whatever records.json existed when it spawned. This probe
+  // asserts the pre-race record state, so reuse is never safe here: kill
+  // whatever owns the port, wait for it to go, then wipe + spawn fresh.
+  try {
+    execSync(
+      `powershell -NoProfile -Command "Get-NetTCPConnection -State Listen -LocalPort ${DEDICATED_PORT} -ErrorAction Stop | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }"`,
+      { stdio: 'ignore' },
+    );
+  } catch { /* nothing listening — the common case */ }
+  for (let i = 0; i < 40 && (await portOpen(DEDICATED_PORT)); i++) {
+    await new Promise((r) => setTimeout(r, 250));
+  }
   // a private courses dir starts empty (the server seeds it with the
   // built-in course); records.json must not exist before the first record
   fs.rmSync(COURSES_TMP, { recursive: true, force: true });
