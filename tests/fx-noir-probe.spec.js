@@ -45,8 +45,12 @@
 // §42 town-life invariants (both renderers — the art is renderer-agnostic):
 //  16. The layer exists with derived placements: one neon sign per lit
 //      BUILDINGS key, streetlamps on the road shoulders (bounded, none
-//      mid-road), doorway spills on the authored faces — and the flicker
-//      keeps every sign alpha inside [0.30, 1.0] while it moves.
+//      mid-road), doorway spills on the authored faces — the flicker
+//      keeps every sign alpha inside [0.30, 1.0] while it moves, and
+//      every sheet MOUNTS on its building (ping-1bf5d9/c91cc1): roofline
+//      sheets sunk by SIGN_SINK with the baked halo's bottom row within
+//      3 px of the roofline, facade sheets inside the building's
+//      footprint — never a float over the roof or the forecourt.
 //  17. The veil erase pass carries one town blob per static light, placed
 //      exactly at light − veil origin.
 //  18. The DVFX switch hides/shows the whole layer; ?fx=off boots it hidden.
@@ -851,6 +855,89 @@ test('§42: the neon signs flicker inside their bounded envelope', async ({ page
     'at least one sign moved off its baseline').toBe(true);
   expect(flicker.depth, 'the signs ride above the §41 veil').toBe(11.7);
   expect(flicker.blend, 'the signs are additive — no emitter post FX').toBe(flicker.add);
+
+  expect(errors, 'no page errors').toEqual([]);
+});
+
+test('§42: the neon signs mount on their buildings, not float above them', async ({ page }) => {
+  const errors = [];
+  wireErrors(page, errors, 'sign-mount');
+  await joinGame(page, 'SignMount');
+
+  // the placement is pure geometry (no clock dependence), but the halo's
+  // reach has to be measured off the BAKED sheet: the tube sits mid-canvas,
+  // so "bottom edge on the roofline" leaves the light floating — the bake's
+  // empty band under the halo is the gap the pings reported
+  const placed = await page.evaluate(() => {
+    const s = window.dustValley.scene.scenes[0];
+    const out = [];
+    // BUILDINGS is a top-level const of a classic script: global lexical
+    // scope, not a window property — resolve it bare
+    const bld = (typeof BUILDINGS !== 'undefined' ? BUILDINGS : []);
+    for (const sg of s.townSigns) {
+      const img = sg.img;
+      const b = bld.find((bb) => Math.abs(bb.x - img.x) < 0.5);
+      const src = img.texture.getSourceImage();
+      const c = document.createElement('canvas');
+      c.width = src.width;
+      c.height = src.height;
+      const ctx = c.getContext('2d');
+      ctx.drawImage(src, 0, 0);
+      const d = ctx.getImageData(0, 0, c.width, c.height).data;
+      // bottom-most row the halo actually reaches (faintest edge, alpha > 8)
+      let visBottom = -1;
+      for (let y = c.height - 1; y >= 0 && visBottom < 0; y--) {
+        for (let x = 0; x < c.width; x++) {
+          if (d[(y * c.width + x) * 4 + 3] > 8) { visBottom = y; break; }
+        }
+      }
+      const facade = img.originY === 0.5;
+      const sheetH = c.height * img.scaleY;
+      out.push({
+        tex: img.texture.key,
+        x: img.x,
+        y: img.y,
+        facade,
+        bKey: b ? b.key : null,
+        bx: b ? b.x : null,
+        bY: b ? b.y : null,
+        roofline: b ? b.y - b.h / 2 : null,
+        bBottom: b ? b.y + b.h / 2 : null,
+        sheetTop: img.y - sheetH * (facade ? 0.5 : 1),
+        // world y of the halo's faint bottom edge, off the baked pixels
+        haloBottom: img.y - (c.height - visBottom) * img.scaleY,
+        visBottom,
+      });
+    }
+    return out;
+  });
+
+  expect(placed.length, 'one sign per lit building').toBe(3);
+  for (const p of placed) {
+    expect(p.bKey, `${p.tex} matches a building`).not.toBeNull();
+    expect(p.x, `${p.tex} centres on its building's x`)
+      .toBeCloseTo(p.bx, 6);
+    if (p.facade) {
+      // GAS rides the wall between the roof and the pump icon: the sheet
+      // never rises above the roofline and its light never spills past the
+      // base — a facade sign, not one floating over the forecourt
+      expect(p.y, 'the facade sign sits 6 px above the building centre')
+        .toBeCloseTo(p.bY - 6, 6);
+      expect(p.sheetTop, 'its sheet never rises above the roofline')
+        .toBeGreaterThanOrEqual(p.roofline);
+      expect(p.haloBottom, '...and its light never spills past the base')
+        .toBeLessThanOrEqual(p.bBottom);
+    } else {
+      // roofline sheets are sunk by SIGN_SINK so the halo's faint edge
+      // lands ON the roof band; bottom-edge-on-roofline floated the tube
+      // 6 world px clear of the building (ping-1bf5d9/c91cc1)
+      expect(p.y, `${p.tex} sinks SIGN_SINK onto its roofline`)
+        .toBeCloseTo(p.roofline + 8, 6);
+      expect(Math.abs(p.haloBottom - p.roofline),
+        `${p.tex}'s halo reaches the roofline (the bake's empty band under it was the float)`)
+        .toBeLessThanOrEqual(3);
+    }
+  }
 
   expect(errors, 'no page errors').toEqual([]);
 });

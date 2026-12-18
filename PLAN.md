@@ -3237,6 +3237,27 @@ GRAPHICS-PLAN.md §41/§42; this section records what shipped.
   the fx=off diner shows the bare pixel art with the layer fully hidden.
 - `node --check js/main.js` + the probe spec: clean.
 
+### Addendum — the signs mount, they don't float (ping-1bf5d9 + ping-c91cc1)
+
+User-reported marshal pings: the MOTEL and DINER neon signs read as
+floating above their buildings. The placement above was the bug: the
+sheet's BOTTOM edge sat on the roofline (origin (0.5, 1),
+`sy = b.y - b.h / 2`), but the bake keeps the tube and its halo in the
+upper part of the 72 px sheet — measured off the live texture,
+visible-alpha rows 7..60, bright core 21..48 — so the 12 px empty band
+under the halo held the whole light ~6 world px clear of the roof at
+1/TEX_SCALE. `SIGN_SINK` (8 world px) drops the roofline sheet so the
+halo's faint edge lands 2 px onto the roof band with the tube core
+~4 px above the roofline: mounted, not floating; picked by a live
+visual sweep (sink 0 = the reported float, 8 = mounted, 14 = sunk into
+the roof). The GAS facade sign — repositioned onto the wall in b942114,
+"a real facade sign, not one floating over the pump" — is exempt; the
+pings shared that complaint lineage. `tests/fx-noir-probe.spec.js`
+gains a mount test: per sign the sheet sits at roofline + sink or
+`b.y - 6`, centred on the building's x, and the halo's bottom row
+measured off the baked pixels lands within 3 px of the roofline —
+verified red at sink 0, green at 8.
+
 ---
 
 ## 43. Day/night cycle `[x]`

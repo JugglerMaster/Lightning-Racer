@@ -98,6 +98,14 @@ const TOWN_SIGN_DEFS = [
   { key: 'gas_station', tex: 'neon_gas',   text: 'GAS',   halo: '#2aff9a', core: '#d2ffe9', facade: true },
 ];
 
+// Roofline-sign sink in world px: the baked sheet keeps the tube mid-canvas,
+// so its halo ends 12 canvas px above the sheet's bottom edge (6 world px at
+// 1/TEX_SCALE). Bottom-edge-on-roofline therefore floats the whole light
+// clear of the building — ping-1bf5d9/c91cc1. +8 lands the halo's faint edge
+// 2px onto the roof band with the tube core ~4px above the roofline: the
+// sheet reads mounted. Facade signs don't sink (they're wall-mounted).
+const SIGN_SINK = 8;
+
 // Doorway spills: which face of each lit building the warm pool sits on.
 // Diner/motel face the plaza axis; gas/burger face their service aprons.
 const TOWN_SPILL_FACES = {
@@ -2927,10 +2935,14 @@ class DustValleyScene extends Phaser.Scene {
         c.fillText(def.text, 80, 37);
         tex.refresh();
       }
-      // DINER/MOTEL: origin (0.5, 1), bottom edge on the roofline. GAS:
-      // centred on the building wall between the roof and the pump icon,
-      // scaled to fit — a real facade sign, not one floating over the pump.
-      const sy = def.facade ? b.y - 6 : b.y - b.h / 2;
+      // DINER/MOTEL: origin (0.5, 1), sheet sunk by SIGN_SINK so the halo's
+      // faint edge lands on the roofline and the glow spills a couple of px
+      // onto the roof band — bottom-edge-on-roofline floats the tube (the
+      // bake's empty band under the halo), the reported "sign off its
+      // building". GAS: centred on the building wall between the roof and
+      // the pump icon, scaled to fit — a real facade sign, not one floating
+      // over the pump.
+      const sy = def.facade ? b.y - 6 : b.y - b.h / 2 + SIGN_SINK;
       const oy = def.facade ? 0.5 : 1;
       const sc = (1 / TEX_SCALE) * (def.facade ? 0.7 : 1);
       const img = this.add.image(b.x, sy, def.tex)

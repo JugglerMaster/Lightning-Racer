@@ -239,7 +239,8 @@ Running list of known bugs and fix notes. Add new items at the top.
 - **Marshal-ping triage queue** — the 2026-12-17 batch of 12 user-reported
   pings. The ring is RAM-only (bounded per room) and the :8000 restart
   wiped the live records, so this list is the surviving copy; triage from
-  the top (next up: ping-fc8c66):
+  the top (next up: ping-34cafd — root-caused above, fix pending; the
+  id-lost ping needs a re-ping before it can be triaged):
   - **fixed** ping-f3b6bb — fountain menu missing (three parts: online seats
     never got the strip rendered, the server's fountain dispatch branched on
     the pre-flip action vocabulary, and `sim_scene.modeInfo` was never synced
@@ -326,8 +327,25 @@ Running list of known bugs and fix notes. Add new items at the top.
     ramp-rim-probe (:8272) pins the PAINTED rim: two right-side segs
     splitting at [1229.3, 1370.7], the same compute without the boxes
     unbroken, GATE_LINES unchanged. Details in the AGENT_NOTES claim row)
-  - **open** ping-1bf5d9 — Motel sign off its building
-  - **open** ping-c91cc1 — Diner sign off its building
+  - **fixed** ping-1bf5d9 + ping-c91cc1 — Motel/Diner signs off their
+    buildings (one root cause, user-reported marshal pings): §42 placed the
+    roofline sign sheets with their BOTTOM edge on the roofline (origin
+    (0.5, 1), `sy = b.y - b.h / 2`), but the 160×72 bake keeps the tube +
+    halo in the upper part of the sheet — measured off the live texture,
+    visible-alpha rows 7..60, bright core 21..48 — so the 12 px empty band
+    under the halo put the whole light ~6 world px clear of the roof at
+    1/TEX_SCALE: both signs read as floating above their buildings. Fixed
+    with `SIGN_SINK` = 8 world px (main.js): the halo's faint edge lands
+    2 px onto the roof band, the tube core ~4 px above the roofline —
+    mounted, not floating; chosen by a live visual sweep (sink 0 = the
+    reported float, 8 = mounted, 14 = sunk into the roof). The GAS facade
+    sign (repositioned onto the wall in b942114, "a real facade sign, not
+    one floating over the pump") is exempt — same complaint lineage.
+    fx-noir-probe gains a mount test: per sign the sheet sits at roofline +
+    sink (roofline signs) or `b.y - 6` (facade), centred on the building's
+    x, and the halo's bottom row measured off the baked pixels lands within
+    3 px of the roofline — verified red at sink 0, green at 8. Details in
+    the AGENT_NOTES claim row)
   - **open** (id lost in the restart wipe) — one earlier ping from the same
     batch; needs a re-ping to triage
   - **root-caused** ping-34cafd — AI stuck / cars hitting each other (the
