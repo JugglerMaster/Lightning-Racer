@@ -4198,6 +4198,18 @@ holding interact → +0.55 fuel/s (`tools/sim.py:1456-1467`).
   feeds the same virtual action (`js/touch.js:452-466`), so keyboard and
   touch share one code path. The edit-mode drag layout
   (`#touchUI.editing [data-touch]`) picks it up for free.
+- **Rebind requirement (user, 2026-12-18): every button path of this
+  errand must have a rebind option in the CONTROLS panel** — no
+  hardcoded-only controls. The `service` action therefore gets its own
+  panel row in the 'World & Cars' group (`renderBindsPanel`,
+  `js/keys.js:546-596`): keyboard capture cell + pad capture cell
+  (`padBindCell`), swap-on-conflict assignment, per-seat, covered by
+  RESET DEFAULTS. The pad cell defaults unbound — the `defaultPadBinds`
+  loop gives every KEYBOARD_ACTIONS entry a cell, `-1` = unbound but
+  rebindable (same contract as car1-6). The touch SERVICE button fires
+  that same `service` action through the virtual press queue, so key,
+  pad button and thumb tap all resolve to the one request; the panel row
+  is the single source of truth for the key/pad binds.
 - **Consumption:** `main.js` polls `inp.pressed('service')` per seat each
   frame → `DustAutopilot.requestService(seat)` — a module-level per-seat
   pending record (`seat → {steps, t}`) in `js/autopilot.js`, deliberately
@@ -4296,6 +4308,9 @@ unless noted:
      waits at distance and refuels once the bay clears; assert no
      wedge/back-out oscillation around the bay (position variance bound).
   6. Manual mode: request leaves the car alone (inert button).
+  7. Rebind: the CONTROLS panel renders the service row (keyboard + pad
+     cells); rebinding `service` to another key fires the errand on the
+     new key (white-box `_assign` + press).
 - **Gates:** `tools/check-parity.mjs` (17/17 — no sim code touched), full
   Playwright suite (the five baseline reds excepted), `node --check` on every
   changed js, live check on :8000 at the next restart (probes never disrupt
