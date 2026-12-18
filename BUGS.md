@@ -239,7 +239,7 @@ Running list of known bugs and fix notes. Add new items at the top.
 - **Marshal-ping triage queue** — the 2026-12-17 batch of 12 user-reported
   pings. The ring is RAM-only (bounded per room) and the :8000 restart
   wiped the live records, so this list is the surviving copy; triage from
-  the top (next up: ping-2856a6):
+  the top (next up: ping-f9201e):
   - **fixed** ping-f3b6bb — fountain menu missing (three parts: online seats
     never got the strip rendered, the server's fountain dispatch branched on
     the pre-flip action vocabulary, and `sim_scene.modeInfo` was never synced
@@ -252,7 +252,15 @@ Running list of known bugs and fix notes. Add new items at the top.
     1.33 s. Fixed by raising the process timer resolution to 1 ms via
     `winmm.timeBeginPeriod(1)` in `main()`; tick ring now median 17.0 ms,
     sim at 0.96× real time, details in the AGENT_NOTES claim row)
-  - **open** ping-2856a6 — cannon shoots through things
+  - **fixed** ping-2856a6 — cannon shoots through things (the §50 port of
+    update_projectiles in tools/sim.py dropped the shell-vs-AI hit test the
+    client has: shells flew through patrollers and only burst at their 240 px
+    range or a wall, leaving the blast ring short of the car that "ate" it.
+    The room now hangs its live ai list off the sim scene (scene.aiCars),
+    the port hit-tests shells against it with the same 14 + SHELL_R hitbox
+    as js/cars.js — damage stays with the existing blast relay — and a new
+    cannon-probe test covers shell-vs-AI end to end, details in the
+    AGENT_NOTES claim row)
   - **open** ping-f9201e — steering too slow
   - **open** ping-c3f28a — Blaze wings missing when flying
   - **open** ping-77c705 — phantom jump away from the spring pad

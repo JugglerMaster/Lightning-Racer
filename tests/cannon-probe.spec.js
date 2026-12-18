@@ -24,6 +24,9 @@
 // of buildings, props and traffic. NOTE: never drop a car at (1000,1000) —
 // that is the SHOPS building (js/world.js): collideBuildings shoves anything
 // placed inside it ~38 px north, which silently skews every "muzzle" assertion.
+// The second test covers shell-vs-AI traffic (ping-2856a6): the server sim
+// must burst the shell ON a patroller instead of letting it fly through to
+// its 240 px range.
 //
 // Placement runs through the real marshal channel (ADMIN_PASSWORD on the
 // private server — the same wire path the dock uses), and every assertion is
@@ -133,13 +136,16 @@ async function adminLogin(page) {
   );
 }
 
-async function adminTeleport(page, targetId, x, y) {
-  await page.evaluate(({ targetId, x, y }) => {
+async function adminTeleport(page, targetId, x, y, heading = null) {
+  await page.evaluate(({ targetId, x, y, heading }) => {
     window.__cmdBase = window.__acks.length;
-    window.DustNet.sendRaw({
-      t: 'admin', cmd: 'teleport', target: targetId, x, y,
-    });
-  }, { targetId, x, y });
+    const cmd = { t: 'admin', cmd: 'teleport', target: targetId, x, y };
+    // the marshal channel accepts an explicit heading (the shell-vs-AI test
+    // aims the muzzle down a patroller's lane); plain teleports omit it and
+    // keep the car's current heading
+    if (heading !== null) cmd.heading = heading;
+    window.DustNet.sendRaw(cmd);
+  }, { targetId, x, y, heading });
   // the ack proves the marshal processed the command; a rejection (bad
   // target id, dock lock) would otherwise leave the car parked and the
   // next settle would silently measure the old spot. scan past the
@@ -317,4 +323,140 @@ test('cannon probe (§50): server-side projectile rows, blast broadcast incl. th
   expect(hostDamage, 'the shooter took no blast damage').toBeLessThan(0.02);
 
   expect(errors, 'no uncaught errors on either tab').toEqual([]);
+});
+
+// ping-2856a6: the server sim's projectile hit test used to skip AI traffic —
+// shells flew straight through patrollers and only burst at their 240 px
+// range (or a wall), leaving the blast ring 200 px short of the car that
+// "ate" it. sim.py now hit-tests shells against the room's live ai list
+// (scene.aiCars, 14 + SHELL_R hitbox, mirroring js/cars.js) and the room's
+// blast relay does the damage. Solo tab: no rival needed, the traffic IS the
+// target.
+test('cannon probe (§50): shells burst on AI traffic — damage climbs, the blast lands on the car, not at full range', async ({ page, context }) => {
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
+  page.on('console', (m) => {
+    if (m.type() === 'error' && !m.text().includes('favicon')) errors.push(`console: ${m.text()}`);
+  });
+
+  await context.addCookies([{
+    name: 'dv_car', value: 'car_ridge', url: dedicated.base,
+  }]);
+  await joinGame(page, 'CannonSolo');
+  await waitPlaying(page);
+  expect(await page.evaluate(() => window.dustValley.scene.scenes[0].locals.length)).toBe(1);
+
+  // solo world: no stranger can wander into the lane or the blast ring
+  await page.waitForFunction(
+    () => window.dustValley.scene.scenes[0].remotes.playerCount === 0,
+    null, { timeout: 60000 },
+  );
+  await page.waitForFunction(
+    () => window.dustValley.scene.scenes[0].remotes.aiCount > 0,
+    null, { timeout: 30000 },
+  );
+
+  await adminLogin(page);
+  // park the traffic at a crawl (same knob the player-hit test uses) so the
+  // aim geometry holds while the shooter is placed
+  await page.evaluate(() => {
+    window.DustNet.sendRaw({ t: 'admin', cmd: 'ai_speed', pct: 10 });
+  });
+
+  const start = await settleLocal(page);
+  const myId = start.id;
+
+  // observation hooks: the shooter's projectile rows, the blast broadcast,
+  // and the latest AI snapshot rows (id -> {x, y, damage, ...})
+  await page.evaluate((id) => {
+    window.__shots = [];
+    window.__blasts = [];
+    window.__ai = {};
+    window.DustNet.on('snapshot', (m) => {
+      for (const p of m.projectiles || []) {
+        if (p.owner === id) {
+          window.__shots.push({ travelled: p.travelled, x: p.x, y: p.y });
+        }
+      }
+      for (const a of m.ai || []) window.__ai[a.id] = a;
+    });
+    window.DustNet.on('blast', (m) => window.__blasts.push(m));
+  }, myId);
+
+  // ---- place the shooter behind an AI car, aimed straight at it ----
+  // The ring is curved and a building can shove a drop, so every placement
+  // is measured from the SETTLED spot against the LIVE snapshot rows: fire
+  // only once an AI car genuinely sits in the shell's 34 px hit corridor,
+  // well inside the range and well past the muzzle. Cycle the patrollers and
+  // stand-off distances before giving up loudly.
+  let geo = null;
+  for (let attempt = 0; attempt < 8 && !geo; attempt++) {
+    const boxes = await page.evaluate(() =>
+      window.dustValley.scene.scenes[0].remotes.aiBoxes());
+    const D = [160, 130, 190, 110][Math.floor(attempt / boxes.length) % 4];
+    const box = boxes[attempt % boxes.length];
+    const fx = Math.sin(box.heading);
+    const fy = -Math.cos(box.heading);
+    await adminTeleport(page, myId, box.x - fx * D, box.y - fy * D, box.heading);
+    const shot = await settleLocal(page);
+    geo = await page.evaluate(({ sx, sy, h }) => {
+      const dirx = Math.sin(h), diry = -Math.cos(h);
+      let best = null;
+      for (const a of Object.values(window.__ai)) {
+        const rx = a.x - sx, ry = a.y - sy;
+        const perp = Math.abs(rx * diry - ry * dirx);
+        if (!best || perp < best.perp) {
+          best = { perp, fwd: rx * dirx + ry * diry, id: a.id, x: a.x, y: a.y };
+        }
+      }
+      return best;
+    }, { sx: shot.x, sy: shot.y, h: shot.heading });
+    if (geo && geo.perp < 30 && geo.fwd > 80 && geo.fwd < 220) break;
+    geo = null;
+  }
+  expect(geo, 'an AI car sits in the muzzle corridor after placement').not.toBeNull();
+
+  // pre-fire truth: every patroller's spot + fresh tank (the knock cannot
+  // have moved these rows yet)
+  const aiBefore = await page.evaluate(() => ({ ...window.__ai }));
+
+  // ---- fire: the ability press rides the input stream like any key ----
+  await page.evaluate(() => {
+    window.DustKeys.pressQueues[0].add('ability');
+  });
+
+  // the shell flew and burst: rows mid-flight, then the blast broadcast
+  await page.waitForFunction(() => window.__blasts.length > 0, null, { timeout: 8000 });
+  const blasts = await page.evaluate(() => window.__blasts);
+  const shots = await page.evaluate(() => window.__shots);
+  expect(shots.length,
+    'the projectile rows reached the snapshot stream').toBeGreaterThan(0);
+  for (const s of shots) {
+    expect(s.travelled, 'the row is mid-flight, never past its range').
+      toBeGreaterThan(0);
+    expect(s.travelled).toBeLessThanOrEqual(240);
+  }
+  expect(blasts[0].seat, 'the blast names the shooter').toBe(0);
+
+  // the regression: the shell died ON the traffic, well short of its 240 px
+  // range — pre-fix it flew through the patroller and burst at full range
+  const maxTravelled = Math.max(...shots.map((s) => s.travelled));
+  expect(maxTravelled, 'the burst lands short of full range').toBeLessThan(200);
+  expect(maxTravelled, '...and past the muzzle').toBeGreaterThan(20);
+
+  // the struck AI took the blast: its damage row climbed by the flat +0.22
+  // and the burst sits on it (measured against the pre-fire row)
+  const aiAfter = await page.evaluate(() => window.__ai);
+  const struck = Object.values(aiAfter).filter((a) => a.damage >= 0.2);
+  expect(struck.length, 'an AI car in the blast ring took the +0.22').
+    toBeGreaterThan(0);
+  for (const a of struck) {
+    const pre = aiBefore[a.id];
+    expect(pre, 'the struck AI existed pre-fire').toBeTruthy();
+    expect(pre.damage, 'it started the shot undamaged').toBeLessThan(0.05);
+    expect(Math.hypot(pre.x - blasts[0].x, pre.y - blasts[0].y),
+      'the burst landed on the struck car').toBeLessThan(50);
+  }
+
+  expect(errors, 'no uncaught errors on the tab').toEqual([]);
 });

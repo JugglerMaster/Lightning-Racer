@@ -2071,6 +2071,11 @@ class Game:
         # Local() consumes them to build each seat's Car list, and
         # _sim_car_index maps a car key to its seat index (spec['key'])
         scene.roster = roster
+        # the live AI list rides along (ping-2856a6): update_projectiles
+        # hit-tests shells against it. self.ai is only ever created once and
+        # appended to, so this reference stays live for the room's lifetime;
+        # offline/parity scenes never see it (Scene defaults to [])
+        scene.aiCars = self.ai
         # override sim defaults that the server must set each tick
         scene.state["multiplayer"] = True
         scene.huds = [{"prompt": ""}] * self.max_players

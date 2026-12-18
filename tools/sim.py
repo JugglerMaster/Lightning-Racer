@@ -329,6 +329,11 @@ class Scene:
         self.locals = []
         self.parked = []
         self.traffic = []        # the port skips AI traffic entirely
+        # server-only: the room's live AI list, attached at scene build
+        # (server.py _build_sim_scene). The port/parity scenes keep the empty
+        # default — shells simply never meet traffic offline (cars.js checks
+        # the local scene.traffic list instead).
+        self.aiCars = []
         self.projectiles = []
         self.gateGantry = {'visible': True}
         self.modeInfo = None     # fixture leaves it null -> dancing inert
@@ -562,6 +567,18 @@ def update_projectiles(scene, dt):
                     continue
                 p = local.player
                 if math.hypot(p.x - pr['x'], p.y - pr['y']) < p.radius + SHELL_R:
+                    hit = True
+                    break
+        # AI traffic eats the shell too (cars.js: remote players render as
+        # locals online, so only the AI check is missing here — the room's
+        # live ai list hangs off scene.aiCars, empty in the port). Hitbox =
+        # car radius + shell radius, same 14 + SHELL_R as cars.js. Damage is
+        # NOT applied here: the burst lands in scene.events and the room's
+        # blast relay damages every AI inside BLAST_R (server.py).
+        if not hit:
+            for ai in scene.aiCars:
+                if math.hypot(ai['x'] - pr['x'],
+                              ai['y'] - pr['y']) < 14.0 + SHELL_R:
                     hit = True
                     break
         # map walls absorb the shell
