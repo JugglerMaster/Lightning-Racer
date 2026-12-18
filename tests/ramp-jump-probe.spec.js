@@ -30,6 +30,12 @@
 //   - airborne gate crossings count: the race server credits gate B while the
 //     car is still flying across its line off the pad (G2 was earned on the
 //     ground north of it — no backtrack)
+//   - hidden-geometry rule (ping-77c705): hidden road can't affect the road
+//     above it — the pad's trigger is wider than the visible pad and reaches
+//     past the band's west edge onto the asphalt, so cars racing the right
+//     straight ABOVE the tucked-under stretch never clipped the phantom
+//     trigger (phase 0's negative controls), while the sand side of the mouth
+//     still launches (phase E's 2905 seed)
 //
 // Headless Chromium keeps every page "visible" with rAF running (verified),
 // so both tabs simulate physics simultaneously.
@@ -288,7 +294,7 @@ async function waitGateChange(page, g) {
   await page.waitForTimeout(1350); // GATE_MIN_GAP before the next line
 }
 
-test('corner-jump ramp probe: launch, flight, cooldown, AI, airborne gate credit', async ({ page, context }) => {
+test('corner-jump ramp probe: launch, hidden-pad clip, flight, cooldown, AI, airborne gate credit', async ({ page, context }) => {
   const rival = await context.newPage();
   const errors = [];
   for (const [tag, p] of [['host', page], ['rival', rival]]) {
@@ -317,6 +323,7 @@ test('corner-jump ramp probe: launch, flight, cooldown, AI, airborne gate credit
   // the kick landing, not asserted separately.
   const course = await page.evaluate(() => ({
     ramps: RAMPS.map((r) => ({ x: r.x, y: r.y, angle: r.angle || 0 })),
+    rampClips: RAMPS_CLIPS,
     halfL: RAMPS_HALF_L, halfW: RAMPS_HALF_W, triggerPad: RAMPS_TRIGGER_PAD,
     minSpeed: RAMPS_MIN_SPEED, flyDur: RAMPS_FLY_DUR,
     cd: RAMPS_CD, kickMult: RAMPS_KICK_MULT, kickMin: RAMPS_KICK_MIN,
@@ -325,6 +332,12 @@ test('corner-jump ramp probe: launch, flight, cooldown, AI, airborne gate credit
   }));
   expect(course.ramps.length, 'one launch pad on the map').toBe(1);
   expect(course.ramps[0]).toEqual({ x: 2858, y: 1342, angle: Math.PI * 0.75 });
+  // The hidden-geometry rule (ping-77c705) is derived at load: the 'right'
+  // band's west edge (x 2900) is the pad's mouth — the band edge facing the
+  // pad centre — and the trigger grace (10 px, a car half-width) extends the
+  // catch to x 2910. Past that edge the pad is hidden under the asphalt and
+  // the trigger goes silent: clip [axis 0 (x), limit 2910, side +1]
+  expect(course.rampClips, 'the mouth edge clips the hidden stretch').toEqual([[[0, 2910, 1]]]);
   expect(course.halfL).toBe(60);
   expect(course.halfW, 'pad width = the road width').toBe(50);
   expect(course.triggerPad).toBe(10);
@@ -341,6 +354,53 @@ test('corner-jump ramp probe: launch, flight, cooldown, AI, airborne gate credit
   await adminLogin(page);
   await adminLogin(rival);
   await installRampSampler(page);
+
+  // ---- phase 0: the hidden-geometry rule (ping-77c705) — hidden road can't
+  // affect the road above it ----
+  // The pad's trigger footprint is wider than the visible pad: it reaches
+  // past the band's west edge (x 2900) onto the asphalt, where the §34
+  // turnout's stub + body are TUCKED UNDER the band. Before the fix a car
+  // racing the right straight clipped the invisible pad and launched — the
+  // "phantom jump". The fix clips the trigger at the mouth: past the band
+  // edge facing the pad centre plus the trigger grace (x > 2910) the pad is
+  // silent. Negative controls seed three road positions in the phantom zone
+  // and drive south THROUGH the whole trigger region (their windows end at
+  // y ~ 1365/1350/1340 for x 2920/2935/2945): no fly bit, no JUMP!, no
+  // whoosh. They run BEFORE any launch below — a 7 s rampCd burn from an
+  // earlier launch would make a late negative pass trivially. The positive
+  // control is phase E's 2905 seed (x ≤ 2910 — the mouth side), which still
+  // launches and flies the corner.
+  const south = Math.PI; // race direction: fx = sin h, fy = -cos h
+  for (const sx of [2920, 2935, 2945]) {
+    const mark = await markFrames(page);
+    const jump0 = await page.evaluate(() => window.__ramp.jump);
+    const whoosh0 = await page.evaluate(() => window.__ramp.whoosh);
+    await adminTeleport(page, sx, 1240, south, 120);
+    // wait until the car is clear of every trigger window, so the clip's
+    // silence is proven over the whole phantom stretch, not just at the entry
+    await page.waitForFunction(
+      () => {
+        const s = window.dustValley.scene.scenes[0];
+        const row = s.remotes.row(s.locals[0].net.playerId);
+        return !!(row && row.y >= 1390);
+      },
+      null, { timeout: 8000 },
+    );
+    const quiet = await page.evaluate((n) => {
+      const fr = window.__ramp.frames;
+      let fly = false, maxY = 0;
+      for (const f of fr) {
+        if (f.f < n) continue;
+        if (f.fly) fly = true;
+        maxY = Math.max(maxY, f.y);
+      }
+      return { fly, maxY, jump: window.__ramp.jump, whoosh: window.__ramp.whoosh };
+    }, mark);
+    expect(quiet.fly, `x=${sx}: no launch on the hidden stretch (phantom jump)`).toBe(false);
+    expect(quiet.jump, `x=${sx}: no JUMP! popup on the road`).toBe(jump0);
+    expect(quiet.whoosh, `x=${sx}: no whoosh on the road`).toBe(whoosh0);
+    expect(quiet.maxY, `x=${sx}: the car drove through the trigger region`).toBeGreaterThan(1370);
+  }
 
   // ---- phase A+B: the momentum launch, the arc, steering stays live ----
   // Seed a slow roll WEST across the pad (open sand that way; east is the

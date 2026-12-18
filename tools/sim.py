@@ -122,12 +122,63 @@ def car_half(key):
     return CAR_HALF.get(k, CAR_HALF_DEFAULT)
 
 
+def ramp_clips(ramps, bands):
+    """Hidden-geometry clips (ping-77c705) — field-for-field mirror of
+    js/world.js deriveRampClips: hidden road can't affect the road above it.
+
+    Per band overlapping a pad's body OBB: when the pad centre lies strictly
+    outside the band on an axis, the band edge facing the centre — plus the
+    trigger grace — becomes a half-space clip [axis, limit, side] (axis 0 = x,
+    1 = y): the trigger skips the ramp when side * car[axis] > side * limit.
+    Empty list when no band overlaps the pad (or the pad centre sits inside
+    the band on every axis). Clips are sorted (axis, limit, side) so parity
+    compares them order-independently."""
+    out = []
+    for (rpx, rpy, ra) in ramps:
+        ux, uy = math.cos(ra), math.sin(ra)   # the strip's axis
+        vx, vy = -math.sin(ra), math.cos(ra)  # across the strip
+        clips = []
+        for (bx, by, bw, bh, _name, _pad) in bands:
+            hw, hh = bw / 2.0, bh / 2.0
+            dx, dy = rpx - (bx + hw), rpy - (by + hh)
+            # OBB (pad body) vs AABB (band) overlap — SAT over the pad's two
+            # axes plus the two world axes
+            pad_u = RAMPS_HALF_L * abs(ux) + RAMPS_HALF_W * abs(uy)
+            pad_v = RAMPS_HALF_L * abs(vx) + RAMPS_HALF_W * abs(vy)
+            pad_x = RAMPS_HALF_L * abs(ux) + RAMPS_HALF_W * abs(vx)
+            pad_y = RAMPS_HALF_L * abs(uy) + RAMPS_HALF_W * abs(vy)
+            band_u = hw * abs(ux) + hh * abs(uy)
+            band_v = hw * abs(vx) + hh * abs(vy)
+            if abs(dx * ux + dy * uy) > pad_u + band_u:
+                continue
+            if abs(dx * vx + dy * vy) > pad_v + band_v:
+                continue
+            if abs(dx) > pad_x + hw:
+                continue
+            if abs(dy) > pad_y + hh:
+                continue
+            # the pad centre lies strictly outside the band on an axis: clip
+            # at the band edge facing the centre, plus the grace
+            if rpx < bx:
+                clips.append([0, bx + RAMPS_TRIGGER_PAD, 1])
+            elif rpx > bx + bw:
+                clips.append([0, bx + bw - RAMPS_TRIGGER_PAD, -1])
+            if rpy < by:
+                clips.append([1, by + RAMPS_TRIGGER_PAD, 1])
+            elif rpy > by + bh:
+                clips.append([1, by + bh - RAMPS_TRIGGER_PAD, -1])
+        clips.sort(key=lambda c: (c[0], c[1], c[2]))
+        out.append(clips)
+    return out
+
+
 # ---- injected course geometry (module globals mirror the JS globals) ----
 WORLD_W = 0.0
 WORLD_H = 0.0
 WALL = 0.0
 BANDS = []          # [(x, y, w, h, name, pad)] — roadBands() order
 RAMPS = []          # [(x, y, angle)]
+RAMPS_CLIPS = []    # per-ramp hidden-geometry clips — ramp_clips(RAMPS, BANDS)
 BUILDINGS = []      # [{x, y, w, h, ...}]
 INTERACT = {}       # name -> (x, y, r, label)
 PARKED = []         # [{x, y, key, radius}] — createParkedCars drops rotation
@@ -947,6 +998,19 @@ def switch_car(scene, local, index):
     return True
 
 
+def ramp_hidden(clips, x, y):
+    # Hidden-geometry clip test (ping-77c705, mirror of js/cars.js rampHidden):
+    # a clip [axis, limit, side] silences the pad for positions past the band
+    # edge that hides it — side * coord > side * limit means the car sits on
+    # the asphalt above the tucked-under stretch, where the pad is invisible
+    # and must not launch anything.
+    for (cax, clim, cside) in clips or []:
+        v = x if cax == 0 else y
+        if cside * v > cside * clim:
+            return True
+    return False
+
+
 def update_player(scene, local, dt):
     player = local.player
     car = local.roster[local.current]
@@ -1171,7 +1235,7 @@ def update_player(scene, local, dt):
 
     # CORNER-JUMP RAMP: a grounded car rolling over a pad with speed flies
     if player.rampCd <= 0 and player.rampFly <= 0 and not player.flying and RAMPS:
-        for (rpx, rpy, ra) in RAMPS:
+        for ri, (rpx, rpy, ra) in enumerate(RAMPS):
             rdx = player.x - rpx
             rdy = player.y - rpy
             along = rdx * math.cos(ra) + rdy * math.sin(ra)
@@ -1179,6 +1243,12 @@ def update_player(scene, local, dt):
             if abs(along) > RAMPS_HALF_L + RAMPS_TRIGGER_PAD:
                 continue
             if abs(across) > RAMPS_HALF_W + RAMPS_TRIGGER_PAD:
+                continue
+            # hidden-geometry clip (ping-77c705): skip the pad where a band
+            # hides it — the trigger stays silent on the asphalt above the
+            # tucked-under stretch, while the sand side of the mouth catches
+            if ramp_hidden(RAMPS_CLIPS[ri] if ri < len(RAMPS_CLIPS) else [],
+                           player.x, player.y):
                 continue
             rampSpeed = math.hypot(player.vx, player.vy)
             if rampSpeed <= RAMPS_MIN_SPEED:
@@ -1494,7 +1564,7 @@ def extract(loc):
 
 
 def build_scene(data):
-    global WORLD_W, WORLD_H, WALL, BANDS, RAMPS, BUILDINGS, INTERACT, PARKED, BASIN, POSTS
+    global WORLD_W, WORLD_H, WALL, BANDS, RAMPS, RAMPS_CLIPS, BUILDINGS, INTERACT, PARKED, BASIN, POSTS
     geo = data['geometry']
     WORLD_W = float(geo['world_w'])
     WORLD_H = float(geo['world_h'])
@@ -1502,6 +1572,9 @@ def build_scene(data):
     BANDS = [(float(b[0]), float(b[1]), float(b[2]), float(b[3]), b[4], bool(b[5]))
              for b in geo['bands']]
     RAMPS = [(float(r[0]), float(r[1]), float(r[2])) for r in geo['ramps']]
+    # hidden-geometry clips derived from the SAME injected geometry (the
+    # client derives its own from world.js — the parity gate diffs both)
+    RAMPS_CLIPS = ramp_clips(RAMPS, BANDS)
     BUILDINGS = [{'x': float(b[0]), 'y': float(b[1]),
                   'w': float(b[2]), 'h': float(b[3])} for b in geo['buildings']]
     INTERACT = {k: (float(v[0]), float(v[1]), float(v[2]), v[3])
@@ -1602,7 +1675,11 @@ def main():
     initialState = [extract(loc) for loc in scene.locals]
     trajectory = run(scene, data['frames'], data.get('sets', []),
                      data.get('warps', []), int(data['ticks']))
-    json.dump({'initialState': initialState, 'trajectory': trajectory},
+    # rampClips rides along so the parity physics gate can diff the two
+    # hidden-geometry derivations (js/world.js vs ramp_clips) on the exact
+    # geometry it just ran (ping-77c705)
+    json.dump({'initialState': initialState, 'trajectory': trajectory,
+               'rampClips': RAMPS_CLIPS},
               sys.stdout, allow_nan=False)
     sys.stdout.write('\n')
 

@@ -356,6 +356,35 @@ function compare({ parsed, geometry, applied, error }, server) {
   }
   add('ramps', rampProblems, `${cr.length} launch pads`);
 
+  // ---- ramp clips (ping-77c705): the hidden-geometry rule's per-ramp
+  // half-space clips [axis, limit, side], derived from the band rectangles
+  // on both sides — the client's world.js deriveRampClips vs sim.py's
+  // ramp_clips run over the server's own parsed bands/ramps by
+  // tools/dump-course-state.py. A divergence means one side launches cars
+  // off a pad the other hides under the asphalt. Compared per ramp as
+  // sorted triples (bands-style multiset) ----
+  const clipProblems = [];
+  const clipCmp = (a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
+  const fmtClip = (c) => `${c[0] === 0 ? 'x' : 'y'}${c[2] > 0 ? ' > ' : ' < '}${fmtNum(c[1])}`;
+  const cClips = (geometry.RAMPS_CLIPS || []).map((r) => r.slice().sort(clipCmp));
+  const sClips = (server.ramp_clips || []).map((r) => r.slice().sort(clipCmp));
+  if (cClips.length !== sClips.length) clipProblems.push(`count: client ${cClips.length} vs server ${sClips.length}`);
+  for (let i = 0; i < Math.max(cClips.length, sClips.length); i++) {
+    const cc = cClips[i] || [];
+    const sc = sClips[i] || [];
+    if (cc.length !== sc.length) clipProblems.push(`#${i}: count: client ${cc.length} vs server ${sc.length}`);
+    for (let k = 0; k < Math.max(cc.length, sc.length); k++) {
+      const a = cc[k], b = sc[k];
+      if (!a || !b) {
+        clipProblems.push(`#${i}.${k + 1}: ${a ? `client-only ${fmtClip(a)}` : `server-only ${fmtClip(b)}`}`);
+      } else if (a[0] !== b[0] || a[2] !== b[2] || !close(a[1], b[1])) {
+        clipProblems.push(`#${i}.${k + 1}: client ${fmtClip(a)} vs server ${fmtClip(b)}`);
+      }
+    }
+  }
+  add('rampClips', clipProblems,
+      `${cClips.reduce((n, r) => n + r.length, 0)} hidden-pad clips over ${cClips.length} pads`);
+
   // ---- buildings (§50): axis-aligned boxes the server's physics collides
   // with (js/cars.js collideBuildings vs the port). Compared as a multiset —
   // both sides stable-sort by (x, y) and parse in file order, so same-(x, y)
@@ -576,6 +605,28 @@ async function trajectoryParity() {
     }
     for (let s = 0; s < a.seats.length; s++) {
       if (b.seats[s]) cmpRow(`t${t} s${s}`, a.seats[s], b.seats[s]);
+    }
+  }
+  // the two hidden-geometry derivations (js/world.js vs tools/sim.py
+  // ramp_clips) ran on the identical geometry this trajectory replayed —
+  // diff them directly, so a divergent clip fails here even when no ladder
+  // phase drives through the clipped stretch (ping-77c705)
+  const clipCmp = (a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
+  const rc = (run.rampClips || []).map((r) => r.slice().sort(clipCmp));
+  const rs = (sim.rampClips || []).map((r) => r.slice().sort(clipCmp));
+  if (rc.length !== rs.length) add(`rampClips count: client ${rc.length} vs python ${rs.length}`);
+  for (let i = 0; i < Math.max(rc.length, rs.length); i++) {
+    const a = rc[i] || [], b = rs[i] || [];
+    if (a.length !== b.length) add(`rampClips #${i} count: client ${a.length} vs python ${b.length}`);
+    for (let k = 0; k < Math.max(a.length, b.length); k++) {
+      if (!a[k] || !b[k]) {
+        add(`rampClips #${i}.${k + 1}: ${a[k] ? 'client-only' : 'python-only'}`);
+        continue;
+      }
+      if (a[k][0] !== b[k][0] || a[k][2] !== b[k][2]
+          || !(Math.abs(a[k][1] - b[k][1]) <= 1e-6)) {
+        add(`rampClips #${i}.${k + 1}: client [${a[k]}] vs python [${b[k]}]`);
+      }
     }
   }
   return { name, problems, hidden, summary };

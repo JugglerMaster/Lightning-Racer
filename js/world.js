@@ -123,9 +123,12 @@ let RAMPS = [
   // Diagonal pad: a turnout switched off the right straight's west edge
   // (x 2900) — a 64 px stub throat tucked under the band plus a 100 px-wide
   // strip (the road's width) running south-west into the sand, lip down.
-  // angle is the strip axis in radians (PI*0.75 = SW); the footprint trigger
-  // reaches the road edge, so inside-line drivers clip it (centre-line cars
-  // don't)
+  // angle is the strip axis in radians (PI*0.75 = SW). The footprint trigger
+  // is wider than the visible pad — it reaches past the band's west edge
+  // onto the asphalt — so the hidden-geometry clips (RAMPS_CLIPS, derived
+  // below) silence the trigger on the road above the tucked-under stretch:
+  // inside-line drivers still catch it at the mouth, cars racing the road
+  // above the hidden part don't (ping-77c705)
   { x: 2858, y: 1342, angle: Math.PI * 0.75 },
 ];
 const RAMPS_HALF_L = 60;      // px — half the pad length along its axis
@@ -136,6 +139,53 @@ const RAMPS_FLY_DUR = 1.5; // s of flight
 const RAMPS_CD = 7;       // s per-car cooldown between launches
 const RAMPS_KICK_MULT = 1.3; // launch speed = max(speed * this, RAMPS_KICK_MIN)
 const RAMPS_KICK_MIN = 340;  // px/s floor — a slow car still clears the corner
+
+// Hidden-geometry clips (ping-77c705): hidden road can't affect the road
+// above it. A pad whose body is tucked under a road band is invisible there,
+// and its trigger must not fire on the asphalt above the hidden stretch.
+// Per band overlapping a pad's body OBB: when the pad centre lies strictly
+// outside the band on an axis, the band edge facing the centre — plus the
+// trigger grace (a car half-width, so a car whose body still overlaps the
+// mouth catches) — becomes a half-space clip [axis, limit, side]: the
+// trigger skips the ramp when side * car[axis] > side * limit. Empty list
+// when no band overlaps the pad (or the pad centre sits inside the band on
+// every axis — a fully buried pad is a course-design choice, not a phantom).
+// Derived at load and re-derived whenever applyCourse swaps the ramps or
+// the bands; tools/sim.py's ramp_clips mirrors this derivation field-for-field.
+function deriveRampClips() {
+  const bands = roadBands();
+  return RAMPS.map((r) => {
+    const ra = r.angle || 0;
+    const ux = Math.cos(ra), uy = Math.sin(ra);   // the strip's axis
+    const vx = -Math.sin(ra), vy = Math.cos(ra);  // across the strip
+    const clips = [];
+    for (const b of bands) {
+      const hw = b.w / 2, hh = b.h / 2;
+      const dx = r.x - (b.x + hw), dy = r.y - (b.y + hh);
+      // OBB (pad body) vs AABB (band) overlap — SAT over the pad's two axes
+      // plus the two world axes
+      const padU = RAMPS_HALF_L * Math.abs(ux) + RAMPS_HALF_W * Math.abs(uy);
+      const padV = RAMPS_HALF_L * Math.abs(vx) + RAMPS_HALF_W * Math.abs(vy);
+      const padX = RAMPS_HALF_L * Math.abs(ux) + RAMPS_HALF_W * Math.abs(vx);
+      const padY = RAMPS_HALF_L * Math.abs(uy) + RAMPS_HALF_W * Math.abs(vy);
+      const bandU = hw * Math.abs(ux) + hh * Math.abs(uy);
+      const bandV = hw * Math.abs(vx) + hh * Math.abs(vy);
+      if (Math.abs(dx * ux + dy * uy) > padU + bandU) continue;
+      if (Math.abs(dx * vx + dy * vy) > padV + bandV) continue;
+      if (Math.abs(dx) > padX + hw) continue;
+      if (Math.abs(dy) > padY + hh) continue;
+      // the pad centre lies strictly outside the band on an axis: clip at
+      // the band edge facing the centre, plus the grace
+      if (r.x < b.x) clips.push([0, b.x + RAMPS_TRIGGER_PAD, 1]);
+      else if (r.x > b.x + b.w) clips.push([0, b.x + b.w - RAMPS_TRIGGER_PAD, -1]);
+      if (r.y < b.y) clips.push([1, b.y + RAMPS_TRIGGER_PAD, 1]);
+      else if (r.y > b.y + b.h) clips.push([1, b.y + b.h - RAMPS_TRIGGER_PAD, -1]);
+    }
+    clips.sort((p, q) => p[0] - q[0] || p[1] - q[1] || p[2] - q[2]);
+    return clips;
+  });
+}
+let RAMPS_CLIPS = deriveRampClips();
 
 // Course markings (§6.4 rework): each gate line is DERIVED from its point by
 // js/gate-snap.js — the endpoints snap to the outer edge line and the
@@ -399,6 +449,9 @@ function applyCourse(c) {
   if (Array.isArray(c.ramps)) {
     RAMPS = c.ramps.map((r) => ({ x: r.x, y: r.y, angle: r.angle || 0 }));
   }
+  // the hidden-geometry clips follow the ramps AND the bands (both swapped
+  // above) — re-derive from the new geometry (ping-77c705)
+  RAMPS_CLIPS = deriveRampClips();
 
   BUILDINGS = c.buildings.map((b) => {
     const out = { key: b.key, x: b.x, y: b.y, w: b.w, h: b.h, label: b.label };
@@ -443,7 +496,7 @@ function world() {
   return {
     WORLD, ROAD, DRIVEWAYS, FOUNTAIN_ROAD, FOUNTAIN, BUILDINGS, INTERACT,
     RACE_GATES, GATE_LINES, GATE_POSTS, FINISH_BAND, PARKED_CARS, DESERT_PROPS,
-    RAMPS, AI_GRAPH, AI_WAYPOINTS, AI_SPAWN,
+    RAMPS, RAMPS_CLIPS, AI_GRAPH, AI_WAYPOINTS, AI_SPAWN,
     terrainAt, roadBands,
   };
 }

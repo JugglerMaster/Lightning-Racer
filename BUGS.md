@@ -239,7 +239,7 @@ Running list of known bugs and fix notes. Add new items at the top.
 - **Marshal-ping triage queue** — the 2026-12-17 batch of 12 user-reported
   pings. The ring is RAM-only (bounded per room) and the :8000 restart
   wiped the live records, so this list is the surviving copy; triage from
-  the top (next up: ping-77c705):
+  the top (next up: ping-fc8c66):
   - **fixed** ping-f3b6bb — fountain menu missing (three parts: online seats
     never got the strip rendered, the server's fountain dispatch branched on
     the pre-flip action vocabulary, and `sim_scene.modeInfo` was never synced
@@ -295,7 +295,21 @@ Running list of known bugs and fix notes. Add new items at the top.
     gate now mirrors the local seat's (car_blaze && ab). New :8265 wings
     probe pins both halves, negative control verified pre-fix: 95/95 ramp
     frames wore proxy wings. Details in the AGENT_NOTES claim row)
-  - **open** ping-77c705 — phantom jump away from the spring pad
+  - **fixed** ping-77c705 — phantom jump away from the spring pad (the pad's
+    trigger footprint is wider than the visible pad: the OBB + 10 px grace
+    stretched ~50 px past the right band's west edge onto the asphalt, where
+    the §34 turnout's stub + pad body are tucked under the band — a car
+    racing the right straight clipped the invisible pad and launched away
+    from it. Fixed with the hidden-geometry rule: hidden road can't affect
+    the road above it. world.js derives per-ramp half-space clips at the band
+    edge facing the pad centre plus the grace (`deriveRampClips` →
+    `RAMPS_CLIPS`; live pad clips at x > 2910), tools/sim.py mirrors them
+    field-for-field (`ramp_clips`) and the trigger skips a ramp wherever a
+    clip silences it — inside-line drivers (x ≤ 2910) still catch and fly the
+    corner, the centre line no longer launches. The parity gate now diffs
+    both derivations (16 checks), and ramp-jump-probe phase 0 pins the
+    silence with three negative seeds driving through the whole phantom
+    stretch before any launch. Details in the AGENT_NOTES claim row)
   - **open** ping-fc8c66 — white lines over the off-ramp
   - **open** ping-1bf5d9 — Motel sign off its building
   - **open** ping-c91cc1 — Diner sign off its building

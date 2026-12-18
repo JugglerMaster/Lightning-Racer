@@ -2,11 +2,11 @@
 # The server half of tools/check-parity.mjs: import the real server.py (with
 # its real Course parse of the course file) and print the course geometry it
 # ended up using as one JSON object — gates, the derived road-graph loop +
-# route tables, world size/wall, road bands, AI defs, ramps (with angles),
-# buildings, services interact points, parked cars, the fountain basin and
-# the derived gantry posts — plus which of those came from the file and which
-# are the built-in fallbacks (source: false). Import-time "[course]" chatter
-# is swallowed so stdout stays pure JSON.
+# route tables, world size/wall, road bands, AI defs, ramps (with angles) +
+# their hidden-geometry clips, buildings, services interact points, parked
+# cars, the fountain basin and the derived gantry posts — plus which of those
+# came from the file and which are the built-in fallbacks (source: false).
+# Import-time "[course]" chatter is swallowed so stdout stays pure JSON.
 #
 # Usage:  python tools/dump-course-state.py [--course <id>]
 import argparse
@@ -17,10 +17,15 @@ import math
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+_TOOLS = Path(__file__).resolve().parent
+sys.path.insert(0, str(_TOOLS))         # tools/ — for `import sim`
+sys.path.insert(0, str(_TOOLS.parent))  # repo root — for `import server`
 
 with contextlib.redirect_stdout(io.StringIO()):
     import server  # noqa: E402
+    # the parity reference simulator: its ramp_clips derives the hidden-pad
+    # clips over the server's OWN parsed geometry below (ping-77c705)
+    import sim  # noqa: E402
 
 parser = argparse.ArgumentParser(
     description="Dump one course's effective server-side geometry as JSON "
@@ -113,6 +118,16 @@ print(json.dumps({
     "ai_defs": course.ai_defs,
     # (x, y, angle) triples: the §50 physics port launches/lands off them
     "ramps": course.ramps,
+    # hidden-geometry clips (ping-77c705): sim.py's ramp_clips run over the
+    # server's OWN parsed bands/ramps — the same schema _build_sim_scene
+    # feeds sim.build_scene (band_full[:6]) — check-parity diffs them against
+    # the client's world() RAMPS_CLIPS
+    "ramp_clips": sim.ramp_clips(
+        [[float(r[0]), float(r[1]), float(r[2])] for r in course.ramps],
+        [[float(b[0]), float(b[1]), float(b[2]), float(b[3]),
+          b[4] if len(b) > 4 else None, b[5] if len(b) > 5 else 0.0]
+         for b in course.band_full[:6]],
+    ),
     "fountain": list(course.fountain),
     # §50 server-side geometry for the player physics. Buildings and parked
     # cars are sorted by (x, y) so check-parity compares them as multisets —

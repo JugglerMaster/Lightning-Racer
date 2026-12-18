@@ -561,7 +561,11 @@ const FIXTURE = String.raw`
     trajectory.push({ tick, seats: extract(scene), projectiles: scene.projectiles.length });
   }
 
-  return { frames, trajectory, initialState, geometry, roster, sets, warps };
+  // rampClips: the client's own hidden-geometry derivation (world.js
+  // RAMPS_CLIPS) — tools/check-parity.mjs's physics gate diffs it against
+  // sim.py's ramp_clips output on the identical geometry (ping-77c705)
+  return { frames, trajectory, initialState, geometry, roster, sets, warps,
+           rampClips: RAMPS_CLIPS };
 })()
 `;
 

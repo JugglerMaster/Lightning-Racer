@@ -335,6 +335,19 @@ function switchCar(scene, local, index) {
   return true;
 }
 
+// Hidden-geometry clip test (ping-77c705, mirror of tools/sim.py's
+// ramp_hidden): a clip [axis, limit, side] silences the pad for positions
+// past the band edge that hides it — side * coord > side * limit means the
+// car sits on the asphalt above the tucked-under stretch, where the pad is
+// invisible and must not launch anything.
+function rampHidden(clips, x, y) {
+  for (const c of clips || []) {
+    const v = c[0] === 0 ? x : y;
+    if (c[2] * v > c[2] * c[1]) return true;
+  }
+  return false;
+}
+
 function updatePlayer(scene, local, dt) {
   const player = local.player;
   const car = local.roster[local.current];
@@ -684,7 +697,8 @@ function updatePlayer(scene, local, dt) {
   // AI traffic ignores ramps entirely. Walls stay solid (clampToWorld below);
   // everything else is phased through while rampFly > 0
   if (player.rampCd <= 0 && player.rampFly <= 0 && !player.flying && RAMPS) {
-    for (const r of RAMPS) {
+    for (let ri = 0; ri < RAMPS.length; ri++) {
+      const r = RAMPS[ri];
       // footprint trigger (§27): the pad is a rotated strip, not a circle —
       // project the offset onto the strip's axis (along) and across it, and
       // compare against the half-extents plus the trigger grace
@@ -695,6 +709,10 @@ function updatePlayer(scene, local, dt) {
       const across = -rdx * Math.sin(ra) + rdy * Math.cos(ra);
       if (Math.abs(along) > RAMPS_HALF_L + RAMPS_TRIGGER_PAD) continue;
       if (Math.abs(across) > RAMPS_HALF_W + RAMPS_TRIGGER_PAD) continue;
+      // hidden-geometry clip (ping-77c705): skip the pad where a band hides
+      // it — the trigger stays silent on the asphalt above the tucked-under
+      // stretch, while the sand side of the mouth still catches
+      if (rampHidden(RAMPS_CLIPS[ri], player.container.x, player.container.y)) continue;
       const rampSpeed = Math.hypot(player.vx, player.vy);
       if (rampSpeed <= RAMPS_MIN_SPEED) continue;
       player.rampFly = RAMPS_FLY_DUR;

@@ -2311,6 +2311,28 @@ momentum-only (§20/§22) and is never re-aimed.
   flakes seen at workers=4 (cannon row-sync, dance sand terminal) reproduce on
   clean main under the same box load — pre-existing, not this change.
 
+### Addendum — hidden geometry: the tucked-under stub stops launching (ping-77c705)
+
+The line above said the trigger "reaches the road edge" — it actually reached
+past it: the OBB footprint (grace included) stretched ~50 px beyond the band's
+west edge onto the asphalt, where §34's stub + pad body are TUCKED UNDER the
+band. A car racing the right straight above the hidden stretch clipped the
+invisible pad and launched — the "phantom jump". User's rule: **hidden road
+can't affect the road above it** — a ramp under the road is invisible and
+must have no effect on the road above it.
+
+The trigger is now clipped at the pad's mouth: per band overlapping the pad's
+body OBB, when the pad centre sits strictly outside the band on an axis, the
+band edge facing the centre + `RAMPS_TRIGGER_PAD` becomes a half-space clip
+`[axis, limit, side]` (`world.js` `deriveRampClips` → `RAMPS_CLIPS`;
+`tools/sim.py` `ramp_clips` mirrors it field-for-field — the parity gate
+diffs both derivations and the trajectory replay's outputs). For the live
+pad: the 'right' band clips at x > 2910 (mouth edge 2900 + 10 px grace ≈ a
+car half-width), so inside-line drivers (x ≤ 2910) still catch and fly the
+corner while centre-line drivers no longer launch. `ramp-jump-probe` phase 0
+pins the silence — three negative seeds drive through the whole phantom
+stretch before any launch happens.
+
 ---
 
 ## 28. Road paving — sizes, direction, one line engine `[x]`
@@ -2697,6 +2719,14 @@ branch diverges from the main line, with the pad directly after the turn-off.
 - `ramp-jump-probe` green on :8238 — the stub is art only; the trigger still
   matches the pad body, so launch, flight and cooldown are unchanged.
 - Full suite 89/89 at workers=4.
+
+### Addendum — the tucked-under stub goes silent (ping-77c705)
+
+The stub sitting fully under the band means the trigger footprint also
+stretched onto the asphalt above it — the phantom jump (§27 addendum). The
+trigger now clips at the band edge facing the pad centre plus the grace: the
+visible mouth still catches inside-line drivers, the hidden stretch launches
+nobody.
 
 ---
 
