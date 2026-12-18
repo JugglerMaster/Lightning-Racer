@@ -184,6 +184,22 @@ function createRemoteManager(scene) {
     p.abilityCd = Number(info.ac) || 0;
     p.abilityActive = abOn ? 0.1 : 0;
     p.flying = !!info.fly;
+    // FLIGHT MIRROR (§6.4 ramp + §9): the row's fly bit is the ONLY airborne
+    // signal online — cars.js's rampFly/rampCd timers are offline physics the
+    // sim never mirrors. lr.fly feeds this seat's own flight arc in
+    // localVisuals (tint / scale-up / shadow detach), and the 0->1 edge fires
+    // the launch presentation cars.js's updatePlayer used to own (the JUMP!
+    // popup + whoosh) — the server emits no jump event, so the edge IS the
+    // launch signal. The first row after a join/rejoin can arrive with fly
+    // already up (the car was mid-flight): a seat that never saw its own
+    // launch gets no popup.
+    const flyOn = !!info.fly;
+    if (flyOn && !lr.fly && lr.seen) {
+      if (scene.showPopup) scene.showPopup('JUMP!', local.seat);
+      if (window.DustAudio && DustAudio.whoosh) DustAudio.whoosh();
+    }
+    lr.fly = flyOn;
+    lr.seen = true;
     if (car) {
       if (Number.isFinite(info.fu)) car.fuel = info.fu;
       if (Number.isFinite(info.dmg)) car.damage = info.dmg;

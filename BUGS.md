@@ -261,6 +261,15 @@ Running list of known bugs and fix notes. Add new items at the top.
     as js/cars.js — damage stays with the existing blast relay — and a new
     cannon-probe test covers shell-vs-AI end to end, details in the
     AGENT_NOTES claim row)
+  - **fixed** ping-e03d00 — jump not showing that I'm jumping/flying (two
+    parts: `applyLocalPlayer` never wrote `lr.fly` from the row's fly bit, so
+    the local seat's flight arc in `localVisuals` — tint, sprite scale-up,
+    shadow detach — was dead code online and the JUMP! popup + whoosh the
+    fly 0->1 edge owns never fired; and the ramp probe itself was pre-§50,
+    seeding client physics the authoritative server ignores. Fixed the
+    mirror + edge presentation, and rewrote the probe entirely on the
+    marshal admin teleport channel with the presentation assertions the
+    note asked for — details in the AGENT_NOTES claim row)
   - **open** ping-f9201e — steering too slow
   - **open** ping-c3f28a — Blaze wings missing when flying
   - **open** ping-77c705 — phantom jump away from the spring pad
