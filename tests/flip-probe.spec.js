@@ -103,16 +103,35 @@ async function adminLogin(page) {
 // wire path; the target tab needs no admin of its own — see the cannon probe).
 async function adminTeleport(page, targetId, x, y) {
   await page.evaluate(({ targetId, x, y }) => {
+    window.__cmdBase = window.__acks.length;
     window.DustNet.sendRaw({
       t: 'admin', cmd: 'teleport', target: targetId, x, y,
     });
   }, { targetId, x, y });
+  // the ack proves the marshal processed the command; a rejection would
+  // otherwise leave the car parked and the next settle would silently
+  // measure the old spot (scan past any apply/note first — see cannon)
+  await page.waitForFunction(
+    () => window.__acks.slice(window.__cmdBase).some((a) => a.t === 'admin_error'
+      || (a.t === 'admin_ack' && a.action === 'teleport')),
+    null, { timeout: 8000 },
+  );
+  const reply = await page.evaluate(() => window.__acks.slice(window.__cmdBase).find(
+    (a) => a.t === 'admin_error' || (a.t === 'admin_ack' && a.action === 'teleport'),
+  ));
+  if (reply.t === 'admin_error') {
+    throw new Error('admin teleport rejected: ' + String(reply.message));
+  }
 }
 
 // The local seat holds still — sub-pixel across a >=250 ms window — so a
 // teleport landing is fully settled before its position is recorded (same
 // contract as the cannon probe's settleLocal).
 async function settleAt(page) {
+  // reset the retention window first: a retained stationary span from an
+  // earlier settle would pass on the first poll and record the pre-move
+  // spot instead of waiting for a fresh >=250 ms still window
+  await page.evaluate(() => { window.__settleHist = []; });
   await page.waitForFunction(() => {
     const p = window.dustValley.scene.scenes[0].locals[0].player;
     const h = (window.__settleHist = window.__settleHist || []);

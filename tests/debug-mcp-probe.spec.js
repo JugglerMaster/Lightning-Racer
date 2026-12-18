@@ -291,6 +291,10 @@ async function waitPlaying(page) {
 // The local seat's settled world spot + id (the server's truth as this tab
 // renders it: online, the container position is interpolated server state).
 async function settleLocal(page) {
+  // reset the retention window first: a retained stationary span from an
+  // earlier settle would pass on the first poll and record the pre-move
+  // spot instead of waiting for a fresh >=250 ms still window
+  await page.evaluate(() => { window.__settleHist = []; });
   await page.waitForFunction(() => {
     const p = window.dustValley.scene.scenes[0].locals[0].player;
     const h = (window.__settleHist = window.__settleHist || []);
@@ -334,10 +338,25 @@ async function adminCmd(page, msg) {
 
 async function adminTeleport(page, targetId, x, y) {
   await page.evaluate(({ targetId, x, y }) => {
+    window.__cmdBase = window.__acks.length;
     window.DustNet.sendRaw({
       t: 'admin', cmd: 'teleport', target: targetId, x, y,
     });
   }, { targetId, x, y });
+  // the ack proves the marshal processed the command; a rejection would
+  // otherwise leave the car parked and the next settle would silently
+  // measure the old spot (scan past any apply/note first — see cannon)
+  await page.waitForFunction(
+    () => window.__acks.slice(window.__cmdBase).some((a) => a.t === 'admin_error'
+      || (a.t === 'admin_ack' && a.action === 'teleport')),
+    null, { timeout: 8000 },
+  );
+  const reply = await page.evaluate(() => window.__acks.slice(window.__cmdBase).find(
+    (a) => a.t === 'admin_error' || (a.t === 'admin_ack' && a.action === 'teleport'),
+  ));
+  if (reply.t === 'admin_error') {
+    throw new Error('admin teleport rejected: ' + String(reply.message));
+  }
 }
 
 // ---- fixtures ----------------------------------------------------------------

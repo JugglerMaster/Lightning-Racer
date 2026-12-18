@@ -94,6 +94,11 @@ async function waitPlaying(page) {
 // >=250 ms window — then report where it actually settled; all probe geometry
 // is measured from these values, never from the requested spot.
 async function settleLocal(page) {
+  // reset the retention window first: a settle that starts while the
+  // previous call's stationary span is still retained passes on its very
+  // first poll and reports the pre-move spot — that is how the cannon
+  // probe measured spawn instead of the teleported muzzle
+  await page.evaluate(() => { window.__settleHist = []; });
   await page.waitForFunction(() => {
     const p = window.dustValley.scene.scenes[0].locals[0].player;
     const h = (window.__settleHist = window.__settleHist || []);
@@ -130,10 +135,26 @@ async function adminLogin(page) {
 
 async function adminTeleport(page, targetId, x, y) {
   await page.evaluate(({ targetId, x, y }) => {
+    window.__cmdBase = window.__acks.length;
     window.DustNet.sendRaw({
       t: 'admin', cmd: 'teleport', target: targetId, x, y,
     });
   }, { targetId, x, y });
+  // the ack proves the marshal processed the command; a rejection (bad
+  // target id, dock lock) would otherwise leave the car parked and the
+  // next settle would silently measure the old spot. scan past the
+  // apply/note a self-teleport also draws back for the ack or the error
+  await page.waitForFunction(
+    () => window.__acks.slice(window.__cmdBase).some((a) => a.t === 'admin_error'
+      || (a.t === 'admin_ack' && a.action === 'teleport')),
+    null, { timeout: 8000 },
+  );
+  const reply = await page.evaluate(() => window.__acks.slice(window.__cmdBase).find(
+    (a) => a.t === 'admin_error' || (a.t === 'admin_ack' && a.action === 'teleport'),
+  ));
+  if (reply.t === 'admin_error') {
+    throw new Error('admin teleport rejected: ' + String(reply.message));
+  }
 }
 
 test('cannon probe (§50): server-side projectile rows, blast broadcast incl. the shooter, blast damage + knockback on the struck tab, shooter immunity', async ({ page, context }) => {
