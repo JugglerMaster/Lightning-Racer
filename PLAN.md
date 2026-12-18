@@ -4047,6 +4047,82 @@ target's car from anywhere, plus a CAR row in the dock's TARGET section.
 
 ---
 
+## 53. Dance-mode steering — the floor stops greasing `[ ]`
+
+User report (2026-12-18): dance mode "makes the car turn really fast" —
+steering should not be affected. §14 designed a 2.5× turn-rate multiplier as
+part of the party's handling-loosening package ("cars pivot like dance-floor
+spins" — PLAN.md:1404-1406), stacking on top of the speed-dull recovery, the
+brake-slide bonus and the handbrake pivot, so a dancer corners like a
+different car. The ask: while the party is up, steering behaves exactly as in
+free roam.
+
+### The change (mirror pair — parity rule)
+
+- **`js/cars.js:668-671`:** drop the `* (dancing ? 2.5 : 1)` factor from
+  `turnMul` — the silk / brake-slide / handbrake factors stay untouched.
+- **`tools/sim.py:1212-1215`:** drop the `* (2.5 if dancing else 1.0)`
+  mirror. Both layers move together; `tools/check-parity.mjs` has no dance
+  reference (verified), but the parity rule still applies.
+- The `dancing` flag (`js/cars.js:453`, `tools/sim.py:1060`) stays — it still
+  gates the two other party effects (below).
+- Comment updates: `js/cars.js:449-452` (the DANCE block — "turn rate climbs
+  2.5x" comes out), `js/cars.js:665-666` ("DANCE (§14) adds its own 2.5x on
+  top: the floor is greased" comes out). No server or UI text mentions the
+  multiplier (verified: no `2.5x`/`×2.5` outside cars.js's two comments).
+
+### What stays (decision)
+
+The other two §14 handling effects are not steering and stay:
+
+- the sand-penalty lift (`js/cars.js:506`, `tools/sim.py:1089`), and
+- the damage top-speed cap being skipped (`js/cars.js:513-514`,
+  `tools/sim.py:1093`).
+
+The complaint is turning only, and "everyone drives on dirt at max speed" is
+the §14 party identity the probe's speed assertions prove
+(`dance-probe.spec.js:339,371`). Removing the whole handling package would be
+a bigger design change than asked — recorded as the alternative, rejected.
+AI traffic is untouched either way (`dancing` is read only in
+`updatePlayer`); abilities and the fuel errand unchanged.
+
+### Probe + docs
+
+- **`tests/dance-probe.spec.js`:** the turn assertion flips from "greased" to
+  "parity" — `danceTurn / plainTurn > 1.5` (`:372`) becomes a two-sided
+  window (~0.9-1.1): the same car on the same sand at the same seed carves
+  the same heading delta with and without the party. That holds because the
+  steer-hold charge saturates by ~0.75 s and both runs sit past the 90 px/s
+  dull knee (dance climbs toward the ~300 sand terminal, plain settles near
+  the 192.5 sand cap), so the speed term of `turnMul` saturates at 1.0 in
+  both. Comments at `:248-252` ("the only difference between dance and
+  no-dance is the 2.5x turn multiplier") and `:367-370` updated; the speed
+  assertions stay.
+- **PLAN.md §14:** the design bullet (:1404-1406), the as-built handling
+  bullet (:1451-1454) and the probe line (:1457) annotated the same way the
+  steering tuning annotated §4 — the multiplier recorded as removed by user
+  ask (2026-12-18, §53).
+
+### Gates
+
+- `tools/check-parity.mjs` (expect 17/17 — the factor leaves both layers in
+  one commit).
+- Full Playwright suite (dance-probe green on the flipped assertion; the five
+  baseline reds excepted).
+- `node --check js/cars.js`, `python -m py_compile tools/sim.py`.
+- Live: start dance from the fountain, hold left at speed — the carve matches
+  free roam.
+
+### Rollout
+
+1. `js/cars.js` + `tools/sim.py`: factor + comments out (one feature commit).
+2. `tests/dance-probe.spec.js`: assertion flip + comment updates.
+3. `PLAN.md` §14 annotations.
+4. Gates, then the usual commit pattern (feature commit with the claim row in
+   progress, docs commit flipping it to shipped).
+
+---
+
 ## Build order
 
 1. ~~**0.1 boost**~~ — done (verified: browser probes + user driving test)
