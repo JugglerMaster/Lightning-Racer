@@ -3922,6 +3922,131 @@ bug report without being asked to watch.
 
 ---
 
+## 52. Marshal car swap — change a driver's car from the dock `[ ]`
+
+The marshal dock can teleport, refuel, repair, re-drive and start/stop modes,
+but it cannot hand a driver a different car. Cars change only two ways today:
+at join (`server.py:5400-5403` picks the seat's car from the join message,
+falling back to Comet) or at the mechanic's booth — and the booth is gated
+inside the sim on `nearMech and speed <= 45` (`tools/sim.py:1448` →
+`switch_car`, `tools/sim.py:985`). A driver who burns out of fuel far from
+the booth, or whose car is wedged somewhere the booth can't help, has no
+marshal-side remedy. This adds one admin command — `car` — that swaps a
+target's car from anywhere, plus a CAR row in the dock's TARGET section.
+
+### Server (`server.py`)
+
+- **Whitelist:** `"car"` joins the cmd tuple (`server.py:2821-2822`).
+- **Handler:** a new `if cmd == "car":` block in the same chain, placed after
+  the target lookup (`server.py:2947-2954`) and styled on `set`
+  (`server.py:2972-3013`):
+  1. Validate `data.get("car")` is a string in `VALID_CARS` (`server.py:1805`,
+     derived from the checked-in `_ROSTER_MANIFEST` — `server.py:85-87`),
+     else `admin_error "admin: unknown car"`.
+  2. Resolve the seat's sim Local (`self._get_sim_local(target)`,
+     `server.py:2266`); every joined seat has one (`add_player` syncs it), so
+     the guard is belt-and-braces: with no Local, write the `Player` mirror
+     (`target.car = key`) and let the next `_sync_player_to_sim` pick it up
+     (`server.py:2251`).
+  3. Map the key to its roster index (`self._sim_car_index`, `server.py:2259`
+     — safe after step 1, whose fallback-0 path can't fire) and call
+     `self.simmod.switch_car(self.sim_scene, loc, idx)` — the same call the
+     sim's own mechanic gate makes. `switch_car` (`tools/sim.py:985-998`)
+     returns `False` for a same-car or out-of-range index; treat same-car as
+     a no-op ack (see Edge cases), not an error.
+  4. Relay: `admin_note` to the target ("the marshals swapped your car to
+     <Name>") + `admin_ack {action:'car', target, car}` to the marshal +
+     `[admin] CAR` console log — the `set` pattern minus `admin_apply` (the
+     client's `admin_apply` applier only reads finite fuel/damage/boost/x/y
+     fields — `js/main.js:1716-1733` — so a car payload would be inert; the
+     snapshot carries the real change instead).
+- **No propagation work:** the tick loop mirrors `player.car = sim_car.key`
+  and the per-car gauges every tick (`server.py:4536-4544`), the snapshot row
+  carries `info.car` to every client, and the client already runs `switchCar`
+  + `DustTouch.syncCycleLabel()` on a car change for every seat — remote and
+  local alike (`js/remote.js:203-220`). The marshal's own seat swaps through
+  the identical path.
+- **No sim change, no parity impact:** `switch_car` already exists
+  server-side and mirrors the client twin (`js/cars.js:320-342`) field for
+  field.
+
+### Dock UI (`index.html` + `js/admin.js`)
+
+- **`index.html`:** one new `ad-trow` in the TARGET section, mirroring the
+  DRIVER row (`index.html:1069-1078`): `<label for="adCar">CAR</label>` +
+  `<select id="adCar">` + `<button id="adCarApply">SWAP</button>`, with a
+  one-line `ad-hint` ("works from anywhere — no mechanic booth trip").
+- **`js/admin.js`:** `els.car` / `els.carApply` in the els map
+  (`js/admin.js:35-47`); options populated from the `ROSTER` global
+  (`js/cars.js:11` — key + name; a top-level classic-script const is visible
+  across scripts, as `js/net.js:23` already relies on) at unlock, so the list
+  can never drift from the roster manifest; click handler styled on
+  `els.autopilot` (`js/admin.js:318-321`): guard `targetId`, then
+  `cmdFor(targetId, 'car', { car: els.car.value })`.
+- **Select follows the target:** when the selected row changes, set the
+  select to the target's current car (`rowHtml` already renders it —
+  `js/admin.js:155,160`); a swap's ack refreshes it. The row list's in-place
+  refresh (`js/admin.js:215-229`) then shows the new car key on the next
+  snapshot round-trip.
+
+### Edge cases / decisions
+
+- **Any mode, any speed, any phase:** the marshal bypasses the sim's
+  `nearMech and speed <= 45` booth gate by design — the same authority
+  teleport/repair already carry. Stage/countdown swaps are harmless: position
+  and velocity are untouched, only the car identity changes.
+- **Ability state clears with the swap:** `switch_car` zeroes
+  `abilityActive/abilityCd/abilityCdMax/flying/chargeGrace/towTimer/
+  outOfFuelShown` (`tools/sim.py:990-998`) — a charging Boulder's CHARGE
+  ends, a flying Blaze drops, no stale cooldown leaks into the new car. The
+  tag mode's Boulder-charge refusal (`server.py:1910-1911`, pair logic
+  `server.py:4268-4280`) is collision-arbitration only and is untouched: the
+  admin command never routes through the tag role-swap path
+  (`server.py:4278-4282`), and `self.it` stays as-is.
+- **Fuel/damage need no carry-over:** the gauges live per-car on the sim
+  roster entries (`server.py:2252-2257`) — each car keeps its own fuel and
+  damage across every swap. A fuel-out driver swapping into a fresh Comet is
+  the headline rescue, and it costs nothing extra.
+- **Same-car request:** `switch_car` returns `False` → ack with a note, no
+  error, no state change.
+- **Unknown target / bad key:** the existing `admin_error` paths
+  (`server.py:2950-2954`) and step 1's validation cover both; nothing mutates
+  on refusal.
+- **Out of scope:** no new press-queue semantics (the car1–car6 booth presses
+  stay gated in-sim), no geometry/constants touched, `records.json` untouched.
+
+### Test plan
+
+- **`tests/admin-probe.spec.js`** (dedicated :8240 world; existing harness —
+  `ensureDock`, `joinGame`, `nextAck`):
+  1. Happy path: marshal unlocks, picks a target, sends
+     `{t:'admin', cmd:'car', target, car:'car_blaze'}` → `admin_ack
+     action:'car'` → the target's snapshot car becomes `car_blaze` and the
+     gauges follow the new car's per-car fuel/damage.
+  2. Invalid key (`'car_nope'`) → `admin_error`, car unchanged.
+  3. Same-car request → ack/no-op, car unchanged, no crash.
+  4. Unknown target → `admin_error "no such player"` (existing pattern).
+  5. Mid-race: START race from the dock, swap during stage, assert the seat
+     keeps its position and the car key changed (and the stage-grace work —
+     the paused claim above — is not disturbed by it).
+- **Gates:** `tools/check-parity.mjs` (expect 17/17 untouched — no sim code
+  touched), full Playwright suite, `node --check js/admin.js`,
+  `python -m py_compile server.py`.
+- **Live:** marshal dock on :8000 — swap a test seat, watch the sprite,
+  ability HUD and cycle label follow; the user's active session is never
+  disrupted (probes run on dedicated ports).
+
+### Rollout
+
+1. `server.py`: whitelist + handler.
+2. `index.html`: CAR row in the TARGET section.
+3. `js/admin.js`: els + populate + handler + select-follows-target.
+4. `tests/admin-probe.spec.js` extension + gates, then the usual commit
+   pattern (feature commit with the claim row in progress, docs commit
+   flipping it to shipped).
+
+---
+
 ## Build order
 
 1. ~~**0.1 boost**~~ — done (verified: browser probes + user driving test)
