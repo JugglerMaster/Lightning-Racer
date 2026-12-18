@@ -73,10 +73,23 @@ elif SCEN == "fuelout":
     px, py = -ay, ax                        # perpendicular (lane stagger)
     for k, a in enumerate(g.ai):
         back = 60.0 - k * 35.0              # 60/25/-10/-45 px vs stand-off
-        a["x"] = queue[0] - ax * back + px * (k - 1.5) * 18.0
-        a["y"] = queue[1] - ay * back + py * (k - 1.5) * 18.0
+        # 27 px lateral step: adjacent spawn pairs sit 44 px apart, clear of
+        # the 42 px contact floor — the old 18 px step (39.4 px pairs) put
+        # every pair INSIDE the floor at t=0, so the run opened with a
+        # spawn crush (a0 at 220 px/s rear-ending a1 at 145) that had
+        # nothing to do with the pump queue. Column shape unchanged.
+        a["x"] = queue[0] - ax * back + px * (k - 1.5) * 27.0
+        a["y"] = queue[1] - ay * back + py * (k - 1.5) * 27.0
         a["heading"] = math.atan2(ax, -ay)  # face down the approach
         a["fuel"] = 0.05
+        # Harmonized spawn speed: the server spawns each car at
+        # 0.8*its OWN cruise (a0 at 222 px/s), but the lattice gap sits
+        # only ~2 px above the 42 px contact floor — the closing
+        # transient between the fast and the slow cars ground that
+        # margin into a 0.7 s spawn crush (min 38.4 px) that had nothing
+        # to do with the pump queue. Everyone enters at the slowest
+        # car's 0.8*cruise; the queue approach caps govern the rest.
+        a["speed"] = 0.8 * min(b["cruise"] for b in g.ai)
 
 
 def min_pair():

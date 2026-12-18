@@ -3682,6 +3682,87 @@ aim target, a brake floor or a recovery gate.
 - Course parity 9/9 with the ring-ahead surface; `node --check` on all
   four touched `js/*.js` + `python -m py_compile server.py`: clean.
 
+### Addendum — the pump queue stands in line, and corners hold back (ping-34cafd)
+
+User-reported marshal ping: "AI stuck — stuck hitting each other" — the
+fuel-out pileup at the gas pump (BUGS.md). Three stacked failure modes,
+instrumented with the `tools/sim-ai.py fuelout` scenario:
+
+- **The busy-hold queue had no shape.** Every queuer held at the same
+  stand-off point with no inter-queuer rule, so steering convergence
+  fought the 42 px MTV floor into a grinding equilibrium (16.1 s
+  continuous contact); cars that arrived before the stop went busy
+  held wherever they stood — inside the 130 px merge zone, 32-41 px
+  apart — and each exiting car ground through the column; the release
+  fired at 260 px from the bay while the mouth sits 388 px out, so the
+  next queuer drove head-on down the driveway into the exiting car;
+  and the exit car's merge yield counted the parked queuers as loop
+  traffic, yielded the 4 s cap, then pushed through them. The queue is
+  a real stand-off queue now: when busy, every queuer retargets
+  unconditionally to a ranked slot along the approach (rank 0 nearest
+  the mouth, `AI_QUEUE_GAP` spacing, `AI_QUEUE_LAT` lateral stagger —
+  adjacent slots 52 px apart, clear of the lane-diff window, so a
+  stopped follower never sits in the stopped leader's lane;
+  `AI_QUEUE_STANDOFF` keeps rank 0 outside `AI_MERGE_R` so the exit's
+  merge yield never sees the queue). Cars approach on a distance-scaled
+  cap with an `AI_QUEUE_CREEP` crawl floor and an `AI_QUEUE_CONV` servo
+  that walks onto the exact slot point before the freeze, so the column
+  holds its stagger; a queuer takes a slot the first time it queues and
+  keeps it until release; release is rank-gated (the old list-order
+  rule let a farther car jump the queue). Cars already inside the merge
+  zone back out to a slot. Busy frees only when the exiting car has
+  passed the mouth waypoint AND cleared it by `AI_EXIT_CLEAR` (80 px —
+  the 90° turn out of the driveway crawls 40-60 px and the next queuer
+  needs ~0.7 s to reach the mouth). Queued `to_mech` cars never count
+  as busy: a queue must not block itself. Server-only — no
+  queue/errand code exists in `js/`.
+- **The to_bay crawl could not stop, and could not turn in.** The
+  `(d-34)/0.4` stopping-distance law decays faster than the dt·2.5
+  speed easing can bleed speed, so hot arrivals punched through the
+  ring at 100-150 px/s; and at ~100 px/s the ~53 px turn radius exceeds
+  a ~50 px slot distance, so a car well off its slot's nose orbited it
+  tangentially forever (measured: 6 s at 48-57 px, released mid-turn
+  with the wrong heading). Fixes: a tangential-capture guard halves the
+  crawl cap when the slot is well off the nose (the radius shrinks
+  below the slot distance and the car turns in; a straight approach
+  carries err ~0 and is unaffected), the to_bay unlock curve ramps 0.8
+  → 1.0 with alignment instead of a step, the dwell pre-aligns to the
+  mouth bearing (`face`) before freezing, and a coast-bite cuts the
+  throttle once the remaining coast (v/2.5·0.9) lands inside the ring —
+  the hard-stop branch owns the end state instead of a creep-cycle.
+- **"Cars hitting each other" on the road: lane compression at sharp
+  nodes.** Approaching a sharp waypoint the aims of both lanes converge
+  on the on-centerline node, which compresses the lane separation from
+  2·`AI_LANE_OFF` (52 px) to ~43 px — barely above the 42 px contact
+  floor (traced: a0/a2 entered the zone at d 52.8 and were at 41.8
+  0.35 s later, then crawled the corner together for 1.9 s). Two levers:
+  the position-centric follow-drag window is role-based now — a car
+  ahead that is FASTER than me is overtaking, not leading, and must not
+  brake me (`and speed <= ai["speed"]`; without it, braking for the
+  slower car held it in the fast car's merge path for the whole pass) —
+  and a corner approach hold (`AI_CORNER_HOLD_DIST` 270 px): inside the
+  radius of a sharp node, ANY slower leader ahead (any lane, within the
+  120 px check cap) drags this car at `clamp((dist-16)/96, 0.35, 1.0)`
+  — the fast car trails the leader through the corner and re-passes on
+  the following straight, where the lanes are back at full separation.
+  The hold applies only to on-ring cars (the frame-None car-follow
+  branch returns first), so errand/queue cars are unaffected. Both
+  mirrored exactly in `js/cars.js` `updateTraffic`.
+- **The fuelout repro itself was partly lying.** Its 18 px lateral
+  spawn step put every adjacent pair at 39.4 px — inside the 42 px
+  floor at t=0 — so the run opened with a spawn crush; the step is 27 px
+  now (44 px pairs) and all four cars spawn at the uniform
+  `0.8 · min(cruise)` speed, so the scenario measures the queue, not
+  its own placement.
+
+Verification: fuelout 120 s exit 0 verdict ok — contact 16.1 → 0.42 s,
+fuel starvation 32.9 → 29.0 s (cap 30), block 16.3 → 2.6 s, crush 1; a
+132 s lockstep replay holds every pair under 0.5 s (worst a0~a2 0.25 s,
+was 1.87 s). Untouched scenarios unchanged at their baseline reds
+(damaged contact 1.48 → 0.57 s, convoy's spawn-bunching transient now
+lengthens under the hold — both pre-existing failures, verdicts
+unchanged; patrol green at 0.48 s). Parity 17/17.
+
 ---
 
 ## 50. Netcode rework: server-authoritative simulation `[ ]`

@@ -174,6 +174,12 @@ const AI_LANE_SLOW = 0.85;    // leader slower than this share of my cruise = bl
 const AI_NO_PASS_MERGE = 150;  // px around a merge point
 const AI_NO_PASS_CORNER = 110; // px around a sharp corner
 
+// Corner approach hold (mirror of server.py AI_CORNER_HOLD_DIST): inside this
+// radius of a sharp node a car pace-matches any slower leader ahead — the
+// corner aim compresses the lane separation to ~43 px, barely above the 42 px
+// contact floor, so a pass started in the zone ends in contact.
+const AI_CORNER_HOLD_DIST = 270; // px around a sharp corner
+
 // Adhesion recovery cap (mirror of server.py AI_ADHERE_SPEED): an off-road
 // merge crawls at this ABSOLUTE speed regardless of the car's cruise, so a
 // fast car never slingshots past the loop-centerline aim it is chasing (a
@@ -2229,6 +2235,11 @@ function updateTraffic(scene, traffic, locals, dt) {
     let blockedHome = false;  // slower car in the +lane (ring-inside)
     let blockedAway = false;  // slower car in the -lane (ring-outside)
 
+    // Corner approach hold (mirror of the server's update_ai): one sharp-node
+    // lookup feeds the hold drag in check() and the no-pass freeze below.
+    const sharpDist = AI_GRAPH.sharpDist(ai.container.x, ai.container.y);
+    const cornerHold = sharpDist < AI_CORNER_HOLD_DIST;
+
     const check = (ox, oy, speed) => {
       const ddx = ox - ai.container.x;
       const ddy = oy - ai.container.y;
@@ -2262,11 +2273,22 @@ function updateTraffic(scene, traffic, locals, dt) {
         if (Math.abs(lat_o - AI_LANE_OFF) < AI_LANE_DIFF) blockedHome = true;
         if (Math.abs(lat_o + AI_LANE_OFF) < AI_LANE_DIFF) blockedAway = true;
       }
-      // Following drag is position-centric: only a leader physically in my
-      // lane drags my speed. An adjacent-lane car I am passing (or that is
-      // passing me) must not slow me down.
-      if (Math.abs(lat_o - lat) < AI_LANE_DIFF) {
+      // Following drag is position-centric AND role-based: only a leader
+      // physically in my lane drags my speed. An adjacent-lane car I am
+      // passing (or that is passing me) must not slow me down — and neither
+      // does a car ahead that is faster than me: it is overtaking, not
+      // leading. (Mirrors the server's update_ai.)
+      if (Math.abs(lat_o - lat) < AI_LANE_DIFF && speed <= ai.speed) {
         slow = Math.min(slow, Phaser.Math.Clamp((dist - 16) / 48, 0.35, 1));
+      }
+      // Corner approach hold (mirror of server.py): inside the hold radius of
+      // a sharp node ANY slower leader ahead drags this car, not just a
+      // same-lane one — the lane separation is compressed there, so a pass
+      // started in the zone ends in contact. Wider window than the same-lane
+      // drag (denominator 96): the closing speed is shed before the 42 px
+      // contact floor is reached.
+      if (cornerHold && speed < ai.cruise * AI_LANE_SLOW) {
+        slow = Math.min(slow, Phaser.Math.Clamp((dist - 16) / 96, 0.35, 1));
       }
     };
 
@@ -2314,7 +2336,7 @@ function updateTraffic(scene, traffic, locals, dt) {
       // lanes.
       const noPass =
         AI_GRAPH.mergeDist(ai.container.x, ai.container.y) < AI_NO_PASS_MERGE
-        || AI_GRAPH.sharpDist(ai.container.x, ai.container.y) < AI_NO_PASS_CORNER;
+        || sharpDist < AI_NO_PASS_CORNER;
       if (!noPass) {
         const here = ai.laneTarget > 0 ? blockedHome : blockedAway;
         const there = ai.laneTarget > 0 ? blockedAway : blockedHome;

@@ -984,6 +984,19 @@ def _lane_range(half_width):
 AI_NO_PASS_MERGE = 150.0
 AI_NO_PASS_CORNER = 110.0
 
+# Corner approach hold (ping-34cafd): inside this radius of a sharp node a
+# car pace-matches any slower leader ahead instead of drawing alongside it.
+# Approaching a sharp node the aims of both lanes converge on the
+# on-centerline node, which compresses the lane separation from 2*AI_LANE_OFF
+# to ~43 px — barely above the 42 px contact floor — so a fast car closing on
+# a slower one from behind reads as contact well before the corner itself
+# (traced: a0/a2 entered the hold zone at |dlat| 43.9 / d 52.8 and were at
+# d 41.8 0.35 s later, then crawled the corner together for 1.9 s). Holding
+# back keeps the pass out of the compression zone: the fast car trails the
+# leader through the corner and re-passes on the following straight, where
+# the lanes are back at full separation. Mirrored by updateTraffic (js/cars.js).
+AI_CORNER_HOLD_DIST = 270.0
+
 # Corner braking (patrol): a 90-degree ring corner taken at pace-increased
 # cruise speed outruns the 60 px waypoint arrival radius in a fraction of a
 # second and the turning circle (speed / 1.9 rad/s) carries the car straight
@@ -1019,6 +1032,42 @@ AI_MERGE_R = 130.0        # loop traffic within this of the mouth = yield
 AI_MERGE_ZONE = 170.0     # car within this of the mouth is still merging
 AI_MERGE_MAX = 4.0        # s: bounded yield — the merge always eventually happens
 AI_MERGE_CRAWL = 0.12     # speed cap while yielding
+
+# ping-34cafd pump queue: when the stop is busy, queuers in to_mech
+# retarget UNCONDITIONALLY to ranked slots along the approach (rank 0
+# nearest the mouth, AI_QUEUE_GAP back per rank, alternating AI_QUEUE_LAT
+# lateral). The old rule — hold wherever you are once inside 140 px of
+# the mouth — parked every car that arrived before busy flipped INSIDE
+# the 130-px merge zone, 32-41 px apart: each exiting car ground through
+# the stopped queue, and the next queuer was released 128 px short of
+# the mouth and drove head-on down the driveway into the exit car. The
+# slots stagger laterally (adjacent slots 52 px apart, clear of
+# AI_LANE_DIFF) so a stopped follower never sits in the stopped leader's
+# lane, and AI_QUEUE_STANDOFF keeps rank 0 outside AI_MERGE_R so the
+# exiting car's merge yield never sees the queue. AI_EXIT_CLEAR is how
+# far past the mouth the exit car must travel before the bay frees up:
+# the 90-degree turn out of the driveway crawls ~40-60 px, and the next
+# queuer still needs ~0.7 s to reach the mouth — 80 px separates them
+# with margin (the old 260-px-from-bay release fired 128 px BEFORE the
+# mouth, the head-on symptom). Server-only: no queue/errand code exists
+# in js/, and AI_MERGE_* semantics are untouched.
+AI_QUEUE_STANDOFF = 150.0  # px back along the approach, slot rank 0
+AI_QUEUE_GAP = 65.0        # px between slots along the approach axis
+AI_QUEUE_LAT = 26.0        # px lateral stagger, alternating per rank
+AI_QUEUE_HOLD = 40.0       # px convergence disc at a slot: inside it the
+                           # car walks onto the slot point (AI_QUEUE_CONV)
+                           # before the generic hold freezes it
+AI_QUEUE_CREEP = 100.0     # px/s slot-approach crawl ceiling: the hold
+                           # radius absorbs a coast of ~v/2.5 s·px/s, so
+                           # this keeps the stop pace-independent
+AI_QUEUE_CONV = 8.0        # px servo convergence: inside the hold disc the
+                           # car creeps at walk speed onto the exact slot
+                           # point before it freezes + pre-aligns, so the
+                           # parked column holds its ±AI_QUEUE_LAT stagger
+                           # (adjacent slots 52 px apart, lat >= 34 in the
+                           # leader's frame) instead of collapsing to the
+                           # road centreline wherever the disc fired
+AI_EXIT_CLEAR = 80.0       # px past the mouth before the bay frees up
 
 
 def _service_route(x: float, y: float, course, goal: str = "repair"):
@@ -3405,7 +3454,8 @@ class Game:
             # route to the driveway mouth) -> to_bay (creep in) -> dwell
             # (refuel / heal in place) -> exit (crawl out over the graph's
             # exit route and rejoin the loop in the traffic direction). The
-            # stop holds a single car at a time; others queue in the mouth.
+            # stop holds a single car at a time; others queue at ranked
+            # slots along the approach (AI_QUEUE_* below).
             # An empty tank strands the car, so fuel wins the errand choice;
             # damage is second (mirrors trafficbrain.js goal picking). A map
             # without the matching service node never triggers that errand.
@@ -3425,7 +3475,10 @@ class Game:
             geom = self.course.service[svc["kind"]] if svc is not None else None
             cap = 1.0        # service speed gate, folded into the target
             hold = False     # brake to a stop near the target (bay / queue)
+            holdR = 80.0     # px around the target the hold brakes in
             in_bay = False   # bay manoeuvring: no ring adhesion, tight caps
+            face = None      # hold-time alignment bearing (ping-34cafd)
+            creep = 0.0      # px/s walk-speed servo onto the slot point
             if svc is not None:
                 phase, route = svc["phase"], svc["route"]
                 i = svc["i"]
@@ -3438,35 +3491,203 @@ class Game:
                         # The stop takes one car at a time. Busy = another
                         # car on the SAME errand (pump and bay are separate
                         # stops) OCCUPYING the driveway/bay: one in
-                        # to_bay/dwell, one still exiting through it (within
-                        # 260 of the bay), or any car physically inside the
-                        # 130-px bay zone. Queued cars in to_mech never count
-                        # — a queue must not block itself (that deadlocked
-                        # two stand-off cars facing each other at the mouth).
-                        # Cars are processed sequentially within a tick, so
-                        # the first queuer to advance flips its phase to
-                        # to_bay and every later queuer in the same tick
-                        # sees it — no pair ever enters the driveway together.
+                        # to_bay/dwell, one still exiting through it (on
+                        # the driveway leg, or past the mouth and still
+                        # within AI_EXIT_CLEAR of the merge corner), or any
+                        # car physically inside the 130-px bay zone. Queued
+                        # cars in to_mech never count — a queue must not
+                        # block itself (that deadlocked two stand-off cars
+                        # facing each other at the mouth). Cars are
+                        # processed sequentially within a tick, so the
+                        # first queuer to advance flips its phase to to_bay
+                        # and every later queuer in the same tick sees it —
+                        # no pair ever enters the driveway together.
                         busy = any(
                             o is not ai and o.get("service") is not None
                             and o["service"]["kind"] == svc["kind"]
                             and (o["service"]["phase"] in ("to_bay", "dwell")
                                  or (o["service"]["phase"] == "exit"
-                                     and math.hypot(
-                                         o["x"] - geom["bay"][0],
-                                         o["y"] - geom["bay"][1]) < 260)
+                                     and (o["service"]["i"] == 0
+                                          or math.hypot(
+                                              o["x"] - geom["mouth"][0],
+                                              o["y"] - geom["mouth"][1])
+                                          < AI_EXIT_CLEAR))
                                  or math.hypot(o["x"] - geom["bay"][0],
                                                 o["y"] - geom["bay"][1]) < 130)
                             for o in self.ai)
-                        if busy and d > 140:
-                            tx, ty = geom["queue"]
+                        # Rank + distance to mouth for every final-leg
+                        # queuer: slots are rank-ordered AND release is
+                        # rank-gated (ping-34cafd) — only the front car
+                        # takes the bay when it frees. The old list-order
+                        # release flipped whoever stood on a release point
+                        # first, so a farther car jumped the queue while
+                        # rank 0 parked and waited (measured: a0 took the
+                        # bay at 8.2 s while a2, the true front, sat at its
+                        # slot for 24 s).
+                        mx, my = geom["mouth"]
+                        dme = math.hypot(ai["x"] - mx, ai["y"] - my)
+                        rank = sum(
+                            1 for o in self.ai
+                            if o is not ai
+                            and o.get("service") is not None
+                            and o["service"]["kind"] == svc["kind"]
+                            and o["service"]["phase"] == "to_mech"
+                            and ((math.hypot(o["x"] - mx, o["y"] - my),
+                                  o["id"]) < (dme, ai["id"])))
+                        if busy or rank > 0:
+                            # Stable slot assignment (ping-34cafd): a queuer
+                            # takes a slot the first time it queues and KEEPS
+                            # it until release. The old rule re-derived the
+                            # slot from the current rank every tick, so every
+                            # promotion (the car ahead taking the bay) dragged
+                            # all the targets 65 px forward toward the mouth —
+                            # straight through the neighbour's new target
+                            # (measured: cars re-approaching shuffled slots
+                            # crossed at 28-38 px, a0~a1 contact up to 1.4 s).
+                            # Slots still stand 65 px apart with the ±26
+                            # stagger; a car promoted to rank 0 simply
+                            # releases from wherever it stands.
+                            qax = mx - geom["queue"][0]
+                            qay = my - geom["queue"][1]
+                            qlen = math.hypot(qax, qay) or 1.0
+                            qax, qay = qax / qlen, qay / qlen
+                            if "qslot" not in svc:
+                                # First queueing: take the rank-ideal slot.
+                                # If another queuer already holds that spot
+                                # (a car arriving closer to the mouth than an
+                                # existing queuer while the bay is busy), step
+                                # back a full gap — rank parity flips with
+                                # each step so the alternating stagger is
+                                # kept. Deterministic and bounded.
+                                back = AI_QUEUE_STANDOFF + rank * AI_QUEUE_GAP
+                                taken = True
+                                while taken and back < AI_QUEUE_STANDOFF \
+                                        + 6 * AI_QUEUE_GAP:
+                                    taken = False
+                                    side = (AI_QUEUE_LAT
+                                            if rank % 2 == 0 else -AI_QUEUE_LAT)
+                                    tx = mx - qax * back - qay * side
+                                    ty = my - qay * back + qax * side
+                                    for o in self.ai:
+                                        if o is ai or o.get("service") is None:
+                                            continue
+                                        osvc = o["service"]
+                                        if (osvc["kind"] == svc["kind"]
+                                                and osvc["phase"] == "to_mech"
+                                                and "qslot" in osvc
+                                                and math.hypot(
+                                                    osvc["qslot"][0] - tx,
+                                                    osvc["qslot"][1] - ty
+                                                    ) < 20.0):
+                                            taken = True
+                                            back += AI_QUEUE_GAP
+                                            rank += 1
+                                            break
+                            else:
+                                tx, ty = svc["qslot"]
                             dx, dy = tx - ai["x"], ty - ai["y"]
                             d = math.hypot(dx, dy)
-                        if busy:
-                            if d < 55:
-                                hold = True
+                            # Bearing error to the slot — the orbit guard
+                            # below reads it.
+                            err_s = abs(wrap_angle(
+                                math.atan2(dx, -dy) - ai["heading"]))
+                            # Distance-scaled cap into the slot: the
+                            # generic hold zeroes the target inside the
+                            # hold radius, but the dt*2.5 speed easing
+                            # carries a car arriving at approach speed
+                            # ~v/2.5 px past it — and past the front slot,
+                            # toward the mouth. The decel curve leaves the car
+                            # crawling by the hold radius; the absolute
+                            # AI_QUEUE_CREEP floor keeps that crawl (and
+                            # the coast distance it buys) pace-independent.
+                            # On top of the curve, a braking-aware cap:
+                            # under the dt*2.5 easing, full brake coasts
+                            # ~v*0.4 px, so (d - AI_QUEUE_CONV)/0.4 is the
+                            # most speed a car this close to the slot may
+                            # still carry and stop AT the inner disc
+                            # instead of coasting through it. The plain
+                            # d/0.4 form let cars cross the 40-px disc at
+                            # ~100 px/s — a ~53-px turn radius could not
+                            # pivot inside the disc, and they orbited it
+                            # (ds 23<->71 px for seconds), never
+                            # converging. The freeze below only engages
+                            # once it has converged.
+                            cap = min(clamp((d - AI_QUEUE_HOLD + 72.0)
+                                            / 200.0, 0.35, 1.0),
+                                      AI_QUEUE_CREEP
+                                      / max(ai["cruise"], 60.0),
+                                      max(d - AI_QUEUE_CONV, 0.0) / 0.4
+                                      / max(ai["cruise"], 60.0))
+                            # Tangential-capture guard (ping-34cafd): the
+                            # braking cap above still lets a car carrying
+                            # ~CREEP speed orbit its slot instead of
+                            # converging — a ~53-px turn radius at 100 px/s
+                            # exceeds a ~50-px slot distance, so the car
+                            # circles tangentially forever (measured: a0
+                            # held ds 48-57 px for 6 s, released mid-turn at
+                            # v=107 with the wrong heading, and its bay
+                            # approach paid a full correction). The distance
+                            # terms cannot see this: d never shrinks on an
+                            # orbit. When the slot is well off the nose,
+                            # halve the crawl cap — the radius shrinks below
+                            # the slot distance and the car turns in. A
+                            # straight approach carries err_s ~0 and is
+                            # unaffected.
+                            if err_s > 0.55:
+                                cap = min(cap,
+                                          AI_QUEUE_CREEP
+                                          / max(ai["cruise"], 60.0) * 0.5)
+                            hold = True
+                            holdR = AI_QUEUE_HOLD
+                            svc["qslot"] = (tx, ty)
+                            # Slot convergence (ping-34cafd): freeze +
+                            # pre-align only once within AI_QUEUE_CONV of
+                            # the slot point; inside the disc but not
+                            # converged, keep steering AT the slot and walk
+                            # onto it (the `creep` term below). Freezing
+                            # wherever the 40-px disc fired stopped cars
+                            # ~20 px off-slot with the lateral error
+                            # uncorrected: the ±26 stagger collapsed to
+                            # 8-24 px in the leader's frame and the block
+                            # metric read the whole wait as one line.
+                            if d < AI_QUEUE_CONV:
+                                # Square up to the mouth while parked at
+                                # the slot (the held-alignment block below
+                                # turns the car toward `face`): a car that
+                                # stops mid-slot otherwise keeps whatever
+                                # heading it arrived with and pays a full
+                                # spin at release.
+                                face = geom["mouth"]
+                            elif d < AI_QUEUE_HOLD:
+                                # Walk-in servo: the d*2.5 walker alone is
+                                # an undamped second-order response (zeta
+                                # ~0.5) — it re-accelerates any car slower
+                                # than the demand, so cars crossing the
+                                # disc edge at ~100 px/s blew through the
+                                # slot and orbited (ds 23<->71 px). Cap
+                                # the demand at the braking-aware ceiling
+                                # from the cap term above (+6 px/s walk
+                                # floor) so the entry speed bleeds off
+                                # monotonically onto the slot point.
+                                creep = min(clamp(d * 2.5, 6.0,
+                                                  AI_QUEUE_CREEP),
+                                            (d - AI_QUEUE_CONV) / 0.4
+                                            + 6.0)
                         elif d < 50:
                             svc["phase"] = "to_bay"
+                            svc.pop("qslot", None)
+                        elif ("qslot" in svc
+                              and math.hypot(ai["x"] - svc["qslot"][0],
+                                             ai["y"] - svc["qslot"][1])
+                              < 60.0):
+                            # Released while standing at the slot: head
+                            # straight for the bay from here. Routing the
+                            # last stretch to the mouth first would add a
+                            # full acceleration cycle for the same 90-degree
+                            # driveway turn; the diagonal stays off the
+                            # slots (they run away to the west-northwest).
+                            svc["phase"] = "to_bay"
+                            svc.pop("qslot", None)
                     elif d < 60:
                         svc["i"] = i + 1
                     # The mouth leg is tight: a knock into the sand there is
@@ -3485,16 +3706,66 @@ class Game:
                         if ai["speed"] <= 6:
                             svc["phase"] = "dwell"
                         cap = 0.0
-                    elif d < 220:
-                        # Creep through the 90-degree mouth turn: at cruise
-                        # the turning circle overshoots the 100-px driveway.
-                        cap = 0.25 if err > 0.45 else 0.4
+                    elif err > 0.45:
+                        # Mid-turn crawl (the 90-degree mouth turn, or the
+                        # initial misalignment of a diagonal slot release):
+                        # at cruise the turning circle overshoots the
+                        # 100-px driveway and swings past the pump. Crawling
+                        # through the turn keeps the radius inside it.
+                        # Exception: a diagonal slot release carries the
+                        # whole driveway still ahead of it (~200-330 px west
+                        # of the mouth, measured) and its 50-90-degree
+                        # correction does not need a tight circle — a flat
+                        # 0.25 crawl through it cost ~1.5 s per car and
+                        # serialised the pump chain (four cars, the last one
+                        # at the pump 36 s in, past the fuelout fuel clock).
+                        # Unlock progressively with alignment while the
+                        # junction is still 150+ px away; the crawl stays
+                        # for the actual mouth turn, where the radius must
+                        # stay inside the driveway. The curve reaches 1.0
+                        # exactly at the err=0.45 handoff so there is no
+                        # step at the branch boundary.
+                        dm = math.hypot(geom["mouth"][0] - ai["x"],
+                                        geom["mouth"][1] - ai["y"])
+                        cap = 0.25 if dm < 150.0 else \
+                            0.25 + 0.75 * clamp((1.35 - err) / 0.9, 0.0, 1.0)
                     else:
-                        cap = 0.8 if d > 200 else 0.5
+                        # Coast-bite approach. The (d-34)/0.4 stopping curve
+                        # is the right stopping-distance law (a full brake
+                        # under the dt*2.5 easing coasts ~v*0.4 px), but no
+                        # car can track it: the curve target decays at v/0.4
+                        # px/s
+                        # while the easing can only bleed speed at
+                        # (target-v)/0.4, so a car arriving hot rides above
+                        # the curve the whole way in and punches through the
+                        # ring at ~100-150 px/s (measured: a0 crossed d=34
+                        # at ~120 px/s and coasted ~1.2 s more before the
+                        # hard-stop crawl could trigger dwell). Instead: once the
+                        # remaining coast (v/2.5 px at full brake) lands
+                        # inside the ring, cut the throttle and let the car
+                        # coast to a stop at d ~ 26-31 — inside the ring, so
+                        # the hard-stop branch owns the end state and the
+                        # curve never re-engages to creep-cycle. Margin 0.9:
+                        # 1.0 lands the car on the ring edge (the curve then
+                        # re-engages and it creep-cycles), 0.7 stops it
+                        # ~20 px short and pays a slow crawl back in.
+                        if d < 34.0 + ai["speed"] / 2.5 * 0.9:
+                            cap = 0.0
+                        else:
+                            cap = min(1.0,
+                                      (d - 34.0) / 0.4
+                                      / max(ai["cruise"], 60.0))
                 elif phase == "dwell":
                     in_bay = True
                     hold = True
                     dx, dy = geom["bay"][0] - ai["x"], geom["bay"][1] - ai["y"]
+                    # Face the mouth (exit leg 0) while refuelling: the car
+                    # creeps in with whatever heading it arrived with, and
+                    # without this it burns ~1.5 s spinning in place at
+                    # release before the exit cap unlocks (a1's 8.7 s exit
+                    # vs the 5.5 s norm — a3 only escaped it by a lucky
+                    # dwell orbit).
+                    face = geom["mouth"]
                     if ai["speed"] <= 8:
                         if svc["kind"] == "refuel":
                             ai["fuel"] = min(1.0, ai["fuel"]
@@ -3678,6 +3949,11 @@ class Game:
             blocked_home = False   # slower car in the +lane (ring-inside)
             blocked_away = False   # slower car in the -lane (ring-outside)
 
+            # One sharp-node lookup feeds both the corner approach hold in
+            # check() and the no-pass lane freeze below.
+            sharp_dist = self.course.graph["sharpDist"](ai["x"], ai["y"])
+            corner_hold = sharp_dist < AI_CORNER_HOLD_DIST
+
             def check(ox, oy, speed):
                 nonlocal avoid, slow, blocked_home, blocked_away
                 ddx = ox - ai["x"]
@@ -3717,11 +3993,31 @@ class Game:
                         blocked_home = True
                     if abs(lat_o + lane_off) < AI_LANE_DIFF:
                         blocked_away = True
-                # Following drag is position-centric: only a leader physically
-                # in my lane drags my speed. An adjacent-lane car I am passing
-                # (or that is passing me) must not slow me down.
-                if abs(lat_o - lat) < AI_LANE_DIFF:
+                # Following drag is position-centric AND role-based: only a
+                # leader physically in my lane drags my speed. An adjacent-lane
+                # car I am passing (or that is passing me) must not slow me
+                # down — and neither does a car ahead that is faster than me:
+                # it is overtaking, not leading. Approaching a sharp corner the
+                # lanes converge on the on-centerline waypoint, which put the
+                # overtaking car inside this window; braking for it held the
+                # slower car in the fast car's merge path for the whole pass.
+                if (abs(lat_o - lat) < AI_LANE_DIFF
+                        and speed <= ai["speed"]):
                     slow = min(slow, clamp((dist - 16) / 48, 0.35, 1.0))
+                # Corner approach hold (ping-34cafd): inside the hold radius
+                # of a sharp node ANY slower leader ahead drags this car, not
+                # just a same-lane one — the lane separation is compressed
+                # there (see AI_CORNER_HOLD_DIST), so a pass started in the
+                # zone ends in contact. Wider window than the same-lane drag
+                # (denominator 96): equilibrium gap ~72 px behind a crawling
+                # leader, braking starts ~0.35*v px out, so the closing speed
+                # is shed BEFORE the floor (42 px) is reached — the narrow
+                # 48-window left only ~1 px of margin and a closing car
+                # overshot it into contact (traced: d bottomed at 37.4).
+                # (dist-16)/96 < (dist-16)/48 for every dist, so the min()
+                # below always lets the hold win inside the zone.
+                if corner_hold and speed < ai["cruise"] * AI_LANE_SLOW:
+                    slow = min(slow, clamp((dist - 16) / 96, 0.35, 1.0))
 
             for player in players:
                 check(player.x, player.y, math.hypot(player.vx, player.vy))
@@ -3775,7 +4071,7 @@ class Game:
                 # steers toward it, so a car mid-change finishes the change
                 # instead of freezing between the lanes.
                 no_pass = (self.course.graph["mergeDist"](ai["x"], ai["y"]) < AI_NO_PASS_MERGE
-                           or self.course.graph["sharpDist"](ai["x"], ai["y"]) < AI_NO_PASS_CORNER)
+                           or sharp_dist < AI_NO_PASS_CORNER)
                 if not no_pass:
                     here = blocked_home if ai["laneTarget"] > 0 else blocked_away
                     there = blocked_away if ai["laneTarget"] > 0 else blocked_home
@@ -3798,8 +4094,26 @@ class Game:
             if adhering:
                 avoid = 0.0
             turn = 2.6 if adhering else 1.9
+            held = hold and math.hypot(dx, dy) < holdR
             if not spinning:
-                ai["heading"] += clamp(diff + avoid, -turn * dt, turn * dt)
+                if held and face is not None:
+                    # Pre-alignment while held (ping-34cafd): a held car's
+                    # steering target is the point it is already sitting on,
+                    # so the bearing noise there freezes the heading at
+                    # whatever it arrived with — a2 parked facing 327.6°
+                    # (away from the mouth) for 24 s and every release paid
+                    # a full in-place spin. Rotate toward the errand's exit
+                    # bearing instead (slot: the mouth; bay: the mouth =
+                    # exit leg 0), so release needs no spin and the exit
+                    # cap unlocks immediately.
+                    want = math.atan2(face[0] - ai["x"],
+                                       -(face[1] - ai["y"]))
+                    ai["heading"] += clamp(
+                        wrap_angle(want - ai["heading"]),
+                        -turn * dt, turn * dt)
+                else:
+                    ai["heading"] += clamp(diff + avoid, -turn * dt,
+                                           turn * dt)
             target = ai["cruise"] * slow * (1 - ai["damage"] * 0.3) * cap
             if adhering:
                 # Absolute recovery cap first (a share of cruise would let a
@@ -3812,8 +4126,11 @@ class Game:
                 # the gap. (Mirror of updateTraffic in js/cars.js.)
                 target = min(target, AI_ADHERE_SPEED) \
                     * clamp(1.0 - abs(diff) * 0.7, 0.3, 1.0)
-            if hold and math.hypot(dx, dy) < 80:
-                target = 0.0
+            if held:
+                # Queued cars that have not converged onto their slot
+                # creep at walk speed onto it (the queue branch sets
+                # `creep`); every other hold freezes as before.
+                target = creep if creep > 0.0 else 0.0
             ai["speed"] += (target - ai["speed"]) * min(1, dt * 2.5)
             ai["vx"] = math.sin(ai["heading"]) * ai["speed"]
             ai["vy"] = -math.cos(ai["heading"]) * ai["speed"]
