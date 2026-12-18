@@ -4223,15 +4223,23 @@ holding interact → +0.55 fuel/s (`tools/sim.py:1456-1467`).
 - **Request semantics:** one pending request per seat. Consumed when the car
   is mobile (patrol/transit, past stage/countdown — during stage/countdown
   the request stays pending until GO). While already mid-errand the tap is a
-  no-op (the car is already on its way). `fuel <= 0` keeps its existing
-  priority: the tow path owns the car; the request waits for the tow drop.
+  no-op (the car is already on its way) — and the same no-op covers the
+  autopilot's *own* threshold-driven service trip (`ai.mode` already
+  'refuel'/'repair'/'transit' toward a service stop, `js/autopilot.js:454-476`):
+  the car is already going, so the tap adds nothing. `fuel <= 0` keeps its
+  existing priority: the tow path owns the car; the request waits for the tow
+  drop.
 - **Errand shape — full service:** damage > `AI_DMG_TRIGGER` → MECH first
   (repair), then GAS (refuel); otherwise straight to GAS. One tap covers
   "drive to the mechanic and fill up" — the user's phrasing — and a damaged
   car that skipped the shop would arrive leaking at the pump. Implementation:
   the request sets `ai.svc = ['mech', 'gas']` (or `['gas']`); each completed
   stop pops the queue (`js/autopilot.js:533-556`'s done branch routes to the
-  next queued goal instead of patrol); an empty queue ends the errand.
+  next queued goal instead of patrol); an empty queue ends the errand. Queue
+  legs are filtered against the stops the course actually carries
+  (`AI_GRAPH.serviceNode(...)` null → that leg is dropped, so a pump-only
+  course runs `['gas']`, never a route to a MECH that doesn't exist); if no
+  leg survives, the errand never starts.
 - **Mode gating:** kid mode runs the full errand; assist mode routes (AI
   steering) and holds interact at the stop while the player keeps gas/brake
   (the §4 assist-service behaviour, `js/autopilot.js:388-390`); manual mode
@@ -4278,7 +4286,10 @@ unless noted:
    the latch only arms in kid mode.
 5. **Tow hand-off:** fuel ≤ 0 mid-errand → tow mode (`:431-446`) teleports to
    the pump; the refuel finishes in place — the `ai.svc` queue survives the
-   tow (cleared only on completion or give-up).
+   tow (cleared only on completion or give-up). Ordering: the tow's own
+   in-place refuel (`ai.mode = 'refuel'` on the position jump, `:499-506`)
+   runs first; the done branch then resumes the remaining queue — a surviving
+   `['mech','gas']` continues to MECH after the in-place fill.
 
 ### Edge cases / decisions
 
@@ -4288,6 +4299,10 @@ unless noted:
   on its own, so the stage-grace work is untouched.
 - **Race cost:** leaving the course mid-race to refuel costs the race —
   allowed, same as today's automatic errands (the sim has no penalty).
+- **Perfect-car tap drives anyway (user decision 2026-12-18):** SERVICE on a
+  full, undamaged car still queues `['gas']` and makes the trip — the button
+  always behaves identically, no special-cased refusal. The pump's own
+  TANK IS FULL prompt shows and the done branch ends the errand at once.
 - **No server change, no parity impact:** client input generation only; the
   sim's pump/shop gates, rates and prompts are untouched. Parity stays 17/17.
 
