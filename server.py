@@ -1746,6 +1746,10 @@ class Player:
         "joined", "bump_ready", "hit_ready", "sk", "dmg", "ab", "fly",
         "pos", "gate", "lap", "fin", "ft", "arrived", "last_gate_at",
         "px", "py",
+        # admin-teleport hop flag: the mirror skips its px/py reset for one
+        # tick after a teleport so _tick_race's crossing segment spans the
+        # jump (see _mirror_sim_to_players)
+        "tp_pending",
         # §19 best laps: lap clock origin, per-race lap times (ms), PB flag
         "lap_at", "laps", "pb",
         # server admin (§16): the connection is marked admin by a correct
@@ -1818,6 +1822,11 @@ class Player:
         # (px, py) -> (x, y) segment crosses the gate line from behind —
         # the gate interior, not a radius around the gate point
         self.px, self.py = self.x, self.y
+        # the admin teleport handler sets this: the mirror skips the px/py
+        # reset for exactly one tick so the crossing segment spans the
+        # teleport hop instead of collapsing to a point before _tick_race
+        # ever measures it
+        self.tp_pending = False
         # §50: HUD prompt mirrored from the sim's scene.huds[seat]['prompt']
         self.prompt = ""
 
@@ -2157,19 +2166,34 @@ class Game:
         if boost is not None:
             loc.player.boost = boost
 
-    def _sim_warp(self, target: Player, x: float, y: float):
+    def _sim_warp(self, target: Player, x: float, y: float,
+                  heading: float | None = None, speed: float = 0.0):
         """Warp the seat's sim car to (x, y) and kill its momentum (§50):
         a teleport that kept the old velocity would launch the car out of
         the new spot on the first tick after landing. The Player's px/py
         stay where the teleport handler put them — the gate crossing test
-        still measures from the pre-teleport spot."""
+        still measures from the pre-teleport spot.
+
+        heading/speed are marshal-tooling extensions (additive — plain
+        warps pass neither and behave exactly as before): heading points
+        the car (same convention as the client, fx = sin(heading),
+        fy = -cos(heading)) and speed seeds a starting velocity along it,
+        so a probe can kick a car off without driving it there. The
+        teleport handler rejects speed > 0 without a heading."""
         loc = self._get_sim_local(target)
         if loc is None:
             return
         p = loc.player
         p.x, p.y = x, y
-        p.vx = p.vy = 0.0
-        p.speed = 0.0
+        if heading is not None:
+            p.heading = heading
+        if speed > 0.0:
+            p.vx = math.sin(p.heading) * speed
+            p.vy = -math.cos(p.heading) * speed
+            p.speed = speed
+        else:
+            p.vx = p.vy = 0.0
+            p.speed = 0.0
         p.gkx = p.gky = 0.0
 
     # ------------------------------------------------------ traffic pace (§35)
@@ -2891,27 +2915,76 @@ class Game:
                     })
                     return
                 tx, ty = float(spot[0]), float(spot[1])
+            # marshal-tooling extension (additive): optional heading +
+            # starting speed. Plain teleports send neither and behave
+            # exactly as before; speed > 0 without a heading would seed a
+            # velocity with no direction to point, so it's rejected.
+            heading = data.get("heading")
+            speed = data.get("speed")
+            if heading is not None:
+                if not isinstance(heading, (int, float)) \
+                        or isinstance(heading, bool) \
+                        or not math.isfinite(heading):
+                    await self.send(player.ws, {
+                        "t": "admin_error",
+                        "message": "admin: heading must be a finite number",
+                    })
+                    return
+                heading = float(heading)
+            if speed is None:
+                speed = 0.0
+            else:
+                if not isinstance(speed, (int, float)) \
+                        or isinstance(speed, bool) \
+                        or not math.isfinite(speed) or speed < 0.0:
+                    await self.send(player.ws, {
+                        "t": "admin_error",
+                        "message": "admin: speed must be a non-negative finite number",
+                    })
+                    return
+                speed = float(speed)
+                if speed > 0.0 and heading is None:
+                    await self.send(player.ws, {
+                        "t": "admin_error",
+                        "message": "admin: speed needs a heading",
+                    })
+                    return
             tx = clamp(tx, course.wall + PLAYER_RADIUS,
                        course.w - course.wall - PLAYER_RADIUS)
             ty = clamp(ty, course.wall + PLAYER_RADIUS,
                        course.h - course.wall - PLAYER_RADIUS)
-            print(f"[admin] TELEPORT {log}: ({tx:.1f}, {ty:.1f})", flush=True)
+            htxt = f" hdg={heading:.3f}" if heading is not None else ""
+            stxt = f" spd={speed:.0f}" if speed else ""
+            print(f"[admin] TELEPORT {log}: ({tx:.1f}, {ty:.1f})"
+                  f"{htxt}{stxt}", flush=True)
             # keep the pre-teleport spot as the crossing-test's prev: a
             # teleport that hops a gate line counts, same as a relayed drive
             target.px, target.py = target.x, target.y
             target.x, target.y = tx, ty
-            # §50: warp the sim car too, momentum zeroed
-            self._sim_warp(target, tx, ty)
+            if heading is not None:
+                target.heading = heading
+            # flag the hop: the mirror skips its px/py reset for one tick so
+            # _tick_race measures the segment across the jump (without the
+            # flag the mirror collapses px/py onto the landing point before
+            # the crossing check ever runs)
+            target.tp_pending = True
+            # §50: warp the sim car too, momentum zeroed (or seeded)
+            self._sim_warp(target, tx, ty, heading=heading, speed=speed)
             await self.send(target.ws, {
                 "t": "admin_apply", "x": round(tx, 1), "y": round(ty, 1),
             })
             await self.send(target.ws, {
                 "t": "admin_note", "text": "the marshals moved your car",
             })
-            await self.send(player.ws, {
+            ack = {
                 "t": "admin_ack", "action": "teleport", "target": target.id,
                 "x": round(tx, 1), "y": round(ty, 1),
-            })
+            }
+            if heading is not None:
+                ack["heading"] = round(heading, 4)
+            if speed:
+                ack["speed"] = round(speed, 1)
+            await self.send(player.ws, ack)
             return
 
         if cmd == "repair":
@@ -2965,6 +3038,16 @@ class Game:
     async def update_mode(self, now: float):
         """Per-tick mode arbitration, called from the room tick after
         contacts."""
+        # §50: mirror the running mode onto the sim's scene — the sim's
+        # fountain gating (fountain_item_state) reads scene.modeInfo to tell
+        # 'MODE ALREADY RUNNING' / DANCE-again-as-stop / STOP / RESTART from
+        # their blocked variants. Synced from the room's own mode state every
+        # tick so every transition (start, phase, restart, end) rides along.
+        if self.sim_scene is not None:
+            self.sim_scene.modeInfo = (
+                {'kind': self.mode, 'phase': self.mode_phase}
+                if self.mode is not None else None
+            )
         if self.mode is None:
             return
         # §14: dance runs with anyone joined — the <2 auto-end below is for
@@ -4047,8 +4130,14 @@ class Game:
                 continue
             # extract the sim state
             state = sim.extract(loc)
-            # mirror position/velocity/heading
-            player.px, player.py = player.x, player.y
+            # mirror position/velocity/heading — teleport hop: the handler
+            # keeps px/py at the pre-teleport spot so the next _tick_race's
+            # segment spans the jump; consume the flag instead of
+            # overwriting px/py back to the landing point
+            if player.tp_pending:
+                player.tp_pending = False
+            else:
+                player.px, player.py = player.x, player.y
             player.x = state["x"]
             player.y = state["y"]
             player.heading = state["heading"]
@@ -4199,21 +4288,22 @@ class Game:
         self.sim_scene.events.clear()
 
     async def _handle_fountain_action(self, player: Player, action: str, kind: str):
-        """Handle a fountain item fired by the sim. The sim's handle_fountain_menu
-        consumes car1-6 presses and emits the action; this arbitrates the mode
-        (start race/tag, stop, restart, dance) like the old handle_mode did."""
+        """Handle a fountain item fired by the sim. The sim's fountain menu
+        consumes car1-6 presses and emits {'action', 'kind'} events: 'start'
+        carries the mode to open ('race'/'tag'/'dance'), 'stop' ends the
+        running one, 'restart' re-stages a running race; this arbitrates the
+        mode like the old handle_mode did."""
         now = time.monotonic()
-        # the fountain menu's actions are: 'race', 'tag', 'dance', 'stop', 'restart'
-        # (the client queues car-key presses; the sim's handle_fountain_menu
-        # consumes them and emits the action)
-        if action == "race":
-            if self.mode is None:
+        if action == "start":
+            if self.mode is not None:
+                return
+            # the mode to open rides in 'kind' — the pre-flip handle_mode wire
+            # carried it as 'mode' alongside action 'start'
+            if kind == "race":
                 await self._start_race(now)
-        elif action == "tag":
-            if self.mode is None:
+            elif kind == "tag":
                 await self._start_tag(now)
-        elif action == "dance":
-            if self.mode is None:
+            elif kind == "dance":
                 await self._start_dance(now)
         elif action == "stop":
             if self.mode is not None:

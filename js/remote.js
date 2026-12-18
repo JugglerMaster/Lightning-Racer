@@ -216,8 +216,18 @@ function createRemoteManager(scene) {
     const fmOpen = !!info.fm;
     const fmHint = typeof info.fm_hint === 'string' ? info.fm_hint : '';
     if (fmOpen !== !!local.fmOpen || fmHint !== (local.fmHint || '')) {
+      // refusal echo: fm_hint is written only by the sim's fire path — a
+      // refusal sets it, opening or a fired item clears it (a proximity close
+      // leaves it stale while closed) — so a '' -> non-empty transition while
+      // the menu is open is exactly a blocked key press, and gets the same
+      // popup + low blip fireFountainItem makes offline
+      const refused = fmOpen && !!fmHint && !local.fmHint;
       local.fmOpen = fmOpen;
       local.fmHint = fmHint;
+      if (refused) {
+        if (hud) showHudPopup(hud, fmHint);
+        if (window.DustAudio) DustAudio.blip(240, { level: 0.12, duration: 0.09 });
+      }
       if (typeof renderFountainMenu === 'function') renderFountainMenu(scene);
     }
   }

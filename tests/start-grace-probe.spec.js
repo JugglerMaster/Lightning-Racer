@@ -16,8 +16,24 @@
 //   - sitting on top of the other seat does not separate the pair — no
 //     client push, no server push, no bump/hit relay
 // and after the window expires:
-//   - phase is clear and the same two overlaps resolve (pushed out)
+//   - the same two overlaps resolve (pushed out)
 // The rival holds a brake pulse so it sits still while the window runs.
+//
+// §50 note 2: online, the client's derived player.phase flag and the
+// startGrace countdown are inert — updatePlayer (js/cars.js) computes both
+// in the offline physics pass that joined seats skip (main.js update()).
+// The armed state is still mirrored (startGrace is set on the stage/GO
+// broadcasts), so the assertions read that mirror; the window's teeth are
+// proven through positions, the bump/hit counters and modeInfo.phase.
+//
+// §50 note: the sim is server-authoritative — every placement goes through
+// the admin teleport channel (both tabs admin-login on their own seat), not
+// client-side container/velocity writes, which online are inert (the next
+// snapshot overwrites them). The wall-clamp check admin-teleports past the
+// corner and lets the server's own clamp hold (course.wall + PLAYER_RADIUS,
+// matching the sim's WALL + 14 — walls are NOT phase-gated); the AI ram in
+// the second test seeds its 420 px/s kick with the teleport's heading +
+// speed extension instead of writing p.vx.
 //
 // The second test covers the §38 phase-through window: from the race mode
 // message (stage) through the countdown until GO, seats and traffic phase
@@ -31,10 +47,11 @@ const { startDedicatedServer, stopDedicatedServer } = require('./dedicated-serve
 test.setTimeout(180_000);
 
 const DEDICATED_PORT = 8248;
+const ADMIN_PASSWORD = 'start-grace-probe';
 let dedicated = null;
 
 test.beforeAll(async () => {
-  dedicated = await startDedicatedServer(DEDICATED_PORT);
+  dedicated = await startDedicatedServer(DEDICATED_PORT, { ADMIN_PASSWORD });
 });
 
 test.afterAll(async () => {
@@ -59,25 +76,53 @@ async function joinGame(page, name) {
   );
 }
 
-async function placeCar(page, x, y) {
-  await page.evaluate(({ x, y }) => {
-    const l = window.dustValley.scene.scenes[0].locals[0];
-    const p = l.player;
-    p.container.x = x;
-    p.container.y = y;
-    p.heading = Math.PI / 2;
-    p.vx = 0;
-    p.vy = 0;
-  }, { x, y });
+// The admin channel on a joined tab (same wire path as the fountain probe):
+// log in once, then teleport this seat's own car. Server-authoritative since
+// §50: the sim warps + zeroes momentum and the target client snaps from the
+// next snapshot.
+async function adminLogin(page) {
+  await page.evaluate((pw) => {
+    window.__acks = [];
+    window.DustNet.on('admin-message', (m) => window.__acks.push(m));
+    window.DustNet.sendRaw({ t: 'admin_login', password: pw });
+  }, ADMIN_PASSWORD);
+  await page.waitForFunction(
+    () => window.__acks.some((a) => a.t === 'admin_ack' && a.action === 'login'),
+    null, { timeout: 8000 },
+  );
 }
 
-// the host seat's grace state: seconds left, the derived phase flag, position
+// Teleport this tab's own seat to (x, y). heading/speed are optional — the
+// server clamps the landing spot to the course walls (course.wall + 14,
+// walls are NOT phase-gated), seeds momentum from heading + speed when both
+// are given, and zeroes it otherwise, matching the old client-side placeCar
+// geometry (heading π/2, facing east).
+async function adminTeleport(page, x, y, heading, speed) {
+  const id = await page.evaluate(
+    () => window.dustValley.scene.scenes[0].locals[0].net.playerId,
+  );
+  await page.evaluate(({ id, x, y, heading, speed }) => {
+    window.DustNet.sendRaw({
+      t: 'admin', cmd: 'teleport', target: id, x, y, heading, speed,
+    });
+  }, { id, x, y, heading, speed });
+}
+
+// Park this tab's seat at (x, y) facing east with zero momentum — an admin
+// teleport online (client-side container writes are inert: the next snapshot
+// overwrites them).
+async function placeCar(page, x, y) {
+  await adminTeleport(page, x, y, Math.PI / 2);
+}
+
+// the host seat's grace state: seconds left, position (the derived phase
+// flag is inert online — §50 note 2 in the header)
 function graceState(page) {
   return page.evaluate(() => {
     const p = window.dustValley.scene.scenes[0].locals[0].player;
     return {
       x: p.container.x, y: p.container.y,
-      grace: p.startGrace, phase: !!p.phase,
+      grace: p.startGrace,
     };
   });
 }
@@ -104,6 +149,10 @@ test('race-start grace: phase through the dynamic world, walls stay solid', asyn
     );
   }
 
+  // admin session on each tab (every placement below is a server warp)
+  await adminLogin(page);
+  await adminLogin(rival);
+
   // ---- start RACE through the fountain menu (key 1 = race) ----
   await placeCar(page, 1600, 1200);
   await placeCar(rival, 1620, 1220);
@@ -126,27 +175,31 @@ test('race-start grace: phase through the dynamic world, walls stay solid', asyn
     );
   }
 
-  // GO just landed. Pulse the rival's brake so its car sits still while the
-  // grace window runs (held brake would reverse the car once it stops).
+  // GO just landed — the client's mark; the server's go_at lands a few ms
+  // earlier, which the wall-clock waits below keep as margin. Pulse the
+  // rival's brake so its car sits still while the grace window runs (held
+  // brake would reverse the car once it stops).
+  const goAt = Date.now();
   await rival.evaluate(() => DustKeys.setVirtual(0, 'down', true));
   await page.waitForTimeout(420);
   await rival.evaluate(() => DustKeys.setVirtual(0, 'down', false));
 
   // ---- during grace: the wall clamp holds (walls stay solid) ----
-  await page.evaluate(() => {
-    const p = window.dustValley.scene.scenes[0].locals[0].player;
-    p.container.x = 8;
-    p.container.y = 8;
-    p.vx = 0;
-    p.vy = 0;
-  });
-  await page.waitForTimeout(260);
+  // Admin-teleport past the corner: the server clamps the landing spot to
+  // course.wall + PLAYER_RADIUS (walls are NOT phase-gated, the grace window
+  // only skips dynamic contacts), so the warp can't land outside the map no
+  // matter which side of the clamp it was aimed from.
+  await adminTeleport(page, 8, 8);
+  await page.waitForTimeout(220);
   const wall = await page.evaluate(() => {
     const p = window.dustValley.scene.scenes[0].locals[0].player;
-    return { x: p.container.x, y: p.container.y, grace: p.startGrace, phase: !!p.phase, min: WORLD.wall + 14 };
+    return { x: p.container.x, y: p.container.y, grace: p.startGrace, min: WORLD.wall + 14 };
   });
-  expect(wall.grace, 'grace still running at the wall check').toBeGreaterThan(0);
-  expect(wall.phase, 'wall check happens while phasing').toBe(true);
+  // (the client's derived phase flag no longer ticks online — updatePlayer,
+  // which computes it, is the offline physics pass skipped for joined seats
+  // since §50 — so the window's teeth are checked through positions: the
+  // clamp holds below, the push-out checks follow)
+  expect(wall.grace, 'GO armed the race-start grace').toBeGreaterThan(0);
   expect(wall.x, 'wall clamp holds during grace').toBeGreaterThanOrEqual(wall.min - 0.5);
   expect(wall.y, 'wall clamp holds during grace').toBeGreaterThanOrEqual(wall.min - 0.5);
 
@@ -163,7 +216,7 @@ test('race-start grace: phase through the dynamic world, walls stay solid', asyn
   });
   expect(parked, 'the world has parked cars').toBeTruthy();
   await placeCar(page, parked.x, parked.y);
-  await page.waitForTimeout(280);
+  await page.waitForTimeout(220);
   const sit = await graceState(page);
   expect(sit.grace, 'grace still running at the parked-car check').toBeGreaterThan(0);
   expect(Math.hypot(sit.x - parked.x, sit.y - parked.y),
@@ -177,7 +230,7 @@ test('race-start grace: phase through the dynamic world, walls stay solid', asyn
     return { x: p.container.x, y: p.container.y };
   });
   await placeCar(page, rivalPos.x, rivalPos.y);
-  await page.waitForTimeout(280);
+  await page.waitForTimeout(220);
   const pair = await page.evaluate(() => {
     const s = window.dustValley.scene.scenes[0];
     const p = s.locals[0].player;
@@ -185,7 +238,7 @@ test('race-start grace: phase through the dynamic world, walls stay solid', asyn
     return {
       x: p.container.x, y: p.container.y,
       bx: box ? box.x : null, by: box ? box.y : null,
-      grace: p.startGrace, phase: !!p.phase,
+      grace: p.startGrace,
     };
   });
   expect(pair.grace, 'grace still running at the seat-overlap check').toBeGreaterThan(0);
@@ -194,12 +247,13 @@ test('race-start grace: phase through the dynamic world, walls stay solid', asyn
     'no shove between the seats during grace').toBeLessThan(30);
 
   // ---- after grace: contacts resume ----
-  await page.waitForFunction(
-    () => window.dustValley.scene.scenes[0].locals[0].player.startGrace <= 0,
-    null, { timeout: 6000 },
-  );
-  const after = await graceState(page);
-  expect(after.phase, 'phase cleared after the grace window').toBe(false);
+  // (the client's startGrace no longer ticks online — the updatePlayer pass
+  // that decrements it is skipped for joined seats since §50 — so wait the
+  // server's START_GRACE (2 s wall clock from its own go_at, a few ms before
+  // the client's mark) out from the client's GO mark instead; the position
+  // checks below are what actually prove contacts resumed)
+  const graceLeft = 2400 - (Date.now() - goAt);
+  if (graceLeft > 0) await page.waitForTimeout(graceLeft);
 
   // the parked car pushes again
   await placeCar(page, parked.x, parked.y);
@@ -245,6 +299,10 @@ test('phase-through window: seats and traffic phase until GO, AI damage still la
       null, { timeout: 60000 },
     );
   }
+
+  // admin session on each tab (every placement below is a server warp)
+  await adminLogin(page);
+  await adminLogin(rival);
 
   // ---- clear a mode inherited from the previous test ----
   // (a race left running by test 1 keeps the room in mode=race; START is
@@ -303,15 +361,17 @@ test('phase-through window: seats and traffic phase until GO, AI damage still la
   }
 
   // ---- the client mirror arms the long window on both seats ----
+  // (the derived phase flag no longer ticks online — updatePlayer computes
+  // it in the offline physics pass skipped for joined seats since §50 — so
+  // the armed check reads the startGrace mirror; the window's real teeth are
+  // the bump-free seat overlap and the AI-damage checks below)
   const armed = await graceState(page);
   expect(armed.grace, 'stage arms the phase-through grace').toBeGreaterThan(20);
-  expect(armed.phase, 'the host seat phases during stage').toBe(true);
   const rivalArmed = await rival.evaluate(() => {
     const p = window.dustValley.scene.scenes[0].locals[0].player;
-    return { grace: p.startGrace, phase: !!p.phase };
+    return { grace: p.startGrace };
   });
-  expect(rivalArmed.grace, 'the rival seat phases too').toBeGreaterThan(20);
-  expect(rivalArmed.phase, 'the rival phases during stage').toBe(true);
+  expect(rivalArmed.grace, 'the rival seat arms the window too').toBeGreaterThan(20);
 
   // ---- seats overlap during the window: no contact resolution at all ----
   // (the server skips the seat loop entirely and the client's self-push is
@@ -355,14 +415,10 @@ test('phase-through window: seats and traffic phase until GO, AI damage still la
       return best;
     });
     expect(target, 'the room has AI traffic').toBeTruthy();
-    await page.evaluate((b) => {
-      const p = window.dustValley.scene.scenes[0].locals[0].player;
-      p.container.x = b.x - 26;
-      p.container.y = b.y;
-      p.heading = 0;
-      p.vx = 420;
-      p.vy = 0;
-    }, target);
+    // seed the ram server-side: teleport 26 px west of the AI box facing
+    // east at 420 px/s (the teleport's heading + speed extension — the old
+    // p.vx write is inert online). Heading π/2 = east in the sim convention.
+    await adminTeleport(page, target.x - 26, target.y, Math.PI / 2, 420);
     await page.waitForTimeout(280);
     hits = await page.evaluate(() => window.dustValley.scene.scenes[0].__hits);
   }
@@ -371,10 +427,14 @@ test('phase-through window: seats and traffic phase until GO, AI damage still la
   // ---- the whole window stayed bump-free (the damage-only pass never bumps)
   const windowWire = await page.evaluate(() => {
     const s = window.dustValley.scene.scenes[0];
-    return { bumps: s.__bumps, phase: !!s.locals[0].player.phase };
+    return {
+      bumps: s.__bumps,
+      phase: s.modeInfo ? s.modeInfo.phase : null,
+    };
   });
   expect(windowWire.bumps, 'no bump relay for the whole window').toBe(0);
-  expect(windowWire.phase, 'still phasing while the window runs').toBe(true);
+  expect(['stage', 'countdown']).toContain(
+    windowWire.phase, 'still inside the phase window when it ends');
 
   // ---- STOP during the window: the armed grace is zeroed on both seats ----
   await placeCar(page, 1600, 1200);
@@ -392,15 +452,15 @@ test('phase-through window: seats and traffic phase until GO, AI damage still la
     null, { timeout: 10000 },
   );
   await page.waitForTimeout(250);
+  // (the derived phase flag is inert online — §50 note 2 above — so the
+  // zeroing is proven through the mirrored startGrace on both seats)
   const stopped = await graceState(page);
   expect(stopped.grace, 'STOP zeroes the armed grace').toBe(0);
-  expect(stopped.phase, 'phase clears when the mode ends before GO').toBe(false);
   const rivalStopped = await rival.evaluate(() => {
     const p = window.dustValley.scene.scenes[0].locals[0].player;
-    return { grace: p.startGrace, phase: !!p.phase };
+    return { grace: p.startGrace };
   });
   expect(rivalStopped.grace, 'the rival seat is zeroed too').toBe(0);
-  expect(rivalStopped.phase, 'the rival seat is solid too').toBe(false);
 
   expect(errors, 'no page errors').toEqual([]);
 });

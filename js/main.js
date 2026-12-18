@@ -919,7 +919,44 @@ function fireFountainItem(scene, local, i, hud) {
   return true;
 }
 
-function updateFountainMenu(scene, local, dt, speed, hud) {
+// Builds this seat's HUD strip from mirrored menu state alone — no local
+// physics reads (speed / net / modeInfo are exactly what the snapshot row
+// carries). Two callers: the offline updateFountainMenu below, and the online
+// per-frame presentation path — §50's hard flip left the server owning the
+// menu's open state and updateFountainMenu never runs online, so without this
+// the strip never appeared for joined seats. Clearing is part of the contract:
+// fmOpen false (or touch mode, where the DOM panel is the menu) hides it.
+function renderFountainStrip(scene, local, hud) {
+  if (!local.fmOpen) {
+    hud.setServiceStrip(null);
+    return;
+  }
+  // keyboard footing (§17): the strip is this seat's menu — every item listed
+  // with its own number key, blocked ones dimmed, doubling as the key map.
+  // Touch players get the tappable DOM panel instead (renderFountainMenu),
+  // where number keys mean nothing
+  if (document.documentElement.classList.contains('touch-mode')) {
+    hud.setServiceStrip(null);
+    return;
+  }
+  const stopped = (local.player.speed || 0) <= 45;
+  const online = local.net && local.net.joined ? local.net.online : 0;
+  const modeActive = !!scene.modeInfo;
+  const dancing = modeActive && scene.modeInfo.kind === 'dance';
+  const binds = DustKeys.bindsFor(local.seat);
+  const entries = [];
+  for (let i = 0; i < 5; i++) {
+    if (i > 0) entries.push({ text: ' · ', ready: false });
+    const st = fountainItemState(scene, local, i, stopped, online, modeActive, dancing);
+    entries.push({
+      text: prettyKeyName(binds['car' + (i + 1)].code) + ' ' + FM_LABELS[i],
+      ready: !!st.ready,
+    });
+  }
+  hud.setServiceStrip(entries);
+}
+
+function updateFountainMenu(scene, local, dt, hud) {
   const inp = local.input;
 
   if (!local.fmOpen) {
@@ -937,11 +974,6 @@ function updateFountainMenu(scene, local, dt, speed, hud) {
     inp.pressed('interact');
     inp.pressed('interactAlt');
   }
-
-  const stopped = speed <= 45;
-  const online = local.net && local.net.joined ? local.net.online : 0;
-  const modeActive = !!scene.modeInfo;
-  const dancing = modeActive && scene.modeInfo.kind === 'dance';
 
   // autopilot hook: the AI driver picks the action itself instead of holding
   // interact (js/autopilot.js writes aiCmd.fmAction when it stops here)
@@ -963,25 +995,7 @@ function updateFountainMenu(scene, local, dt, speed, hud) {
   inp.pressed('car6');
   if (!local.fmOpen) return;
 
-  // keyboard footing (§17): the strip is this seat's menu — every item listed
-  // with its own number key, blocked ones dimmed, doubling as the key map.
-  // Touch players get the tappable DOM panel instead (renderFountainMenu),
-  // where number keys mean nothing
-  if (document.documentElement.classList.contains('touch-mode')) {
-    hud.setServiceStrip(null);
-    return;
-  }
-  const binds = DustKeys.bindsFor(local.seat);
-  const entries = [];
-  for (let i = 0; i < 5; i++) {
-    if (i > 0) entries.push({ text: ' · ', ready: false });
-    const st = fountainItemState(scene, local, i, stopped, online, modeActive, dancing);
-    entries.push({
-      text: prettyKeyName(binds['car' + (i + 1)].code) + ' ' + FM_LABELS[i],
-      ready: !!st.ready,
-    });
-  }
-  hud.setServiceStrip(entries);
+  renderFountainStrip(scene, local, hud);
 }
 
 function handleInteractions(scene, local, dt) {
@@ -1015,7 +1029,7 @@ function handleInteractions(scene, local, dt) {
   const nearFountain = !!INTERACT.fountain &&
     Math.hypot(px - FOUNTAIN.x, py - FOUNTAIN.y) < INTERACT.fountain.r;
   if (nearFountain) {
-    updateFountainMenu(scene, local, dt, speed, hud);
+    updateFountainMenu(scene, local, dt, hud);
     return;
   }
   closeFountainMenu(scene, local);
@@ -2217,6 +2231,12 @@ class DustValleyScene extends Phaser.Scene {
     this.huds[seat] = hud;
     setHudVisible(hud, false);
     this.bindNetwork(seat);
+    // ?jitter=1 drives the frame/snapshot judder sampler (js/jitter.js) for
+    // seat 0 only — normal play never starts it
+    if (seat === 0 && window.DustJitter &&
+        new URLSearchParams(location.search).has('jitter')) {
+      window.DustJitter.start(this, local.net);
+    }
     return local;
   }
 
@@ -3397,6 +3417,14 @@ class DustValleyScene extends Phaser.Scene {
           terrain: local.player.terrain,
           boost: local.player.boostActive,
         });
+      }
+
+      // §50: the fountain strip for online seats — the server owns the menu's
+      // open state (the fm row), and updateFountainMenu never runs here, so
+      // rebuild the strip from the mirrored state every frame; it clears
+      // itself when the server closes the menu
+      if (local.net && local.net.joined) {
+        renderFountainStrip(this, local, this.huds[local.seat]);
       }
 
       updateHud(this.huds[local.seat], local, this.traffic, simTotal, this.remotes, this.onlineInfo[local.seat]);

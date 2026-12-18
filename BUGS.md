@@ -182,6 +182,26 @@ Running list of known bugs and fix notes. Add new items at the top.
 
 ## Open
 
+- **Driving view judders; worse since the §50 server-authoritative rewrite**
+  (reported in play 2026-12-17): the user sees a jittery screen while driving
+  — some jitter existed before the upgrade, but it is worse now. Candidate
+  layers (post-§50 the server owns the sim at `TICK_HZ = 60` and broadcasts a
+  snapshot per tick; the client renders interpolated positions, `js/remote.js`
+  `k = 1 - exp(-dt*18)`): **(a)** the server tick loop overrunning 16.7 ms
+  (sim.step + AI + contacts + broadcast on a busy machine) so snapshots arrive
+  slower than 60 Hz, **(b)** network/websocket delivery gaps, **(c)** the
+  browser tab failing to hold 60 fps (CPU/GPU saturation, software-GL
+  fallback, GC stalls) so the interpolation `dt` fluctuates. A smoke test on
+  a loaded machine showed the server ticking at only ~45 Hz (uniform ~22 ms
+  snapshot gaps) while frames held 58 fps — evidence (a) is real under CPU
+  contention. Triage tooling added: a `?jitter=1`-gated overlay (`js/jitter.js`,
+  started for seat 0 by `enableSeat`) reports fps + frame-time p95/max,
+  snapshot-arrival rate + gap p95/max, long-task count, renderer type, and a
+  verdict line separating the three layers (frames judder → browser CPU;
+  snapshots judder → server tick or network). Next step: the user drives with
+  the overlay on, and the server-side cadence is confirmed with the MCP tick
+  ring (`get_recent_events kind='ticks'`). Cause not yet identified.
+
 - **AI fuel-out pileup at the gas pump: queued cars lock into a 16-second
   grind while an exiting car crawls through them** (reported via marshal
   ping 2026-12-17 ping-34cafd "AI stuck — stuck hitting each other";
@@ -219,8 +239,12 @@ Running list of known bugs and fix notes. Add new items at the top.
 - **Marshal-ping triage queue** — the 2026-12-17 batch of 12 user-reported
   pings. The ring is RAM-only (bounded per room) and the :8000 restart
   wiped the live records, so this list is the surviving copy; triage from
-  the top (next up: ping-f3b6bb):
-  - **open** ping-f3b6bb — fountain menu missing
+  the top (next up: ping-952773):
+  - **fixed** ping-f3b6bb — fountain menu missing (three parts: online seats
+    never got the strip rendered, the server's fountain dispatch branched on
+    the pre-flip action vocabulary, and `sim_scene.modeInfo` was never synced
+    so the sim's gating always saw no mode — details in the AGENT_NOTES
+    claim row)
   - **open** ping-952773 — slow acceleration
   - **open** ping-2856a6 — cannon shoots through things
   - **open** ping-f9201e — steering too slow

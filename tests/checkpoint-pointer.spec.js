@@ -26,17 +26,24 @@
 //
 // Geometry: gates live on the ring road; the host car is teleported, never
 // driven, so AI traffic cannot interfere beyond a few px of shove (assertion
-// tolerances cover it).
+// tolerances cover it). The teleports go through the admin channel (§50's
+// hard flip: the sim owns the cars' positions, so a client-side container
+// move is invisible to the server — the fountain-proximity and gate-crossing
+// checks would never see it); the dedicated instance carries ADMIN_PASSWORD
+// for that login.
 const { test, expect } = require('@playwright/test');
 const { startDedicatedServer, stopDedicatedServer } = require('./dedicated-server');
 
 test.setTimeout(180_000);
 
 const DEDICATED_PORT = 8234;
+const ADMIN_PASSWORD = 'checkpoint-pointer';
 let dedicated = null;
 
 test.beforeAll(async () => {
-  dedicated = await startDedicatedServer(DEDICATED_PORT);
+  dedicated = await startDedicatedServer(DEDICATED_PORT, {
+    ADMIN_PASSWORD: ADMIN_PASSWORD,
+  });
 });
 
 test.afterAll(async () => {
@@ -61,16 +68,29 @@ async function joinGame(page, name) {
   );
 }
 
-async function placeCar(page, x, y) {
-  await page.evaluate(({ x, y }) => {
-    const l = window.dustValley.scene.scenes[0].locals[0];
-    const p = l.player;
-    p.container.x = x;
-    p.container.y = y;
-    p.heading = Math.PI / 2;
-    p.vx = 0;
-    p.vy = 0;
-  }, { x, y });
+// The admin channel on a joined tab (same wire path as the fountain probe):
+// log in once, then teleport this seat's own car. Server-authoritative since
+// §50: the sim warps + zeroes momentum and the target client snaps from the
+// next snapshot.
+async function adminLogin(page) {
+  await page.evaluate((pw) => {
+    window.__acks = [];
+    window.DustNet.on('admin-message', (m) => window.__acks.push(m));
+    window.DustNet.sendRaw({ t: 'admin_login', password: pw });
+  }, ADMIN_PASSWORD);
+  await page.waitForFunction(
+    () => window.__acks.some((a) => a.t === 'admin_ack' && a.action === 'login'),
+    null, { timeout: 8000 },
+  );
+}
+
+async function adminTeleport(page, x, y) {
+  const id = await page.evaluate(
+    () => window.dustValley.scene.scenes[0].locals[0].net.playerId,
+  );
+  await page.evaluate(({ id, x, y }) => {
+    window.DustNet.sendRaw({ t: 'admin', cmd: 'teleport', target: id, x, y });
+  }, { id, x, y });
 }
 
 // The pointer state the probe asserts on: seat 0's arrow + readout, the
@@ -122,6 +142,8 @@ test('checkpoint pointer: arrow tracks the next gate, hides near it, returns aft
   // ---- join both tabs (staggered: two handshakes at once flake) ----
   await joinGame(page, 'PtrHost');
   await joinGame(rival, 'PtrRival');
+  await adminLogin(page);
+  await adminLogin(rival);
   for (const p of [page, rival]) {
     await p.waitForFunction(
       () => window.dustValley.scene.scenes[0].remotes.playerCount === 1,
@@ -130,12 +152,12 @@ test('checkpoint pointer: arrow tracks the next gate, hides near it, returns aft
   }
 
   // ---- start RACE through the fountain menu (key 1 = race) ----
-  // The server gates mode requests on being parked at the plaza: teleport
-  // first and let the position sync land. §17: the menu must be open before
-  // the press (a press that arrives early is drained as stale), and the
-  // number key is the activation itself — no E confirm.
-  await placeCar(page, 1600, 1200);
-  await placeCar(rival, 1620, 1220);
+  // The server gates mode requests on being parked at the plaza: admin-
+  // teleport both cars there and let the menu open server-side (§17: the
+  // menu must be open before the press — a press that arrives early is
+  // drained as stale — and the number key is the activation itself).
+  await adminTeleport(page, 1600, 1200);
+  await adminTeleport(rival, 1620, 1220);
   await page.waitForTimeout(300);
   await page.waitForFunction(
     () => window.dustValley.scene.scenes[0].locals[0].fmOpen,
@@ -205,7 +227,7 @@ test('checkpoint pointer: arrow tracks the next gate, hides near it, returns aft
   // 3350 there; the point sums to 3245) and 55 px clear of the ring band's
   // north edge, so the grid -> here teleport never reaches the line and no
   // AI traffic shoves it either.
-  await placeCar(page, 2950, 295);
+  await adminTeleport(page, 2950, 295);
   await page.waitForTimeout(400);
   st = await pointerState(page);
   expect(st.gate, 'no false gate pass at 105 px').toBe(1);
@@ -230,7 +252,7 @@ test('checkpoint pointer: arrow tracks the next gate, hides near it, returns aft
   // once the Canvas2D speedup shrank the overhead. Wait the gap out first.
   const gapLeft = 1600 - (Date.now() - tRace);
   if (gapLeft > 0) await page.waitForTimeout(gapLeft);
-  await placeCar(page, 2850, 650);
+  await adminTeleport(page, 2850, 650);
   await page.waitForFunction(
     () => {
       const s = window.dustValley.scene.scenes[0];

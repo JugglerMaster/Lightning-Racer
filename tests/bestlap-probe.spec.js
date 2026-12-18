@@ -9,6 +9,13 @@
 // for three full laps, spaced past GATE_MIN_GAP so the server credits each
 // crossing cleanly.
 //
+// §50 note: the sim is server-authoritative — every placement goes through
+// the admin teleport channel (both tabs admin-login on their own seat), not
+// client-side container/velocity writes, which online are inert (the next
+// snapshot overwrites them). The teleport keeps px/py at the pre-hop spot
+// (server.py tp_pending), so the behind->ahead gate hops still read as one
+// crossing segment to _tick_race.
+//
 // Covers the §19 verification list:
 //   - welcome carries bestlaps (empty before any race)
 //   - the first gate-0 crossing broadcasts a bestlap record to EVERY tab
@@ -30,6 +37,7 @@ const path = require('path');
 test.setTimeout(240_000);
 
 const DEDICATED_PORT = 8246;
+const ADMIN_PASSWORD = 'bestlap-probe';
 const COURSES_TMP = path.join(os.tmpdir(), 'dv-bestlap-courses');
 const REC_FILE = path.join(COURSES_TMP, 'records.json');
 let dedicated = null;
@@ -41,6 +49,7 @@ test.beforeAll(async () => {
   fs.mkdirSync(COURSES_TMP, { recursive: true });
   dedicated = await startDedicatedServer(DEDICATED_PORT, {
     COURSES_DIR: COURSES_TMP,
+    ADMIN_PASSWORD,
   });
 });
 
@@ -66,16 +75,38 @@ async function joinGame(page, name) {
   );
 }
 
+// The admin channel on a joined tab (same wire path as the start-grace /
+// checkpoint probes): log in once, then teleport this seat's own car.
+// Server-authoritative since §50 — the sim warps + zeroes momentum and the
+// target client snaps from the next snapshot.
+async function adminLogin(page) {
+  await page.evaluate((pw) => {
+    window.__acks = [];
+    window.DustNet.on('admin-message', (m) => window.__acks.push(m));
+    window.DustNet.sendRaw({ t: 'admin_login', password: pw });
+  }, ADMIN_PASSWORD);
+  await page.waitForFunction(
+    () => window.__acks.some((a) => a.t === 'admin_ack' && a.action === 'login'),
+    null, { timeout: 8000 },
+  );
+}
+
+// Teleport this tab's own seat to (x, y). heading is optional — the server
+// clamps the landing spot to the course walls and zeroes momentum when no
+// speed is given (matching the old client-side placeCar geometry).
+async function adminTeleport(page, x, y, heading) {
+  const id = await page.evaluate(
+    () => window.dustValley.scene.scenes[0].locals[0].net.playerId,
+  );
+  await page.evaluate(({ id, x, y, heading }) => {
+    window.DustNet.sendRaw({
+      t: 'admin', cmd: 'teleport', target: id, x, y, heading,
+    });
+  }, { id, x, y, heading });
+}
+
 async function placeCar(page, x, y) {
-  await page.evaluate(({ x, y }) => {
-    const l = window.dustValley.scene.scenes[0].locals[0];
-    const p = l.player;
-    p.container.x = x;
-    p.container.y = y;
-    p.heading = Math.PI / 2;
-    p.vx = 0;
-    p.vy = 0;
-  }, { x, y });
+  await adminTeleport(page, x, y, Math.PI / 2);
 }
 
 // The host's server row + the scene's record state
@@ -96,24 +127,23 @@ async function rowState(page) {
 // page space from GATE_LINES (same entries the server mirrors): behind =
 // midpoint - normal*110, ahead = midpoint + normal*110. The forward normal
 // points along the race direction, so 'ahead' is the side that credits a
-// behind->front crossing (server.py _crossed_gate).
+// behind->front crossing (server.py _crossed_gate). The hop itself is an
+// admin teleport (§50 note in the header) — facing along the line normal,
+// zero momentum.
 async function teleportGate(page, side, gi) {
-  await page.evaluate(({ side, gi }) => {
+  const spot = await page.evaluate(({ side, gi }) => {
     const ln = GATE_LINES[gi % GATE_LINES.length];
     const D = 110;
     const sgn = side === 'ahead' ? 1 : -1;
     const mx = (ln.x1 + ln.x2) / 2;
     const my = (ln.y1 + ln.y2) / 2;
-    const x = Math.max(60, Math.min(WORLD.width - 60, mx + ln.nx * D * sgn));
-    const y = Math.max(60, Math.min(WORLD.height - 60, my + ln.ny * D * sgn));
-    const l = window.dustValley.scene.scenes[0].locals[0];
-    const p = l.player;
-    p.container.x = x;
-    p.container.y = y;
-    p.heading = Math.atan2(ln.ny, ln.nx);
-    p.vx = 0;
-    p.vy = 0;
+    return {
+      x: Math.max(60, Math.min(WORLD.width - 60, mx + ln.nx * D * sgn)),
+      y: Math.max(60, Math.min(WORLD.height - 60, my + ln.ny * D * sgn)),
+      heading: Math.atan2(ln.ny, ln.nx),
+    };
   }, { side, gi });
+  await adminTeleport(page, spot.x, spot.y, spot.heading);
 }
 
 // Teleport the host across every gate line until its lap advances. Each
@@ -173,6 +203,11 @@ test('best laps: server times the laps, records persist, results carry them', as
     );
     expect(n, 'no records before any race').toBe(0);
   }
+
+  // admin session on each tab (every placement below is a server warp, and
+  // the rival laps the course itself at the end of the test)
+  await adminLogin(page);
+  await adminLogin(rival);
 
   // ---- start RACE through the fountain menu (key 1 = race) ----
   await placeCar(page, 1600, 1200);

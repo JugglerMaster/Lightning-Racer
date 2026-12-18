@@ -19,16 +19,24 @@
 // Dedicated server instance: mode state is per-world, and this probe starts
 // and stops races itself — on the shared suite server a sibling probe could
 // own the mode slot and every refusal assertion below would invert.
+// Own port, never shared: the helper reuses a healthy server already on the
+// port — an orphan keeps the env it was born with — and this probe's marshal
+// logins need ADMIN_PASSWORD: since §50's hard flip the sim owns the cars'
+// positions, so placement goes through the admin teleport channel and a
+// client-side container move is invisible to the server.
 const { test, expect } = require('@playwright/test');
 const { startDedicatedServer, stopDedicatedServer } = require('./dedicated-server');
 
 test.setTimeout(150_000);
 
 const DEDICATED_PORT = 8245;
+const ADMIN_PASSWORD = 'fountain-probe';
 let dedicated = null;
 
 test.beforeAll(async () => {
-  dedicated = await startDedicatedServer(DEDICATED_PORT);
+  dedicated = await startDedicatedServer(DEDICATED_PORT, {
+    ADMIN_PASSWORD: ADMIN_PASSWORD,
+  });
 });
 
 test.afterAll(async () => {
@@ -60,21 +68,35 @@ async function joinGame(page, name) {
   );
 }
 
-async function placeCar(page, x, y) {
-  await page.evaluate(({ x, y }) => {
-    const p = window.dustValley.scene.scenes[0].locals[0].player;
-    p.container.x = x;
-    p.container.y = y;
-    p.heading = Math.PI / 2;
-    p.vx = 0;
-    p.vy = 0;
-  }, { x, y });
+// The admin channel on a joined tab: log in once, then teleport this seat's
+// own car (the dock's own wire path via sendRaw). Server-authoritative: the
+// sim warps + zeroes momentum and the target client snaps — a client-side
+// container write is invisible to the server since §50's hard flip.
+async function adminLogin(page) {
+  await page.evaluate((pw) => {
+    window.__acks = [];
+    window.DustNet.on('admin-message', (m) => window.__acks.push(m));
+    window.DustNet.sendRaw({ t: 'admin_login', password: pw });
+  }, ADMIN_PASSWORD);
+  await page.waitForFunction(
+    () => window.__acks.some((a) => a.t === 'admin_ack' && a.action === 'login'),
+    null, { timeout: 8000 },
+  );
 }
 
-// teleport to the plaza centre and wait until the menu is open there
+async function adminTeleport(page, x, y) {
+  const id = await page.evaluate(
+    () => window.dustValley.scene.scenes[0].locals[0].net.playerId,
+  );
+  await page.evaluate(({ id, x, y }) => {
+    window.DustNet.sendRaw({ t: 'admin', cmd: 'teleport', target: id, x, y });
+  }, { id, x, y });
+}
+
+// teleport to the plaza centre and wait until the server has opened the menu
+// there (proximity is server-side now — the mirror carries fmOpen back)
 async function parkAtFountain(page) {
-  await placeCar(page, 1600, 1200);
-  await page.waitForTimeout(400);
+  await adminTeleport(page, 1600, 1200);
   await page.waitForFunction(
     () => window.dustValley.scene.scenes[0].locals[0].fmOpen,
     null, { timeout: 8000 },
@@ -93,13 +115,25 @@ async function readStrip(page) {
 }
 
 // press fountain item idx (0-based) with its number key — §17 makes the press
-// the activation itself. Returns the seat's fmHint: a blocked press leaves the
-// refusal reason there, a fired item closes the menu (hint stays '').
+// the activation itself. Online the press streams to the server (sendInput
+// drains the seat's queue) and the answer rides the next snapshot row, so wait
+// for the mirrored state to actually move instead of a fixed settle. Returns
+// the seat's fmHint: a blocked press leaves the refusal reason there, a fired
+// item closes the menu (hint stays '').
 async function fireItem(page, idx) {
+  const before = await page.evaluate(() => {
+    const l = window.dustValley.scene.scenes[0].locals[0];
+    return { fmOpen: !!l.fmOpen, fmHint: l.fmHint || '' };
+  });
   await page.evaluate((i) => {
     DustKeys.setVirtual(0, 'car' + (i + 1), true);
     DustKeys.setVirtual(0, 'car' + (i + 1), false);
   }, idx);
+  await page.waitForFunction((b) => {
+    const l = window.dustValley.scene.scenes[0].locals[0];
+    return (l.fmHint || '') !== b.fmHint || !!l.fmOpen !== b.fmOpen;
+  }, before, { timeout: 8000 });
+  // one more snapshot beat so the read can't race a follow-up row
   await page.waitForTimeout(150);
   return page.evaluate(() => window.dustValley.scene.scenes[0].locals[0].fmHint);
 }
@@ -123,6 +157,7 @@ test('fountain strip: direct activation, solo gating, speed refusal, per-seat st
 
   // ---- phase 1: the solo strip is the whole menu, blocked items dimmed ----
   await joinGame(page, 'FmHost');
+  await adminLogin(page);
   await parkAtFountain(page);
   const strip = await readStrip(page);
   expect(strip, 'the strip is the fountain menu').not.toBeNull();
@@ -179,23 +214,25 @@ test('fountain strip: direct activation, solo gating, speed refusal, per-seat st
 
   // ---- phase 4: rolling into the plaza at speed refuses every item ----
   await parkAtFountain(page);
-  await page.evaluate(() => {
-    const p = window.dustValley.scene.scenes[0].locals[0].player;
-    p.vx = 300; // east across the plaza: speed well past the 45 gate
-  });
-  await page.waitForTimeout(100);
+  // hold the throttle: the sim accelerates the car away from the plaza centre
+  // in whatever heading it faces, and the moment the mirrored speed clears the
+  // 45 gate DANCE must refuse. Poll the mirror instead of seeding p.vx — the
+  // sim owns the physics since §50 and a client-side velocity write never
+  // reaches it. (The plaza is clear of buildings well past the 130 px gate
+  // radius, so any heading is safe to accelerate along.)
+  await page.evaluate(() => DustKeys.setVirtual(0, 'up', true));
+  await page.waitForFunction(
+    () => window.dustValley.scene.scenes[0].locals[0].player.speed > 60,
+    null, { timeout: 10000 },
+  );
   hint = await fireItem(page, 4);
   expect(hint, 'speed refuses DANCE').toBe('STOP AT THE PLAZA');
   expect(await modeKind(page), 'a refused DANCE never starts').toBeNull();
-  await page.evaluate(() => {
-    const p = window.dustValley.scene.scenes[0].locals[0].player;
-    p.vx = 0;
-    p.vy = 0;
-  });
+  await page.evaluate(() => DustKeys.setVirtual(0, 'up', false));
 
   // ---- phase 5: a second tab gets its own strip, RACE lights up for both ----
   await joinGame(rival, 'FmRival');
-  await placeCar(rival, 1620, 1220);
+  await adminLogin(rival);
   for (const p of [page, rival]) {
     await p.waitForFunction(
       () => window.dustValley.scene.scenes[0].remotes.playerCount === 1,
@@ -203,7 +240,13 @@ test('fountain strip: direct activation, solo gating, speed refusal, per-seat st
     );
   }
   await parkAtFountain(page);
-  await page.waitForTimeout(400);
+  // the rival parks off-centre (same 130 px radius) and its own menu opens
+  // server-side — its strip renders from the mirror like the host's does
+  await adminTeleport(rival, 1620, 1220);
+  await rival.waitForFunction(
+    () => window.dustValley.scene.scenes[0].locals[0].fmOpen,
+    null, { timeout: 8000 },
+  );
   const hostStrip = await readStrip(page);
   const rivalStripReal = await rival.evaluate(() => {
     const s = window.dustValley.scene.scenes[0];
@@ -235,12 +278,11 @@ test('fountain strip: direct activation, solo gating, speed refusal, per-seat st
     null, { timeout: 40000 },
   );
 
-  // drag both cars back to the plaza mid-race (client-authoritative position:
-  // the relay carries the teleport to the server, which gates RESTART on the
-  // same 130 px radius) and let the menus reopen
-  await placeCar(page, 1600, 1200);
-  await placeCar(rival, 1620, 1220);
-  await page.waitForTimeout(400); // the teleport has to reach the server too
+  // drag both cars back to the plaza mid-race — the admin teleport is
+  // server-authoritative (§50: the sim owns the position, a client-side
+  // container move is invisible to it) — and let the menus reopen
+  await adminTeleport(page, 1600, 1200);
+  await adminTeleport(rival, 1620, 1220);
   await page.waitForFunction(
     () => window.dustValley.scene.scenes[0].locals[0].fmOpen,
     null, { timeout: 8000 },
@@ -258,13 +300,13 @@ test('fountain strip: direct activation, solo gating, speed refusal, per-seat st
 
   // ---- phase 7: STOP ends the race ----
   // the re-staged cars drive off toward their new grid slots (the staging AI
-  // pursues at up to 260 px/s), so keep dragging them back to the plaza until
-  // the menu reopens past the 2 s fire-cooldown, then STOP ends the race
+  // pursues at up to 260 px/s), so keep teleporting them back to the plaza
+  // until the menu reopens past the 2 s fire-cooldown, then STOP ends the race
   const stopDeadline = Date.now() + 15000;
   let menuOpen = false;
   while (Date.now() < stopDeadline) {
-    await placeCar(page, 1600, 1200);
-    await placeCar(rival, 1620, 1220);
+    await adminTeleport(page, 1600, 1200);
+    await adminTeleport(rival, 1620, 1220);
     await page.waitForTimeout(300);
     menuOpen = await page.evaluate(
       () => window.dustValley.scene.scenes[0].locals[0].fmOpen,
@@ -274,8 +316,10 @@ test('fountain strip: direct activation, solo gating, speed refusal, per-seat st
   expect(menuOpen, 'the menu reopens at the plaza').toBe(true);
   // the staging AI is still driving the car toward its new grid slot (up to
   // 260 px/s) and STOP's gate needs a stopped car at the plaza — re-park right
-  // before the press so the key is consumed with the car at rest
-  await placeCar(page, 1600, 1200);
+  // before the press so the key is consumed with the car at rest (the warp
+  // zeroes momentum; the press lands within a frame or two, well under the
+  // staging AI's 45 px/s crossover)
+  await adminTeleport(page, 1600, 1200);
   hint = await fireItem(page, 2);
   expect(hint).toBe('');
   await page.waitForFunction(

@@ -95,6 +95,9 @@ function aiFreshState(local) {
   return {
     mode: 'patrol',
     ringIdx: AI_GRAPH.aheadIdx(p.container.x, p.container.y),
+    // last frame's position — update()'s teleport detector reads it (see there)
+    lastX: p.container.x,
+    lastY: p.container.y,
     route: null,
     wp: 0,
     wpTime: 0,
@@ -354,6 +357,32 @@ const DustAutopilot = {
     const speed = p.speed || 0;
     if (!local.ai) local.ai = aiFreshState(local);
     const ai = local.ai;
+    // Position discontinuity = a teleport (admin placement, the game's tow,
+    // a marshal move): physics cannot move the car this far between frames.
+    // Re-plan from the new spot — a ringIdx / route built from the old
+    // position would steer the car back to where it was (stale-aim donuts
+    // after a teleport, reproduced 2026-12-17: a freshly placed car circled
+    // the gantry's west post for 15 s aiming at a node ~1500 px behind it,
+    // because the snapshot snap lands a frame or two AFTER the placement).
+    // 150 px sits above the largest legitimate per-frame step (the render
+    // lerp of a sub-snap move tops out near 104 px, physics near 20 px) and
+    // below the >400 px render snap, so every snapped teleport trips it and
+    // no ordinary frame does.
+    if (Math.abs(x - ai.lastX) > 150 || Math.abs(y - ai.lastY) > 150) {
+      ai.ringIdx = AI_GRAPH.aheadIdx(x, y);
+      ai.wp = 0;
+      ai.wpTime = 0;
+      ai.stuck = 0;
+      ai.stuckN = 0;
+      ai.reverse = 0;
+      ai.backout = 0;
+      ai.backoutFrom = null;
+      ai.passDir = 0;
+      ai.passT = 0;
+      if (ai.goal) Object.assign(ai, aiBuildRoute(x, y, ai.goal));
+    }
+    ai.lastX = x;
+    ai.lastY = y;
     // real velocities for the remote proxies before the avoidance scan runs
     aiTrackVehV(ai, scene, dt);
     // assistant driver: the AI steers (and holds interact at service stops)

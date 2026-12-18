@@ -2,7 +2,7 @@
 // live tabs against a dedicated server.py (see playwright.config.js /
 // tests/dedicated-server.js).
 //
-// Covers the two §32 behaviour fixes:
+// Covers the autopilot behaviours probed here:
 //   1. off-road recovery — a car knocked onto the sand aims at the NEAREST
 //      paved point instead of its next ring node, so it returns to asphalt
 //      instead of ploughing dirt. Solo tab, no race needed (patrol runs in
@@ -21,23 +21,36 @@
 //      A white-box pair of DustAutopilot.update calls (gantry visible vs
 //      hidden) proves the posts enter the avoidance scan; the live leg proves
 //      the car crosses the gate line INSIDE the opening with no damage.
+//   3. teleport re-aim — a position jump (admin placement, tow, marshal move)
+//      re-plans the ring index instead of steering the car back to wherever
+//      it was standing before the jump (js/autopilot.js update()'s discontinuity
+//      detector; stale-aim donuts, reproduced 2026-12-17). White-boxed with a
+//      synthetic seat; the live leg below only stays honest because of it,
+//      since the setup itself teleports the car.
 //
 // Geometry: gates live on the ring road (js/world.js); cars are teleported,
-// never driven, so nothing interferes beyond a few px of shove. Server AI
-// traffic on the right straight (boulder) starts ~280 px BEHIND the host's
-// setup; the leg crosses G2 in well under a second at 150 px/s, so it never
-// catches up during the sample window. The rival is parked on the bottom
-// road, far from the leg.
+// never driven, so nothing interferes beyond a few px of shove. The teleports
+// go through the admin channel (§50's hard flip: the sim owns the cars'
+// positions, so a client-side container move is invisible to the server) and
+// carry heading + a starting-speed kick, which the admin teleport seeds into
+// the sim car; the dedicated instance carries ADMIN_PASSWORD for that login.
+// Server AI traffic on the right straight (boulder) starts ~280 px BEHIND the
+// host's setup; the leg crosses G2 in well under a second at 150 px/s, so it
+// never catches up during the sample window. The rival is parked on the
+// bottom road, far from the leg.
 const { test, expect } = require('@playwright/test');
 const { startDedicatedServer, stopDedicatedServer } = require('./dedicated-server');
 
 test.setTimeout(180_000);
 
 const DEDICATED_PORT = 8250;
+const ADMIN_PASSWORD = 'ai-driver-probe';
 let dedicated = null;
 
 test.beforeAll(async () => {
-  dedicated = await startDedicatedServer(DEDICATED_PORT);
+  dedicated = await startDedicatedServer(DEDICATED_PORT, {
+    ADMIN_PASSWORD: ADMIN_PASSWORD,
+  });
 });
 
 test.afterAll(async () => {
@@ -62,19 +75,41 @@ async function joinGame(page, name) {
   );
 }
 
+// The admin channel on a joined tab (same wire path as the fountain probe):
+// log in once, then teleport this seat's own car. Server-authoritative since
+// §50: the sim warps + zeroes momentum (or seeds a speed kick) and the target
+// client snaps from the next snapshot.
+async function adminLogin(page) {
+  await page.evaluate((pw) => {
+    window.__acks = [];
+    window.DustNet.on('admin-message', (m) => window.__acks.push(m));
+    window.DustNet.sendRaw({ t: 'admin_login', password: pw });
+  }, ADMIN_PASSWORD);
+  await page.waitForFunction(
+    () => window.__acks.some((a) => a.t === 'admin_ack' && a.action === 'login'),
+    null, { timeout: 8000 },
+  );
+}
+
 // Teleport seat 0's car: position, heading, and an initial velocity kick so
 // the stuck-recovery (speed < 20 for 0.8 s) never fires on a standing start.
-async function placeCar(page, x, y, heading, speed = 0) {
-  await page.evaluate(({ x, y, heading, speed }) => {
-    const l = window.dustValley.scene.scenes[0].locals[0];
-    const p = l.player;
-    p.container.x = x;
-    p.container.y = y;
-    p.heading = heading;
-    p.vx = Math.sin(heading) * speed;
-    p.vy = -Math.cos(heading) * speed;
-    l.ai = null; // fresh autopilot state from the new position
-  }, { x, y, heading, speed });
+// The kick is seeded into the sim car by the server; the client autopilot
+// still runs online (it drives via local.aiCmd folded into the seat's input),
+// so the autopilot state is reset client-side right after, fresh from the
+// new position — the old placeCar did the same.
+async function adminTeleport(page, x, y, heading = null, speed = 0) {
+  const id = await page.evaluate(
+    () => window.dustValley.scene.scenes[0].locals[0].net.playerId,
+  );
+  await page.evaluate(({ id, x, y, heading, speed }) => {
+    const msg = { t: 'admin', cmd: 'teleport', target: id, x, y };
+    if (heading !== null) msg.heading = heading;
+    if (speed) msg.speed = speed;
+    window.DustNet.sendRaw(msg);
+  }, { id, x, y, heading, speed });
+  await page.evaluate(() => {
+    window.dustValley.scene.scenes[0].locals[0].ai = null;
+  });
 }
 
 // Seat 0's car state + terrain under it + this seat's damage.
@@ -100,6 +135,7 @@ test('off-road recovery: a car knocked onto sand heads for the nearest asphalt',
   });
 
   await joinGame(page, 'AiHost');
+  await adminLogin(page);
   await page.evaluate(() => window.DustHandling.setMode(0, 'kid'));
   const st0 = await carState(page);
   expect(st0.kid, 'seat 0 runs the autopilot').toBe(true);
@@ -110,7 +146,7 @@ test('off-road recovery: a car knocked onto sand heads for the nearest asphalt',
   // of the path.
   expect(await page.evaluate(() => terrainAt(200, 1000)), 'setup: sand').toBe('sand');
   const dmg0 = st0.damage;
-  await placeCar(page, 200, 1000, Math.PI / 2, 150);
+  await adminTeleport(page, 200, 1000, Math.PI / 2, 150);
 
   // Sample the path until the wheels touch asphalt: 10 s bound (the nearest
   // asphalt is 100 px away; the old node-aim left the road-bound corridor
@@ -155,6 +191,8 @@ test('gantry posts: the AI steers around them and passes inside the gate', async
   // ---- join both tabs (staggered: two handshakes at once flake) ----
   await joinGame(page, 'AiPtrHost');
   await joinGame(rival, 'AiPtrRival');
+  await adminLogin(page);
+  await adminLogin(rival);
   for (const p of [page, rival]) {
     await p.waitForFunction(
       () => window.dustValley.scene.scenes[0].remotes.playerCount === 1,
@@ -163,8 +201,8 @@ test('gantry posts: the AI steers around them and passes inside the gate', async
   }
 
   // ---- start RACE through the fountain menu (key 1 = race) ----
-  await placeCar(page, 1600, 1200, Math.PI / 2);
-  await placeCar(rival, 1620, 1220, Math.PI / 2);
+  await adminTeleport(page, 1600, 1200, Math.PI / 2);
+  await adminTeleport(rival, 1620, 1220, Math.PI / 2);
   await page.waitForTimeout(300);
   await page.waitForFunction(
     () => window.dustValley.scene.scenes[0].locals[0].fmOpen,
@@ -194,7 +232,7 @@ test('gantry posts: the AI steers around them and passes inside the gate', async
 
   // park the rival far away (bottom road, west half) so it can never bump
   // the host leg on the right straight
-  await placeCar(rival, 600, 1800, 0);
+  await adminTeleport(rival, 600, 1800, 0);
 
   // ---- white-box: the posts enter the avoidance scan while the race is up ----
   // Two synthetic seats at the same spot, one frame each: gantry visible vs
@@ -238,12 +276,37 @@ test('gantry posts: the AI steers around them and passes inside the gate', async
   expect(wb.cmdPosts.throttle, 'posts close ahead arm the brake')
     .toBeLessThan(wb.cmdNoPosts.throttle);
 
+  // White-box: a position jump (teleport) re-plans the ring index instead of
+  // steering the car back to where it was standing. The live leg below depends
+  // on this: the admin teleport moves the car >1500 px, and if the autopilot
+  // re-aims only from the pre-snap position it drives the wrong way.
+  const tp = await page.evaluate(() => {
+    const s = window.dustValley.scene.scenes[0];
+    const a = {
+      seat: 0, current: 0, ai: null, aiCmd: null,
+      roster: [{ key: 'car_comet', maxSpeed: 300, damage: 0, fuel: 1 }],
+      player: {
+        container: { x: 2912, y: 980 },
+        heading: Math.PI, vx: 0, vy: 0, speed: 0,
+      },
+    };
+    window.DustAutopilot.update(s, a, 0.016);
+    const idxBefore = a.ai.ringIdx;
+    // jump to the bottom road, far from the right straight
+    a.player.container.x = 600;
+    a.player.container.y = 1800;
+    window.DustAutopilot.update(s, a, 0.016);
+    return { idxBefore, idxAfter: a.ai.ringIdx, want: AI_GRAPH.aheadIdx(600, 1800) };
+  });
+  expect(tp.idxAfter, 'a position jump re-aims the ring index').toBe(tp.want);
+  expect(tp.idxAfter, 'the re-aim actually moved the index').not.toBe(tp.idxBefore);
+
   // ---- live leg: funnel around the posts, cross G2 inside the opening ----
   const st0 = await carState(page);
   expect(st0.kid).toBe(true);
   expect(await page.evaluate(() => terrainAt(2912, 980)), 'setup: on the road')
     .toBe('road');
-  await placeCar(page, 2912, 980, Math.PI, 150);
+  await adminTeleport(page, 2912, 980, Math.PI, 150);
 
   // Sample until the car crosses G2's snapped line (forward normal side > 2)
   // or 15 s; record the closest approach to any post along the way.

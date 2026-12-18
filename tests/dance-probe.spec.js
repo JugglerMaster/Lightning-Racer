@@ -11,8 +11,12 @@
 //     loop off each client's own clock (js/audio.js)
 //   - visuals: the fountain strobe + red roof lamps are pure client render
 //     from mode state + local clock (js/main.js updateDanceFx, js/remote.js)
-//   - handling: while dancing, turn rate x2.5, the sand penalty lifts and the
-//     top-speed cap rises to the car's raw maximum (js/cars.js updatePlayer)
+//   - handling (the §14 core): while dancing the turn rate is x2.5, the sand
+//     penalty lifts and the top-speed cap rises to the car's raw maximum —
+//     online the SERVER sim owns all of it (tools/sim.py update_player reads
+//     the mirrored modeInfo), so the probe measures the achieved behaviour
+//     through the mirrored snapshot fields (speed / heading), not the
+//     client's own physics fields
 //
 // Covers PLAN §14's verification list end to end:
 //   - solo start: one driver at the plaza starts the dance through the menu
@@ -31,6 +35,13 @@
 // suite server a sibling probe could start a race/tag first and this probe's
 // start request would be refused (server.py handle_mode: start while a mode
 // is running is a no-op). One private instance keeps the world empty.
+//
+// §50 note: the sim is server-authoritative — every placement goes through
+// the admin teleport channel (the tab admin-logs-in on its own seat), not
+// client-side container/velocity writes, which online are inert (the next
+// snapshot overwrites them). The velocity seeds are the teleport's heading +
+// speed extension; the peak sampler reads the mirrored p.speed (p.vx/p.vy
+// never mirror).
 const { test, expect } = require('@playwright/test');
 const { startDedicatedServer, stopDedicatedServer } = require('./dedicated-server');
 
@@ -40,11 +51,12 @@ test.setTimeout(150_000);
 // removes any doubt about the AudioContext starting (see tests/sound-probe)
 test.use({ launchOptions: { args: ['--autoplay-policy=no-user-gesture-required'] } });
 
-const DEDICATED_PORT = 8237;
+const DEDICATED_PORT = 8249;
+const ADMIN_PASSWORD = 'dance-probe';
 let dedicated = null;
 
 test.beforeAll(async () => {
-  dedicated = await startDedicatedServer(DEDICATED_PORT);
+  dedicated = await startDedicatedServer(DEDICATED_PORT, { ADMIN_PASSWORD });
 });
 
 test.afterAll(async () => {
@@ -76,30 +88,44 @@ async function joinGame(page) {
   );
 }
 
-// teleport onto the plaza centre and let the position sync land — the server
-// gates mode requests on the fountain radius (same 130 px the race/tag
-// probes rely on)
-async function parkAtFountain(page) {
-  await page.evaluate(() => {
-    const p = window.dustValley.scene.scenes[0].locals[0].player;
-    p.container.x = 1600;
-    p.container.y = 1200;
-    p.heading = Math.PI / 2;
-    p.vx = 0;
-    p.vy = 0;
-  });
-  await page.waitForTimeout(400);
+// The admin channel on the joined tab (same wire path as the fountain /
+// checkpoint probes): log in once, then teleport this seat's own car.
+// Server-authoritative since §50 — the sim warps (+ optionally seeds
+// momentum from heading + speed) and the client snaps from the next snapshot.
+async function adminLogin(page) {
+  await page.evaluate((pw) => {
+    window.__acks = [];
+    window.DustNet.on('admin-message', (m) => window.__acks.push(m));
+    window.DustNet.sendRaw({ t: 'admin_login', password: pw });
+  }, ADMIN_PASSWORD);
   await page.waitForFunction(
-    () => window.dustValley.scene.scenes[0].locals[0].fmOpen,
+    () => window.__acks.some((a) => a.t === 'admin_ack' && a.action === 'login'),
     null, { timeout: 8000 },
   );
 }
 
-function tap(page, action) {
-  return page.evaluate((a) => {
-    DustKeys.setVirtual(0, a, true);
-    DustKeys.setVirtual(0, a, false);
-  }, action);
+// Teleport this tab's own seat to (x, y). heading/speed are optional — the
+// server clamps the landing spot to the course walls, zeroes momentum when
+// no speed is given, and seeds vx/vy from heading + speed when both are.
+async function adminTeleport(page, x, y, heading, speed) {
+  const id = await page.evaluate(
+    () => window.dustValley.scene.scenes[0].locals[0].net.playerId,
+  );
+  await page.evaluate(({ id, x, y, heading, speed }) => {
+    window.DustNet.sendRaw({
+      t: 'admin', cmd: 'teleport', target: id, x, y, heading, speed,
+    });
+  }, { id, x, y, heading, speed });
+}
+
+// teleport onto the plaza centre and wait until the server has opened the
+// menu there (proximity is server-side — the mirror carries fmOpen back)
+async function parkAtFountain(page) {
+  await adminTeleport(page, 1600, 1200, Math.PI / 2);
+  await page.waitForFunction(
+    () => window.dustValley.scene.scenes[0].locals[0].fmOpen,
+    null, { timeout: 8000 },
+  );
 }
 
 async function hold(page, action) {
@@ -111,22 +137,30 @@ async function release(page, action) {
 }
 
 async function placeCar(page, x, y) {
-  await page.evaluate(({ x, y }) => {
-    const p = window.dustValley.scene.scenes[0].locals[0].player;
-    p.container.x = x;
-    p.container.y = y;
-    p.heading = Math.PI / 2; // facing east, down the open-sand field
-    p.vx = 0;
-    p.vy = 0;
-  }, { x, y });
+  await adminTeleport(page, x, y, Math.PI / 2);
 }
 
 // Fire fountain item idx (0-based; DANCE is 4 / key 5) with its number key —
-// §17: the press is the selection and the activation, no E confirm. Returns
-// the seat's fmHint: a blocked press leaves the refusal reason there, a fired
-// item closes the menu (hint stays '').
+// §17: the press is the selection and the activation, no E confirm. Online
+// the press streams to the server (sendInput drains the seat's queue) and the
+// answer rides the next snapshot row, so wait for the mirrored state to
+// actually move instead of a fixed settle. Returns the seat's fmHint: a
+// blocked press leaves the refusal reason there, a fired item closes the menu
+// (hint stays '').
 async function fireItem(page, idx) {
-  await tap(page, 'car' + (idx + 1));
+  const before = await page.evaluate(() => {
+    const l = window.dustValley.scene.scenes[0].locals[0];
+    return { fmOpen: !!l.fmOpen, fmHint: l.fmHint || '' };
+  });
+  await page.evaluate((i) => {
+    DustKeys.setVirtual(0, 'car' + (i + 1), true);
+    DustKeys.setVirtual(0, 'car' + (i + 1), false);
+  }, idx);
+  await page.waitForFunction((b) => {
+    const l = window.dustValley.scene.scenes[0].locals[0];
+    return (l.fmHint || '') !== b.fmHint || !!l.fmOpen !== b.fmOpen;
+  }, before, { timeout: 8000 });
+  // one more snapshot beat so the read can't race a follow-up row
   await page.waitForTimeout(150);
   return page.evaluate(
     () => window.dustValley.scene.scenes[0].locals[0].fmHint,
@@ -160,18 +194,18 @@ async function partyState(page) {
   });
 }
 
-// peak speed + effective top-speed recorder over open sand (rAF-sampled,
-// same pattern as the gust probe). Reset with resetPeak() before each run.
+// peak speed recorder over open sand (rAF-sampled, same pattern as the gust
+// probe). Online p.vx/p.vy are frozen — the snapshot only mirrors p.speed —
+// so the sampler reads that. Reset with resetPeak() before each run.
 async function installPeakSampler(page) {
   await page.evaluate(() => {
-    window.__peak = { speed: 0, ems: 0 };
+    window.__peak = { speed: 0 };
     const samp = () => {
       const g = window.dustValley;
       const s = g && g.scene && g.scene.scenes[0];
       if (s && s.locals && s.locals[0]) {
         const p = s.locals[0].player;
-        window.__peak.speed = Math.max(window.__peak.speed, Math.hypot(p.vx, p.vy));
-        window.__peak.ems = Math.max(window.__peak.ems, p.effectiveMaxSpeed || 0);
+        window.__peak.speed = Math.max(window.__peak.speed, p.speed || 0);
       }
       requestAnimationFrame(samp);
     };
@@ -180,27 +214,21 @@ async function installPeakSampler(page) {
 }
 
 async function resetPeak(page) {
-  await page.evaluate(() => { window.__peak = { speed: 0, ems: 0 }; });
+  await page.evaluate(() => { window.__peak = { speed: 0 }; });
 }
 
 async function readPeak(page) {
   return page.evaluate(() => window.__peak);
 }
 
-// drive the open-sand runs: full throttle for `ms`, sampling the peak speed
-// and the effective top-speed cap the physics actually applied. Returns the
-// sampler's record. `seed` presets the forward speed (px/s, east) so the run
-// measures the cap/terminal climb instead of the accel ramp — and keeps the
-// car inside the field for the whole window either way.
+// drive the open-sand runs: full throttle for `ms`, sampling the peak speed.
+// Returns the sampler's record. `seed` presets the forward speed (px/s, east)
+// via the teleport's heading + speed extension (§50 note in the header) so
+// the run measures the cap/terminal climb instead of the accel ramp — and
+// keeps the car inside the field for the whole window either way.
 async function sandRun(page, ms, seed) {
-  await page.evaluate((s) => {
-    const p = window.dustValley.scene.scenes[0].locals[0].player;
-    p.container.x = 700; // west field: open sand, clear of traffic
-    p.container.y = 1000;
-    p.heading = Math.PI / 2; // facing east
-    p.vx = s;
-    p.vy = 0;
-  }, seed);
+  // west field: open sand, clear of traffic; facing east
+  await adminTeleport(page, 700, 1000, Math.PI / 2, seed);
   await page.waitForTimeout(200);
   await resetPeak(page);
   await hold(page, 'up');
@@ -211,16 +239,11 @@ async function sandRun(page, ms, seed) {
 
 // sustained left turn: full throttle + full left for `ms`, heading delta in
 // radians. The steer-hold charge saturates after ~1 s, so past that the only
-// difference between dance and no-dance is the 2.5x turn multiplier.
+// difference between dance and no-dance is the 2.5x turn multiplier. The
+// heading delta stays valid online: the sim accumulates heading unwrapped and
+// the client tracks it through small per-snapshot deltas (remote.js).
 async function turnRun(page, ms, seed) {
-  await page.evaluate((s) => {
-    const p = window.dustValley.scene.scenes[0].locals[0].player;
-    p.container.x = 700;
-    p.container.y = 1000;
-    p.heading = Math.PI / 2;
-    p.vx = s;
-    p.vy = 0;
-  }, seed);
+  await adminTeleport(page, 700, 1000, Math.PI / 2, seed);
   await page.waitForTimeout(200);
   const h0 = await page.evaluate(
     () => window.dustValley.scene.scenes[0].locals[0].player.heading,
@@ -244,6 +267,8 @@ test('dance probe: solo menu start, banner, music, strobe, sand handling, DANCE-
   });
 
   await joinGame(page);
+  // admin session: every placement below is a server warp (§50 note)
+  await adminLogin(page);
   await installPeakSampler(page);
 
   // ---- phase 0: free-roam baseline + menu shape ----
@@ -299,8 +324,10 @@ test('dance probe: solo menu start, banner, music, strobe, sand handling, DANCE-
   // leaving the field
   const danceRun = await sandRun(page, 1500, 250);
   // the dance cap is the car's raw maxSpeed (Lightning: 350) — the sand
-  // penalty and the damage stoppers are both lifted while dancing
-  expect(danceRun.ems, 'dance cap = raw maxSpeed on sand').toBeGreaterThan(330);
+  // penalty and the damage stoppers are both lifted while dancing. The cap
+  // itself lives in the server sim (effectiveMaxSpeed never mirrors), so it
+  // is proven through the achieved climb: seeded at 250, the car climbs past
+  // the 192.5 sand cap toward the 300 sand terminal.
   expect(danceRun.speed, 'the car climbs toward the sand terminal').toBeGreaterThan(260);
 
   const danceTurn = await turnRun(page, 2000, 150);
@@ -325,15 +352,14 @@ test('dance probe: solo menu start, banner, music, strobe, sand handling, DANCE-
 
   // ---- phase 4: plain-sand baseline (no dance) — the cap bites again ----
   // same seed as the dance speed run, but the sand penalty (sandSpeed 0.55)
-  // caps Lightning at 192.5 px/s
+  // caps Lightning at 192.5 px/s, so the seeded 250 decays instead of climbs
   const plainRun = await sandRun(page, 1500, 250);
-  expect(plainRun.ems, 'sand cap returns once the music stops')
-    .toBeLessThan(danceRun.ems * 0.7); // 192.5 vs 350 — wide margin
   const plainTurn = await turnRun(page, 2000, 150);
 
   // the dance handling advantages, measured against the same car on the
-  // same sand: cap ~1.8x, top speed ~1.5x, sustained turn ~2x
-  expect(danceRun.ems / plainRun.ems, 'dance lifts the sand cap').toBeGreaterThan(1.4);
+  // same sand: achieved top speed ~1.5x, sustained turn ~2x (the cap itself —
+  // 350 vs 192.5 — lives in the server sim and never mirrors; the achieved
+  // speeds carry that comparison)
   expect(danceRun.speed / plainRun.speed, 'dance lifts the achieved top speed').toBeGreaterThan(1.2);
   expect(danceTurn / plainTurn, 'dance greases the floor (2.5x turn)').toBeGreaterThan(1.5);
 

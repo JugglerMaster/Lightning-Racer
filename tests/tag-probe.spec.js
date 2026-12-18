@@ -1,16 +1,23 @@
 // tests/tag-probe.spec.js — §6 tag mode probe, two live tabs against
 // server.py (see playwright.config.js).
 //
+// §50 note: the sim is server-authoritative — every placement below goes
+// through the admin teleport channel (both tabs admin-login on their own
+// seat), not client-side container writes, which online are inert (the next
+// snapshot overwrites them). The admin teleport zeroes momentum and keeps
+// the car's heading, matching the old placeCar geometry exactly (heading
+// π/2, facing east) so the 18 px overlap boxes line up the same way.
+//
 // Tag arbitration is entirely server-side (server.py resolve_contacts +
 // _tick_tag): IT is picked at random when the mode starts, and the role
 // changes hands ONLY when a runner physically collides with IT — proximity
-// alone does nothing, and there is no round timer. Phasing cars never make
-// contact (resolve_contacts skips them), and two charging Boulders pass
-// through each other without contact, so neither case tags; a charging
-// Boulder runner is exempt while its `ab` flag is up. Clients only react:
-// the 'mode' broadcast seeds the banner state, 'tagged' swaps IT and
-// 'modeEnd' clears it (js/main.js onNetMode/onNetTagged, js/hud.js banner +
-// minimap gating).
+// alone does nothing (the hit is overlap-based, no closing speed), and there
+// is no round timer. Phasing cars never make contact (resolve_contacts skips
+// them), and two charging Boulders pass through each other without contact,
+// so neither case tags; a charging Boulder runner is exempt while its `ab`
+// flag is up. Clients only react: the 'mode' broadcast seeds the banner
+// state, 'tagged' swaps IT and 'modeEnd' clears it (js/main.js
+// onNetMode/onNetTagged, js/hud.js banner + minimap gating).
 //
 // IT is random.choice over EVERY joined player (server.py _start_tag), so
 // sibling probes sharing the server world could take the role — and then
@@ -44,9 +51,10 @@
 // workers against one server world, and a car parked 13 px from another
 // probe's victim would get shoved by the player separation rule. The
 // losing-IT car is shoved 550 px east by an in-page guard (installRole-
-// Escape) the instant it loses the role — landing around (1250,1000), clear
-// of every building — so the pair separates and can't re-collide into a
-// reverse swap once the server's pair cooldown expires.
+// Escape) the instant it loses the role — via an admin teleport from its
+// own tab (online the client can't move its own sim seat), landing around
+// (1250,1000), clear of every building — so the pair separates and can't
+// re-collide into a reverse swap once the server's pair cooldown expires.
 //
 // Headless Chromium keeps every page "visible" with rAF running (verified),
 // so both tabs simulate physics and sync state simultaneously.
@@ -60,10 +68,11 @@ test.setTimeout(120_000);
 // shared suite server siblings legitimately hold slots and could take IT.
 // See tests/dedicated-server.js.
 const DEDICATED_PORT = 8232;
+const ADMIN_PASSWORD = 'tag-probe';
 let dedicated = null;
 
 test.beforeAll(async () => {
-  dedicated = await startDedicatedServer(DEDICATED_PORT);
+  dedicated = await startDedicatedServer(DEDICATED_PORT, { ADMIN_PASSWORD });
 });
 
 test.afterAll(async () => {
@@ -99,16 +108,39 @@ async function waitPlaying(page) {
   );
 }
 
+// The admin channel on a joined tab (same wire path as the fountain probe):
+// log in once, then teleport this seat's own car. Server-authoritative since
+// §50: the sim warps + zeroes momentum and the target client snaps from the
+// next snapshot.
+async function adminLogin(page) {
+  await page.evaluate((pw) => {
+    window.__acks = [];
+    window.DustNet.on('admin-message', (m) => window.__acks.push(m));
+    window.DustNet.sendRaw({ t: 'admin_login', password: pw });
+  }, ADMIN_PASSWORD);
+  await page.waitForFunction(
+    () => window.__acks.some((a) => a.t === 'admin_ack' && a.action === 'login'),
+    null, { timeout: 8000 },
+  );
+}
+
+// Teleport this tab's own seat to (x, y). heading is optional — the pair
+// parks pass π/2 (facing east) so the 18 px overlap boxes line up the same
+// way the old client-side placeCar left them.
+async function adminTeleport(page, x, y, heading) {
+  const id = await page.evaluate(
+    () => window.dustValley.scene.scenes[0].locals[0].net.playerId,
+  );
+  await page.evaluate(({ id, x, y, heading }) => {
+    window.DustNet.sendRaw({ t: 'admin', cmd: 'teleport', target: id, x, y, heading });
+  }, { id, x, y, heading });
+}
+
+// Park this tab's seat at (x, y) facing east with zero momentum — an admin
+// teleport online (client-side container writes are inert: the next snapshot
+// overwrites them).
 async function placeCar(page, x, y) {
-  await page.evaluate(({ x, y }) => {
-    const l = window.dustValley.scene.scenes[0].locals[0];
-    const p = l.player;
-    p.container.x = x;
-    p.container.y = y;
-    p.heading = Math.PI / 2; // facing east, down the lane
-    p.vx = 0;
-    p.vy = 0;
-  }, { x, y });
+  await adminTeleport(page, x, y, Math.PI / 2);
 }
 
 async function whoAmI(page) {
@@ -154,19 +186,33 @@ async function installRoleEscape(page) {
         setTimeout(hook, 100);
         return;
       }
+      // Online the guard can't move its own seat with container writes (the
+      // next snapshot overwrites them) — it admin-teleports the car 550 px
+      // east from its own tab, keeping the current heading like the old
+      // write-only shove did. 300 ms cooldown: the teleport takes ~2-3
+      // snapshots to land, and during that window the watch below would
+      // otherwise fire a duplicate shove every tick (harmless but noisy).
+      let lastShove = 0;
+      const shove = (x0, y0) => {
+        const now = performance.now();
+        if (now - lastShove < 300) return;
+        lastShove = now;
+        window.DustNet.sendRaw({
+          t: 'admin', cmd: 'teleport', target: myId,
+          x: x0 + 550, y: y0,
+        });
+      };
       // After a shove, the test's own re-pair placeCar can revert the escape
       // (the observed failure mode: placeCar landing 43 ms after the shove).
       // x0 is the pre-shove position: while the test arms a re-shove
       // (window.__escArm, set right before the phase-2 re-pair), any return
       // within 60 px of x0 is that revert — nobody drives the car back to the
       // collision — so re-shove it clear again.
-      const watch = (p, x0) => {
+      const watch = (p, x0, y0) => {
         const t0 = performance.now();
         const w = setInterval(() => {
           if (window.__escArm && Math.abs(p.container.x - x0) < 60) {
-            p.container.x = x0 + 550;
-            p.vx = 0;
-            p.vy = 0;
+            shove(x0, y0);
           }
           if (performance.now() - t0 > 2500) clearInterval(w);
         }, 20);
@@ -178,10 +224,9 @@ async function installRoleEscape(page) {
         // gate made the phase-2 shove depend on the seed
         const p = l.player;
         const x0 = p.container.x;
-        p.container.x += 550;
-        p.vx = 0;
-        p.vy = 0;
-        watch(p, x0);
+        const y0 = p.container.y;
+        shove(x0, y0);
+        watch(p, x0, y0);
       });
     };
     hook();
@@ -230,6 +275,10 @@ test('tag probe: menu start, banner, hit swap, no proximity tag, Boulder exempti
   await joinGame(rival, 'TagRival');
   await waitPlaying(page);
   await waitPlaying(rival);
+
+  // admin session on each tab (the placement + role-escape guard need it)
+  await adminLogin(page);
+  await adminLogin(rival);
 
   // each tab drives its own single local seat
   expect(await page.evaluate(() => window.dustValley.scene.scenes[0].locals.length)).toBe(1);
@@ -407,25 +456,31 @@ test('tag probe: menu start, banner, hit swap, no proximity tag, Boulder exempti
   expect(after[0].tagText, 'no round timer on the banner').not.toMatch(/·/);
 
   // ---- phase 2: the Boulder exemption ----
-  // The non-IT tab drives a Boulder to the mechanic (key 2) and raises the
-  // `ab` flag with a 3 s no-motion burst (a real CHARGE pins the throttle and
-  // would drive the car out of the collision). resolve_contacts refuses to
+  // The non-IT tab admin-teleports its seat to the mechanic and switches to
+  // the Boulder (car2), then raises the `ab` flag with a real CHARGE
+  // (dur:1, throttle pinned — sim.py), press before the pair is parked. The
+  // charge plow shoves IT (the non-charging car) fully aside on the first
+  // contact tick and the Boulder accelerates away from it, so nothing
+  // collides during the window; on top of that, resolve_contacts refuses to
   // record a hit on a charging Boulder runner: no swap through the window,
-  // and the swap lands on the next collision after the flag drops.
+  // and the swap lands on the next collision after the flag drops (the test
+  // re-parks the pair for exactly that).
   const curItId = (await hudState(page)).tagIt;
   const boulderTab = curItId === host.id ? rival : page;
   const itTab2 = curItId === host.id ? page : rival;
   const boulderId = curItId === host.id ? riv.id : host.id;
   const boulderName = (curItId === host.id ? riv : host).name;
 
-  // car switch at the mechanic (the shop gate)
+  // car switch at the mechanic (the shop gate): admin-teleport the seat into
+  // the bay — zero momentum, server gate nearMech && speed <= 45 — then
+  // press car2. The swap happens server-side and mirrors back on the seat's
+  // snapshot row (remote.js switchCar), so l.current follows.
   await boulderTab.evaluate(() => {
     const l = window.dustValley.scene.scenes[0].locals[0];
-    const p = l.player;
-    p.container.x = INTERACT.mechanic.x;
-    p.container.y = INTERACT.mechanic.y;
-    p.vx = 0;
-    p.vy = 0;
+    window.DustNet.sendRaw({
+      t: 'admin', cmd: 'teleport', target: l.net.playerId,
+      x: INTERACT.mechanic.x, y: INTERACT.mechanic.y,
+    });
   });
   await boulderTab.waitForTimeout(200); // settle: nearMech && speed <= 45
   await boulderTab.evaluate(() => {
@@ -448,16 +503,12 @@ test('tag probe: menu start, banner, hit swap, no proximity tag, Boulder exempti
     boulderId, { timeout: 15000 },
   );
 
-  // swap the ability to a no-motion kind for the window, then press: the
-  // server sees `ab` before the cars come together (press first, park second)
+  // press the ability now: the server sees `ab` before the cars come
+  // together (press first, park second). No client-side ability surgery —
+  // the server runs the manifest charge (dur:1, pinned throttle) whatever
+  // the client's roster says, and the snapshot mirrors abilityCd/Active back
+  // over any local write anyway.
   await boulderTab.evaluate(() => {
-    const l = window.dustValley.scene.scenes[0].locals[0];
-    const car = l.roster[l.current];
-    if (!window.__origAbility) window.__origAbility = car.ability;
-    car.ability = Object.assign({}, window.__origAbility, { kind: 'silk', dur: 3 });
-    const p = l.player;
-    p.abilityCd = 0;
-    p.abilityActive = 0;
     DustKeys.setVirtual(0, 'ability', true);
     DustKeys.setVirtual(0, 'ability', false);
   });
@@ -474,16 +525,18 @@ test('tag probe: menu start, banner, hit swap, no proximity tag, Boulder exempti
   await placeCar(itTab2, 700, 1000);
   await placeCar(boulderTab, 718, 1000);
 
-  // hold: IT stays IT through the whole ab window
+  // hold: IT stays IT through the whole ab window (dur:1) and past it — the
+  // charge plow separated the pair already, so there is no overlap left to
+  // record a hit on once the flag drops
   await boulderTab.waitForTimeout(1200);
   for (const p of [page, rival]) {
     expect((await hudState(p)).tagIt, 'exemption holds IT off').toBe(curItId);
   }
 
-  // the flag expires on its own; the overlap was pushed apart while `ab` was
-  // up, so bring the pair back together — the next collision lands the swap.
-  // Generous timeout: the window is dur:3 GAME seconds, and headless pages
-  // simulate at ~30-50% real time, so it takes 6-11 s of wall time to expire.
+  // the flag expires on its own ~1 s after the press (the server sim ticks
+  // wall-clock, not at the headless client's sim rate); the plow pushed the
+  // pair apart while `ab` was up, so bring the pair back together — the next
+  // collision lands the swap.
   await itTab2.waitForFunction(
     (want) => {
       const row = window.dustValley.scene.scenes[0].remotes.row(want);
