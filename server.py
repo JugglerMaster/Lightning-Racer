@@ -5121,6 +5121,22 @@ def lan_ip() -> str:
 
 
 def main():
+    # ping-952773: Windows quantizes asyncio timer waits to the system tick
+    # (15.6 ms by default), so the tick loop's `sleep(TICK_DT - elapsed)`
+    # really slept 15.5 ms or 31 ms instead of ~16 ms — the sim advanced
+    # 1/60 s per iteration while iterations took 23-31 ms, running the whole
+    # game at 0.54-0.73x real time ("slow acceleration": measured 0→300 px/s
+    # took 2.2 s instead of 1.33 s). Raising the process timer resolution to
+    # 1 ms restores ~60 Hz ticking (measured: the tick-shape loop went from
+    # a 31.0 ms median to 17.5 ms). The request dies with the process, so no
+    # timeEndPeriod is needed; on other platforms this is a no-op.
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            ctypes.windll.winmm.timeBeginPeriod(1)
+        except Exception:
+            pass
+
     parser = argparse.ArgumentParser(description="Dust Valley multiplayer server")
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=8000)

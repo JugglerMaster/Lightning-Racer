@@ -239,13 +239,19 @@ Running list of known bugs and fix notes. Add new items at the top.
 - **Marshal-ping triage queue** — the 2026-12-17 batch of 12 user-reported
   pings. The ring is RAM-only (bounded per room) and the :8000 restart
   wiped the live records, so this list is the surviving copy; triage from
-  the top (next up: ping-952773):
+  the top (next up: ping-2856a6):
   - **fixed** ping-f3b6bb — fountain menu missing (three parts: online seats
     never got the strip rendered, the server's fountain dispatch branched on
     the pre-flip action vocabulary, and `sim_scene.modeInfo` was never synced
     so the sim's gating always saw no mode — details in the AGENT_NOTES
     claim row)
-  - **open** ping-952773 — slow acceleration
+  - **fixed** ping-952773 — slow acceleration (not physics at all: Windows
+    quantizes asyncio timer waits to the ~15.6 ms system tick, so the tick
+    loop's `sleep(TICK_DT - elapsed)` really slept 15.5 or 31 ms and the sim
+    ran at 0.54–0.73× real time — measured 0→300 px/s took ~2.2 s instead of
+    1.33 s. Fixed by raising the process timer resolution to 1 ms via
+    `winmm.timeBeginPeriod(1)` in `main()`; tick ring now median 17.0 ms,
+    sim at 0.96× real time, details in the AGENT_NOTES claim row)
   - **open** ping-2856a6 — cannon shoots through things
   - **open** ping-f9201e — steering too slow
   - **open** ping-c3f28a — Blaze wings missing when flying
