@@ -194,8 +194,18 @@ function createRemoteManager(scene) {
     // launch signal. The first row after a join/rejoin can arrive with fly
     // already up (the car was mid-flight): a seat that never saw its own
     // launch gets no popup.
+    // Blaze's ABILITY flight raises ab and fly on the SAME row (the sim's
+    // flying flag includes the flight window): the ab edge above already
+    // played the launch whoosh, so the fly edge stays silent for it — the
+    // mirror of applyPlayer's proxy guard — so a flight press is never a
+    // double whoosh. Ramp launches (no ability up) keep the JUMP + whoosh.
     const flyOn = !!info.fly;
-    if (flyOn && !lr.fly && lr.seen) {
+    // the row's own car key, not the roster index: the swap mirror below
+    // runs after this edge, and the proxy path likewise reads info.car (it
+    // updates entity.car before both edges) — so a row that both switches to
+    // Blaze and raises ab/fly is guarded exactly like the proxy's
+    const abilityFlight = abOn && (info.car || info.key) === 'car_blaze';
+    if (flyOn && !lr.fly && lr.seen && !abilityFlight) {
       if (scene.showPopup) scene.showPopup('JUMP!', local.seat);
       if (window.DustAudio && DustAudio.whoosh) DustAudio.whoosh();
     }
