@@ -13,6 +13,7 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { canvasTexture } from 'skap/kit';
 
 export const S = 0.09; // metres per sprite pixel
 export const X = (px) => (px - 11) * S;
@@ -62,9 +63,12 @@ export function merge(geos) {
   return mergeGeometries(geos.map((g) => (g.index ? g.toNonIndexed() : g)));
 }
 
-/** The one material every car part shares. */
-export function paintMaterial() {
-  return new THREE.MeshStandardMaterial({ name: 'paint', vertexColors: true, roughness: 0.6, metalness: 0.05 });
+/** The one material every car part shares; opts.map adds a surface map
+ *  (review v2 grunge) that multiplies over the vertex colours. */
+export function paintMaterial(opts = {}) {
+  const m = new THREE.MeshStandardMaterial({ name: 'paint', vertexColors: true, roughness: 0.6, metalness: 0.05 });
+  if (opts.map) m.map = opts.map;
+  return m;
 }
 
 /** A wing mirror on each side, at the sprite's py 13..15. */
@@ -291,4 +295,87 @@ export function exhaust(parts, x, z0, z1, y, color, tip) {
 /** A bright glint strip inside a glass panel (offset to one side). */
 export function glint(parts, x0, x1, z0, z1, y, color = '#6a6a6a') {
   parts.push(slab(x0, x0 + (x1 - x0) * 0.22, z0, z1, y, y + 0.012, color));
+}
+
+// --------------------------------------------------------------------------
+// review v2 surface maps -- procedural grunge (production kit untouched)
+// --------------------------------------------------------------------------
+
+/** Remap a geometry's UVs to world space so a texture tile keeps its real
+ *  size across every merged part (the boxes each carry 0..1 face UVs).
+ *  Per triangle the dominant normal axis picks the projection plane, so top
+ *  faces read as one continuous planar map -- what a top-down bake sees.
+ *  `tile` is metres per texture repeat. Returns a (possibly new) geometry. */
+export function worldUV(g, tile = 0.5) {
+  const geo = g.index ? g.toNonIndexed() : g;
+  const pos = geo.attributes.position;
+  const n = pos.count;
+  const uv = new Float32Array(n * 2);
+  const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
+  const ab = new THREE.Vector3(), cb = new THREE.Vector3();
+  for (let i = 0; i < n; i += 3) {
+    a.fromBufferAttribute(pos, i);
+    b.fromBufferAttribute(pos, i + 1);
+    c.fromBufferAttribute(pos, i + 2);
+    ab.subVectors(b, a);
+    cb.subVectors(c, a);
+    ab.cross(cb); // face normal (x2 area)
+    const ax = Math.abs(ab.x), ay = Math.abs(ab.y), az = Math.abs(ab.z);
+    const plane = ay >= ax && ay >= az ? 0 : ax >= az ? 1 : 2; // 0: xz, 1: zy, 2: xy
+    for (let k = 0; k < 3; k++) {
+      const p = k === 0 ? a : k === 1 ? b : c;
+      const [u, v] = plane === 0 ? [p.x, p.z] : plane === 1 ? [p.z, p.y] : [p.x, p.y];
+      uv[(i + k) * 2] = u / tile;
+      uv[(i + k) * 2 + 1] = v / tile;
+    }
+  }
+  geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  return geo;
+}
+
+/** Grime / wear surface map for paintMaterial: mostly-white so it multiplies
+ *  over the vertex colours -- fine per-pixel grain, soft low-frequency dirt
+ *  blotches and optional rust flecks. Deterministic per seed; sRGB, repeat
+ *  wrap, anisotropy 4 (canvasTexture defaults). */
+export function grunge(opts = {}) {
+  const seed = (opts.seed ?? 1) >>> 0 || 1;
+  const grain = opts.grain ?? 0.1; // per-pixel speckle depth (0..1)
+  const blotch = opts.blotch ?? 0.16; // dirt-blotch darkness (0..1)
+  const rust = opts.rust ?? 0; // rust-fleck density (0..1)
+  let s = seed;
+  const rnd = () => (s = (Math.imul(s, 1664525) + 1013904223) >>> 0) / 4294967296;
+  return canvasTexture(512, (ctx, size) => {
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, size, size);
+    for (let i = 0; i < 26; i++) { // soft dirt blotches
+      const x = rnd() * size, y = rnd() * size, r = size * (0.05 + rnd() * 0.15);
+      const alpha = blotch * (0.35 + rnd() * 0.65);
+      const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+      g.addColorStop(0, `rgba(38,30,24,${alpha})`);
+      g.addColorStop(1, 'rgba(38,30,24,0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    if (rust > 0) { // rust flecks
+      const n = Math.round(rust * 260);
+      for (let i = 0; i < n; i++) {
+        const x = rnd() * size, y = rnd() * size, r = 1 + rnd() * 3;
+        ctx.fillStyle = `rgba(${(118 + rnd() * 64) | 0},${(56 + rnd() * 30) | 0},${(26 + rnd() * 20) | 0},${0.25 + rnd() * 0.4})`;
+        ctx.beginPath();
+        ctx.arc(x, y, r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    const img = ctx.getImageData(0, 0, size, size); // fine grain last, over everything
+    const d = img.data;
+    for (let i = 0; i < d.length; i += 4) {
+      const m = 1 - grain * rnd();
+      d[i] *= m;
+      d[i + 1] *= m;
+      d[i + 2] *= m;
+    }
+    ctx.putImageData(img, 0, 0);
+  });
 }

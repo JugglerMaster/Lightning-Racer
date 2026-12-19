@@ -8,14 +8,14 @@
 //   - accent tie-down straps on the tailgate spare, trim fender flares
 //   - treaded (mud) tyres, 10 lugs
 import * as THREE from 'three';
-import { X, Z, OUTLINE, WINDOW, TIRE, HEADLIGHT, TAIL, slab, rbox, merge, paint, paintMaterial, mirrors, wheels, axles, wheelClip, glyph, crown, gap, flares, rollBar, lightBar, glint } from './lib/carkit.js';
+import { X, Z, OUTLINE, WINDOW, TIRE, HEADLIGHT, TAIL, slab, rbox, merge, paint, paintMaterial, mirrors, wheels, axles, wheelClip, glyph, crown, gap, flares, rollBar, lightBar, glint, worldUV, grunge } from './lib/carkit.js';
 
 export const asset = {
   format: 1,
   type: 'vehicle',
   name: 'Ridge',
   tags: ['lightning-racer', 'car', 'jeep', 'review-v2'],
-  budget: { triangles: 4000, materials: 2 },
+  budget: { triangles: 4000, materials: 2, texture: 512 },
 };
 
 export const params = {
@@ -23,9 +23,10 @@ export const params = {
   trim: { type: 'color', default: '#5d4030', label: 'Trim' },
   accent: { type: 'color', default: '#8a8a8a', label: 'Accent' },
   number: { type: 'boolean', default: true, label: 'Roof number' },
+  texture: { type: 'boolean', default: true, label: 'Surface grunge' },
 };
 
-export default function build({ body, trim, accent, number = true }) {
+export default function build({ body, trim, accent, number = true, texture = false }) {
   const parts = [];
   const push = (x0, x1, z0, z1, y0, y1, c) => parts.push(slab(x0, x1, z0, z1, y0, y1, c));
   const both = (x0, x1, z0, z1, y0, y1, c) => {
@@ -90,8 +91,11 @@ export default function build({ body, trim, accent, number = true }) {
 
   const root = new THREE.Group();
   root.name = 'ridge';
-  const mat = paintMaterial();
-  const shell = new THREE.Mesh(merge(parts), mat);
+  // Review v2 surface grunge: world-space UVs keep the tile real-world sized
+  // across every merged part; the map multiplies over the vertex colours.
+  const mat = paintMaterial(texture ? { map: grunge({ seed: 22, grain: 0.12, blotch: 0.20, rust: 0.45 }) } : {});
+  const shellGeo = merge(parts);
+  const shell = new THREE.Mesh(texture ? worldUV(shellGeo, 0.5) : shellGeo, mat);
   shell.name = 'shell';
   root.add(shell);
   for (const g of wheels(mat, 1.08, -0.45, stance)) root.add(g);

@@ -18,14 +18,14 @@
 // (REAR_SQUASH) keeps the tyre crowns under the 0.6 m body top so the body
 // wins the top-down overlap where a slick meets the fuselage.
 import * as THREE from 'three';
-import { S, Z, OUTLINE, WINDOW, HEADLIGHT, TAIL, TIRE, WHEEL_R, WHEEL_W, slab, rbox, merge, paintMaterial, wheelClip, treadTire, tire, glyph, crown, gap, glint, exhaust } from './lib/carkit.js';
+import { S, Z, OUTLINE, WINDOW, HEADLIGHT, TAIL, TIRE, WHEEL_R, WHEEL_W, slab, rbox, merge, paintMaterial, wheelClip, treadTire, tire, glyph, crown, gap, glint, exhaust, worldUV, grunge } from './lib/carkit.js';
 
 export const asset = {
   format: 1,
   type: 'vehicle',
   name: 'Blaze',
   tags: ['lightning-racer', 'car', 'dragster', 'review-v2'],
-  budget: { triangles: 3000, materials: 2 },
+  budget: { triangles: 3000, materials: 2, texture: 512 },
 };
 
 export const params = {
@@ -33,9 +33,10 @@ export const params = {
   trim: { type: 'color', default: '#e8e2d4', label: 'Trim' },
   accent: { type: 'color', default: '#8a8a8a', label: 'Accent' },
   number: { type: 'boolean', default: true, label: 'Tail number' },
+  texture: { type: 'boolean', default: true, label: 'Surface grunge' },
 };
 
-export default function build({ body, trim, accent, number = true }) {
+export default function build({ body, trim, accent, number = true, texture = false }) {
   const parts = [];
   const push = (x0, x1, z0, z1, y0, y1, c) => parts.push(slab(x0, x1, z0, z1, y0, y1, c));
   // The same box mirrored to both sides of the centreline.
@@ -109,8 +110,11 @@ export default function build({ body, trim, accent, number = true }) {
 
   const root = new THREE.Group();
   root.name = 'blaze';
-  const mat = paintMaterial();
-  const shell = new THREE.Mesh(merge(parts), mat);
+  // Review v2 surface grunge: world-space UVs keep the tile real-world sized
+  // across every merged part; the map multiplies over the vertex colours.
+  const mat = paintMaterial(texture ? { map: grunge({ seed: 44, grain: 0.14, blotch: 0.18, rust: 0.10 }) } : {});
+  const shellGeo = merge(parts);
+  const shell = new THREE.Mesh(texture ? worldUV(shellGeo, 0.5) : shellGeo, mat);
   shell.name = 'shell';
   root.add(shell);
   // Wheels: tiny smooth front slicks outboard of the snout, MASSIVE squashed
