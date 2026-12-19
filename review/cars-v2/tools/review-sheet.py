@@ -6,13 +6,22 @@ render background and segments the car exactly like tools/bake-car-sprites.mjs
 (same background test, largest-component + satellite rule, box-filter down to
 SCALE x the game grid with coverage alpha, vertical flip so the nose points
 up), composites a soft ground shadow (light from the upper left), and lays
-four panels -- the ORIGINAL production colourway first, then three new
-multi-tone schemes -- into one labelled sheet per car per scale.
+three panels -- the ORIGINAL production colourway first, then two multi-tone
+schemes -- into one labelled sheet per car per scale.
+
+Scheme disposition (review verdict 2026-12-19): panel 1, the ORIGINAL restyle,
+is the player car; panels 2 and 3 become the AI-traffic colourways; the dark
+fourth scheme each car carried in v1 is dropped.
+
+Scales: 8 and 16 are the game-bake inspection rungs; 64 is the detail rung
+("what would a model depth of 64 look like") -- same geometry, 4x the pixels
+per grid cell, rendered from 4096 px sources.
 
 Production assets and js/car-sprites.js are never touched by this tool.
 
-Usage:  review-sheet.py [--scale 8|16|both] [--car comet ...] [--force]
-Env:    NODE_BIN (node binary), REVIEW_RENDER_SIZE (render px, default 1024)
+Usage:  review-sheet.py [--scale 8|16|64|both|all] [--car comet ...] [--force]
+Env:    NODE_BIN (node binary), REVIEW_RENDER_SIZE (render px override;
+        defaults 512 / 1024 / 4096 for scales 8 / 16 / 64)
 """
 import argparse
 import os
@@ -26,14 +35,17 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, '..', '..', '..'))
 NODE = os.environ.get('NODE_BIN', '/nix/store/5a8ysg1jnj8jmzzyfcfw7rvpvnp5rfpa-nodejs-24.15.0/bin/node')
 SKAP = os.path.expanduser('~/Documents/git/skap/bin/skap.js')
-RENDER = int(os.environ.get('REVIEW_RENDER_SIZE', '1024'))
+RENDER = os.environ.get('REVIEW_RENDER_SIZE')  # optional override for every scale
+RENDER_SIZES = {'8': 512, '16': 1024, '64': 4096}  # per-scale source px
 OUT_DIR = os.path.join(HERE, '..', 'renders')
 RAW_DIR = os.path.join(HERE, '..', 'renders', 'raw')
 SHEET_DIR = os.path.join(HERE, '..', 'sheets')
 
 # (scheme label, body, trim, accent). The ORIGINAL panel re-renders the review
 # model in the production colours with a neutral steel accent for the new
-# depth details; the three schemes below are the multi-tone proposals.
+# depth details -- that is the player car; the two schemes below become the
+# AI-traffic colourways (review verdict 2026-12-19; v1's dark fourth scheme
+# is dropped).
 #
 # BACKDROP-FAMILY RULE: the bake's key (b-r>=3 & g-r<=6 & r<90, see
 # background_mask) cannot tell a cool dark body from the blue-grey backdrop,
@@ -48,37 +60,31 @@ SCHEMES = {
         ('ORIGINAL', '#d43f2f', '#e8e2d4', '#8a8a8a'),
         ('Gunmetal', '#55524c', '#d8d8d8', '#b8b4ac'),
         ('Soot', '#2a2a2c', '#8a8a8a', '#6b6259'),
-        ('Noir', '#1d1b18', '#3f3d3a', '#8a6a4a'),
     ],
     'boulder': [
         ('ORIGINAL', '#c8a878', '#5d4030', '#8a8a8a'),
         ('Rust', '#8a4a2a', '#3d2a1e', '#b8b0a4'),
         ('Dust', '#b8a888', '#6b5a44', '#8a8a8a'),
-        ('Night haul', '#413d36', '#2d2a25', '#7a6a52'),
     ],
     'mosey': [
         ('ORIGINAL', '#3d5d6b', '#e8e2d4', '#8a8a8a'),
         ('Steel', '#72706a', '#d8d8d8', '#a29e96'),
         ('Moss', '#5d6b4a', '#c8c0a8', '#8a7a5a'),
-        ('Midnight', '#1e1c19', '#4c4944', '#7a6a52'),
     ],
     'ridge': [
         ('ORIGINAL', '#3d7a3d', '#5d4030', '#8a8a8a'),
         ('Pine', '#2a4a30', '#5d4030', '#8a8a8a'),
         ('Scout', '#6b6250', '#4a3a2a', '#b0a894'),
-        ('Night patrol', '#211f1b', '#34312c', '#6a5f4a'),
     ],
     'sparkle': [
         ('ORIGINAL', '#a05ce8', '#e8e2d4', '#8a8a8a'),
         ('Dusk', '#a88ac4', '#e8e0ee', '#9a8aa6'),
         ('Lilac dust', '#b8a8c8', '#e8e2d4', '#a89aae'),
-        ('Orchid night', '#26211f', '#a88ac4', '#8a6a4a'),
     ],
     'blaze': [
         ('ORIGINAL', '#e8641f', '#e8e2d4', '#8a8a8a'),
         ('Flare', '#f07828', '#e8e2d4', '#8a8a8a'),
         ('Soot', '#2a2a2c', '#8a8a8a', '#b8b0a4'),
-        ('Ember', '#8a2a1e', '#c8b8a4', '#d4641f'),
     ],
 }
 GRIDS = {'blaze': (11, 36)}  # half-width hot rod, same as the production bake
@@ -108,11 +114,11 @@ FONT_REG = '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf'
 FONT_MONO = '/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf'
 
 
-def render(car, scheme, body, trim, accent, out_png):
+def render(car, scheme, body, trim, accent, out_png, size):
     if os.path.exists(out_png):
         return
     cmd = [NODE, SKAP, 'render', f'review/cars-v2/{car}.asset.js',
-           '--views', 'top', '--size', str(RENDER), '--out', out_png,
+           '--views', 'top', '--size', str(size), '--out', out_png,
            '--set', f'body={body}', '--set', f'trim={trim}', '--set', f'accent={accent}']
     p = subprocess.run(cmd, cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     if p.returncode != 0:
@@ -216,19 +222,23 @@ def make_sheet(car, scale, force=False):
     os.makedirs(SHEET_DIR, exist_ok=True)
     gw, gh = GRIDS.get(car, (22, 36))
     gw, gh = gw * scale, gh * scale
+    size = int(RENDER) if RENDER else RENDER_SIZES[str(scale)]
     sprites = []
     for (name, body, trim, accent) in SCHEMES[car]:
         slug = name.lower().replace(' ', '')
-        raw = os.path.join(RAW_DIR, f'{car}-{slug}.png')
+        # 1024 px raws keep their v1 filename; any other source size gets a
+        # suffix so the cache never mixes resolutions.
+        raw = os.path.join(RAW_DIR, f'{car}-{slug}.png' if size == 1024 else f'{car}-{slug}-r{size}.png')
         png = os.path.join(OUT_DIR, f'{car}-{slug.lower().replace(" ", "")}-s{scale}.png')
         if not os.path.exists(raw) or force:
-            render(car, name, body, trim, accent, raw)
+            render(car, name, body, trim, accent, raw, size)
         if os.path.exists(png) and not force:
             sprites.append(np.asarray(Image.open(png), np.uint8))
         else:
             spr = sprite_from_png(raw, gw, gh)
             Image.fromarray(spr, 'RGBA').save(png)
             sprites.append(spr)
+    n = len(sprites)
     maxW = max(s.shape[1] for s in sprites)
     maxH = max(s.shape[0] for s in sprites)
     # Shadow room: the ground shadow is offset down-right and blurred, so the
@@ -241,8 +251,9 @@ def make_sheet(car, scale, force=False):
     pad, gap, labelH, titleH = 28, 20, 64, 74
     inner = max(14, shadowPad)
     panelW, panelH = maxW + 2 * inner, maxH + 2 * inner + labelH
-    sheetW = pad * 2 + panelW * 2 + gap
-    sheetH = pad + titleH + panelH * 2 + gap + pad
+    # One row: the player car first, then the two AI-traffic colourways.
+    sheetW = pad * 2 + panelW * n + gap * (n - 1)
+    sheetH = pad + titleH + panelH + pad
     sheet = Image.new('RGB', (sheetW, sheetH), (232, 228, 218))
     d = ImageDraw.Draw(sheet)
     titleFont = ImageFont.truetype(FONT_BOLD, 30)
@@ -266,8 +277,8 @@ def make_sheet(car, scale, force=False):
     d.line((pad, titleH + pad - 12, sheetW - pad, titleH + pad - 12), fill=(180, 176, 166), width=2)
 
     for idx, (spr, (name, body, trim, accent)) in enumerate(zip(sprites, SCHEMES[car])):
-        px = pad + (idx % 2) * (panelW + gap)
-        py = pad + titleH + (idx // 2) * (panelH + gap)
+        px = pad + idx * (panelW + gap)
+        py = pad + titleH
         d.rectangle((px, py, px + panelW - 1, py + panelH - 1), fill=(240, 236, 228), outline=(198, 194, 184))
         H, W = spr.shape[0], spr.shape[1]
         # Composite tile = sprite + shadow room down/right (light from the
@@ -296,7 +307,8 @@ def make_sheet(car, scale, force=False):
         # both shrink to fit the panel width (they overflowed at scale 8)
         avail = panelW - 12
         cy = py + panelH - labelH + 8
-        tag = f'{idx + 1} · {name.upper()}' if idx else f'1 · {name} (production colours)'
+        tag = (f'1 · {name} — player car' if idx == 0
+               else f'{idx + 1} · {name.upper()} — AI car')
         for tagSize in (20, 17, 14, 12, 11):
             tagFont = ImageFont.truetype(FONT_BOLD, tagSize)
             tw = d.textlength(tag, font=tagFont)
@@ -322,13 +334,14 @@ def make_sheet(car, scale, force=False):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--scale', default='both', choices=['8', '16', 'both'])
+    ap.add_argument('--scale', default='both', choices=['8', '16', '64', 'both', 'all'])
     ap.add_argument('--car', action='append', choices=sorted(SCHEMES))
     ap.add_argument('--force', action='store_true', help='re-render even if sprites exist')
     a = ap.parse_args()
     audit_schemes()
     cars = a.car or sorted(SCHEMES)
-    scales = [8, 16] if a.scale == 'both' else [int(a.scale)]
+    scales = {'8': [8], '16': [16], '64': [64],
+              'both': [8, 16], 'all': [8, 16, 64]}[a.scale]
     for car in cars:
         for scale in scales:
             make_sheet(car, scale, force=a.force)

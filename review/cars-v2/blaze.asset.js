@@ -1,22 +1,30 @@
-// Blaze — the flying orange hot rod: REVIEW v2 model (review/cars-v2/).
-// Vendored from assets/cars/blaze.asset.js (production, untouched) plus the
-// depth / multi-tone upgrades under review. Blaze is HALF WIDTH (11 px grid)
-// and builds its wheels by hand (squashed rear slicks), so it keeps that
-// construction and gets a narrower crown rim:
-//   - body / trim / accent colour params (one model renders every scheme)
-//   - bevelled body sections (rbox) + narrow rim shading on the tops (crown)
-//   - panel-gap seams, accent blower lid and exhaust tips
-//   - glinting chopped windscreen
-// The treaded rears/fronts and the REAR_SQUASH stance are production design
-// (user requests 2026-12-09/10) and stay exactly as they are.
+// Blaze — the flying orange hot rod: REVIEW v2 model, DRAGSTER rebuild.
+// Review verdict 2026-12-19: the half-width hot rod "didn't pass" — rebuilt
+// from the ground up as a dragster (user request: "make it look like a
+// dragster with the big back wheels that are each almost as wide as the car
+// body"). Production assets are untouched; this file is review-only.
+//
+// Silhouette (top-down, nose at +Z, HALF WIDTH: 11 px / 0.99 m grid):
+//   - a narrow dragster fuselage: pin-thin snout ahead of the front axle,
+//     cockpit pods, a raised exposed engine block behind the cockpit, then a
+//     tapering tail running between the slicks
+//   - tiny smooth front slicks outboard of the snout (no front fenders)
+//   - MASSIVE rear slicks: 1.16 m across and 0.46 m wide each — each wheel is
+//     almost as wide as the whole body (max body width 0.48 m) and together
+//     they span the full 0.99 m grid, the dragster stance the ask called for
+//   - blower scoop + accent lid on the nose, exposed headers hugging both
+//     flanks, trim spine, accent #8 on the tail deck
+// The half-width grid and the squashed-tyre construction stay: the squash
+// (REAR_SQUASH) keeps the tyre crowns under the 0.6 m body top so the body
+// wins the top-down overlap where a slick meets the fuselage.
 import * as THREE from 'three';
-import { S, Z, OUTLINE, WINDOW, HEADLIGHT, TAIL, TIRE, WHEEL_R, WHEEL_W, slab, rbox, merge, paintMaterial, wheelClip, treadTire, glyph, crown, gap, glint } from './lib/carkit.js';
+import { S, Z, OUTLINE, WINDOW, HEADLIGHT, TAIL, TIRE, WHEEL_R, WHEEL_W, slab, rbox, merge, paintMaterial, wheelClip, treadTire, tire, glyph, crown, gap, glint, exhaust } from './lib/carkit.js';
 
 export const asset = {
   format: 1,
   type: 'vehicle',
   name: 'Blaze',
-  tags: ['lightning-racer', 'car', 'hotrod', 'review-v2'],
+  tags: ['lightning-racer', 'car', 'dragster', 'review-v2'],
   budget: { triangles: 3000, materials: 2 },
 };
 
@@ -24,7 +32,7 @@ export const params = {
   body: { type: 'color', default: '#e8641f', label: 'Body' },
   trim: { type: 'color', default: '#e8e2d4', label: 'Trim' },
   accent: { type: 'color', default: '#8a8a8a', label: 'Accent' },
-  number: { type: 'boolean', default: true, label: 'Roof number' },
+  number: { type: 'boolean', default: true, label: 'Tail number' },
 };
 
 export default function build({ body, trim, accent, number = true }) {
@@ -36,57 +44,68 @@ export default function build({ body, trim, accent, number = true }) {
     push(x0, x1, z0, z1, y0, y1, c);
   };
 
-  // Sprite silhouette: HALF the racer family's footprint — 11 px across
-  // instead of 22 (user request 2026-12-09). Review v2: bevelled sections,
-  // narrow rim shading (the body is only 0.54-0.72 m wide).
+  // Fuselage sections: [z0 (tail side), z1 (nose side), outline half, body
+  // half]. A dragster beam — never wider than 0.24 m half (0.48 m) so the rear
+  // slicks (0.46 m wide) read as "almost as wide as the car body".
   const sections = [
-    [1.62, 1.35, 0.315, 0.27], // nose tip (sprite y 0..3)
-    [1.35, 0.99, 0.36, 0.315], // y 3..7
-    [0.99, -0.99, 0.405, 0.36], // widest (y 7..29)
-    [-0.99, -1.44, 0.315, 0.27], // tail (y 29..35; slab runs on to -1.62 for the taillights)
+    [1.62, 1.30, 0.135, 0.10],  // pin snout ahead of the front axle
+    [1.30, 0.55, 0.175, 0.14],  // snout / blower zone
+    [0.55, 0.05, 0.255, 0.21],  // cockpit pods
+    [0.05, -0.55, 0.285, 0.24], // engine bay (widest point of the body)
+    [-0.55, -1.30, 0.185, 0.15], // tail taper, running between the slicks
   ];
   for (const [z0, z1, half, bodyHalf] of sections) {
     push(-half, half, z1, z0, 0.2, 0.44, OUTLINE);
     parts.push(rbox(-bodyHalf, bodyHalf, 0.26, 0.6, z1, z0, 0.02, body));
-    crown(parts, -bodyHalf, bodyHalf, z1, z0, 0.6, body, { rim: 0.06 });
+    crown(parts, -bodyHalf, bodyHalf, z1, z0, 0.6, body, { rim: 0.05 });
   }
-  push(-0.315, 0.315, -1.35, -1.62, 0.2, 0.44, OUTLINE); // tail slab, behind the body
-  // no rear wing: the chopped hot rod tail ends at the slab
+  push(-0.15, 0.15, -1.30, -1.62, 0.2, 0.44, OUTLINE); // tail slab behind the taper
+  // no rear wing: a dragster tails clean between its slicks
 
-  // Panel-gap seams at the two section breaks (sized to the narrower side).
-  gap(parts, -0.315, 0.315, 0.99, 0.6);
-  gap(parts, -0.27, 0.27, -0.99, 0.6);
+  // Panel-gap seams at the section breaks.
+  gap(parts, -0.14, 0.14, 0.55, 0.6);
+  gap(parts, -0.21, 0.21, 0.05, 0.6);
+  gap(parts, -0.24, 0.24, -0.55, 0.6);
 
-  // Hood blower (sprite (4,5,3,4) + roller lid (4,4,3,2)): a dark slab punched
-  // through the hood with the lid poking forward of it. Review v2: accent lid.
-  push(-0.135, 0.135, 0.81, 1.17, 0.6, 0.72, OUTLINE);
-  push(-0.135, 0.135, 1.08, 1.26, 0.72, 0.78, accent);
+  // Blower scoop punched through the snout with the lid poking forward of it
+  // (the hot-rod blower, kept as the dragster's nose furniture).
+  push(-0.085, 0.085, 0.62, 0.95, 0.6, 0.74, OUTLINE);
+  push(-0.07, 0.07, 0.95, 1.12, 0.74, 0.80, accent);
 
-  // Long centre stripe, nose to tail (sprite (5,2,1,31)), then the #88 roof
-  // glyphs (sprite (2,16)/(6,16)); the `number` param suppresses them for
-  // prop renders
-  push(-0.045, 0.045, -1.35, 1.44, 0.6, 0.615, trim);
-  if (number) parts.push(...glyph('8', -3.5 * S, Z(16), 0.6, trim), ...glyph('8', 0.5 * S, Z(16), 0.6, trim));
+  // Exposed engine block above the beam behind the cockpit, valve covers in
+  // accent, so the top-down reads as machinery and not a plain hood.
+  push(-0.14, 0.14, -0.45, -0.05, 0.58, 0.72, '#333333');
+  both(0.05, 0.12, -0.42, -0.08, 0.72, 0.75, accent);
 
-  // Glass: one tiny chopped windscreen (sprite (3,11,5,3)) — no rear window,
-  // no side strips: the roof is a low slab and the body shows through.
-  // Review v2: glint strip on the glass.
-  push(-0.225, 0.225, 0.36, 0.63, 0.6, 0.64, WINDOW);
-  glint(parts, -0.225, 0.225, 0.36, 0.63, 0.64);
+  // Headers: chrome pipes hugging both flanks from the engine to the tail,
+  // accent tip caps at the rear exit (they ride outboard of the taper on
+  // purpose — dragster headers are exposed).
+  exhaust(parts, 0.19, -1.18, -0.12, 0.5, '#b8b8b8', accent);
 
-  // Side exhausts: chrome pipes running down both flanks (sprite (1,15,1,7) /
-  // (9,15,1,7)), flush with the outline rim. Review v2: accent tip caps at
-  // the rear exit.
-  both(0.36, 0.405, -0.36, 0.27, 0.34, 0.46, '#b8b8b8');
-  both(0.36, 0.405, -0.43, -0.36, 0.34, 0.47, accent);
+  // Trim spine nose to tail; the engine block covers its middle naturally.
+  push(-0.035, 0.035, 0.05, 1.55, 0.6, 0.615, trim);
+  push(-0.035, 0.035, -1.30, -0.45, 0.6, 0.615, trim);
+  // Accent #8 on the tail deck (the half-width beam is too narrow for the
+  // production pair of roof glyphs; one contrasting number reads as race
+  // furniture). `number` suppresses it for prop renders.
+  if (number) parts.push(...glyph('8', -1.5 * S, Z(25), 0.62, accent));
 
-  // Head and tail lights.
-  both(0.18, 0.27, 1.44, 1.53, 0.6, 0.62, HEADLIGHT);
-  both(0.18, 0.315, -1.62, -1.44, 0.44, 0.47, TAIL);
-  // Wing mirrors (sprite py 13..15) — carkit's mirrors() is 22-grid, so the
-  // half-width pair is inlined: flush with the outline rim, py 13..15
-  parts.push(slab(-0.45, -0.405, Z(15), Z(13), 0.46, 0.56, OUTLINE));
-  parts.push(slab(0.405, 0.45, Z(15), Z(13), 0.46, 0.56, OUTLINE));
+  // Open cockpit: a narrow glass slit with a glint strip — no roof, no rear
+  // window: the dragster is an open wheel car.
+  push(-0.11, 0.11, 0.28, 0.52, 0.6, 0.64, WINDOW);
+  glint(parts, -0.11, 0.11, 0.28, 0.52, 0.64);
+
+  // Front axle struts: the tiny front slicks sit outboard of the pin snout
+  // with a 0.075 m air gap, so a thin axle bar bridges snout-to-wheel in both
+  // 3D and the top-down projection (the bake keeps only connected components
+  // plus near satellites — detached front wheels would drop out).
+  both(0.10, 0.32, 1.27, 1.37, 0.10, 0.22, OUTLINE);
+
+  // Head and tail lights. The tail pair rides the exposed strip of tail slab
+  // BEHIND the slicks (slick rear edge z -1.53, slab runs to -1.62) so the
+  // 0.53 m tyre crowns never swallow it from above.
+  both(0.05, 0.10, 1.55, 1.62, 0.6, 0.62, HEADLIGHT);
+  both(0.06, 0.12, -1.62, -1.55, 0.44, 0.47, TAIL);
 
   const root = new THREE.Group();
   root.name = 'blaze';
@@ -94,20 +113,20 @@ export default function build({ body, trim, accent, number = true }) {
   const shell = new THREE.Mesh(merge(parts), mat);
   shell.name = 'shell';
   root.add(shell);
-  // Wheels (user request 2026-12-10): textured tread on all four, rears
-  // massively upsized, squashed in Y only so the body wins the top-down
-  // overlap. Built by hand rather than via carkit's wheels() — unchanged from
-  // production; group names match what wheelClip spins.
-  const REAR_SQUASH = 0.47; // crown 1.1655 * 0.47 = 0.55 m, under the 0.6 m body top
+  // Wheels: tiny smooth front slicks outboard of the snout, MASSIVE squashed
+  // rear slicks each 0.46 m wide — almost as wide as the 0.48 m body — spanning
+  // the full 0.99 m grid. Built by hand (group names match what wheelClip
+  // spins); the squash keeps the tyre crowns under the 0.6 m body top.
+  const REAR_SQUASH = 0.46; // crown 2 * 0.58 * 0.46 = 0.534 m, under the 0.6 m body top
   for (const [name, x, z, r, w, lugs, squash] of [
-    ['wheel-fl', -0.405, 0.99, WHEEL_R * 0.8, WHEEL_W * 0.8, 6, 1],
-    ['wheel-fr', 0.405, 0.99, WHEEL_R * 0.8, WHEEL_W * 0.8, 6, 1],
-    ['wheel-rl', -0.27, -0.81, WHEEL_R * 1.85, WHEEL_W * 2.5, 8, REAR_SQUASH],
-    ['wheel-rr', 0.27, -0.81, WHEEL_R * 1.85, WHEEL_W * 2.5, 8, REAR_SQUASH],
+    ['wheel-fl', -0.30, 1.32, 0.17, 0.10, 0, 1],
+    ['wheel-fr', 0.30, 1.32, 0.17, 0.10, 0, 1],
+    ['wheel-rl', -0.265, -0.95, 0.58, 0.46, 10, REAR_SQUASH],
+    ['wheel-rr', 0.265, -0.95, 0.58, 0.46, 10, REAR_SQUASH],
   ]) {
     const group = new THREE.Group();
     group.name = name;
-    const geo = treadTire(TIRE, r, w, lugs);
+    const geo = lugs ? treadTire(TIRE, r, w, lugs) : tire(TIRE, r, w, 12);
     if (squash !== 1) geo.scale(1, squash, 1);
     geo.computeBoundingBox();
     group.position.set(x, -geo.boundingBox.min.y, z); // the tyre's flat bottom rests on y = 0
