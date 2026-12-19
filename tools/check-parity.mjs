@@ -38,6 +38,11 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { runClientTrajectory, parseCourse, LADDER_COURSE } from './simharness.mjs';
 
+// Python interpreter for the parity scripts: every tools/*.py shebangs
+// python3, so that is the default; Windows names it python. Override with
+// $PYTHON if your environment exposes neither name on PATH.
+const PY = process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
+
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 // §15 Phase 1: courses are registered in assets/courses/courses.json;
 // --course <id> picks one, the default is the first manifest entry.
@@ -119,7 +124,7 @@ __g`;
 // tools/dump-course-state.py imports the real server.py (real Course parse)
 // and prints the course geometry it ended up using as one JSON object.
 function loadServer(courseId) {
-  const out = execFileSync('python', [path.join(ROOT, 'tools', 'dump-course-state.py'),
+  const out = execFileSync(PY, [path.join(ROOT, 'tools', 'dump-course-state.py'),
     '--course', courseId], {
     cwd: ROOT, encoding: 'utf8', timeout: 60000,
   });
@@ -615,7 +620,7 @@ async function trajectoryParity() {
       geometry: run.geometry, roster: run.roster, frames: run.frames,
       sets: run.sets, warps: run.warps, seats: TRAJ_SEATS, ticks: TRAJ_TICKS,
     };
-    const out = execFileSync('python', [path.join(ROOT, 'tools', 'sim.py')],
+    const out = execFileSync(PY, [path.join(ROOT, 'tools', 'sim.py')],
       { input: JSON.stringify(input), maxBuffer: 128 * 1024 * 1024 });
     sim = JSON.parse(out.toString());
   } catch (err) {

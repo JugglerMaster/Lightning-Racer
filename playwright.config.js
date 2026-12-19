@@ -6,6 +6,10 @@
 // window.dustValley — see tests/smoke.spec.js and TOOLING.md.
 const { defineConfig } = require('@playwright/test');
 
+// Python interpreter: server.py shebangs python3; Windows names it python.
+// Override with $PYTHON if neither name is on PATH.
+const PY = process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
+
 module.exports = defineConfig({
   testDir: './tests',
   timeout: 60000,
@@ -30,7 +34,7 @@ module.exports = defineConfig({
   webServer: {
     // --dev enables the aidev probe hook the fuel probe uses to fast-forward
     // AI fuel (see tests/fuel-probe.spec.js + server.py handle_aidev)
-    command: 'python server.py --port 8124 --dev',
+    command: `${PY} server.py --port 8124 --dev`,
     url: 'http://127.0.0.1:8124/',
     // DUSTVALLEY_FORCE_CANVAS makes server.py inject window.FORCE_CANVAS
     // into the served page: headless SwiftShader renders Phaser's WebGL at

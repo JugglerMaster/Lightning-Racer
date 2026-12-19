@@ -28,6 +28,10 @@ const fsp = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 
+// Python interpreter: tools/*.py shebang python3; Windows names it python.
+// Override with $PYTHON if neither name is on PATH.
+const PY = process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
+
 const REPO = path.resolve(__dirname, '..');
 test.setTimeout(300_000);
 
@@ -58,7 +62,7 @@ function cleanEnv(extra = {}) {
 
 function spawnServer(port, extraEnv = {}) {
   const env = cleanEnv(extraEnv);
-  const child = spawn('python', ['server.py', '--port', String(port)], {
+  const child = spawn(PY, ['server.py', '--port', String(port)], {
     cwd: REPO, env, stdio: ['ignore', 'pipe', 'pipe'],
   });
   const state = { child, port, stdout: '', stderr: '', exit: null,

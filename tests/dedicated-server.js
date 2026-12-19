@@ -15,6 +15,10 @@
 const { spawn } = require('child_process');
 const path = require('path');
 
+// Python interpreter: tools/*.py shebang python3; Windows names it python.
+// Override with $PYTHON if neither name is on PATH.
+const PY = process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
+
 const ROOT = path.join(__dirname, '..');
 const MARKER = '<title>Dust Valley</title>';
 
@@ -40,7 +44,7 @@ async function startDedicatedServer(port, env) {
   if (await isDustValley(port)) {
     return { base: `http://127.0.0.1:${port}`, proc: null };
   }
-  const proc = spawn('python', ['server.py', '--port', String(port)], {
+  const proc = spawn(PY, ['server.py', '--port', String(port)], {
     cwd: ROOT,
     stdio: 'ignore',
     windowsHide: true,
