@@ -1014,6 +1014,31 @@ function updateFountainMenu(scene, local, dt, hud) {
   renderFountainStrip(scene, local, hud);
 }
 
+// §54 one-touch service: consume the SERVICE press for this seat (PLAN.md
+// §54 Consumption — per seat, every frame). Runs for online and offline seats
+// alike: online, the press would otherwise ride the queue until sendInput
+// drains it wholesale and the server ignores the unknown action. Kid / assist
+// mode queues the errand request (a request made during stage/countdown waits
+// for GO — staging seats bypass DustAutopilot.update); manual mode leaves the
+// button inert with a hint to the CONTROLS panel's AI-driver row. The note
+// fires here, on request (§54 Feedback).
+function handleServicePress(scene, local) {
+  const inp = local.input;
+  if (!inp || !inp.pressed('service')) return;
+  if (!window.DustAutopilot || !DustAutopilot.requestService) return;
+  const mode = window.DustHandling ? DustHandling.mode(local.seat) : 'manual';
+  if (mode === 'manual') {
+    if (scene.showPopup) {
+      scene.showPopup('SERVICE NEEDS AN AI DRIVER — SET IT IN CONTROLS', local.seat);
+    }
+    return;
+  }
+  if (!DustAutopilot.requestService(local.seat)) return; // one pending per seat
+  const note = DustAutopilot.serviceNoteText
+    ? DustAutopilot.serviceNoteText(local) : null;
+  if (note && scene.showPopup) scene.showPopup(note, local.seat);
+}
+
 function handleInteractions(scene, local, dt) {
   const player = local.player;
   const inp = local.input;
@@ -3342,6 +3367,10 @@ class DustValleyScene extends Phaser.Scene {
       // back (they'd be dead weight fighting the snapshot render).
       if (!this.multiplayer) updateGustWind(this, dt);
       for (const local of this.locals) {
+        // §54 one-touch service: SERVICE press polled per seat every frame,
+        // online and offline alike — before the staging/autopilot branch so a
+        // request made during stage/countdown queues and waits for GO
+        handleServicePress(this, local);
         // Offline seats never join (§50), so local.net exists but is not
         // joined — the guard must test joined or offline free-roam loses
         // its physics entirely (collision probes caught this)
@@ -3401,6 +3430,10 @@ class DustValleyScene extends Phaser.Scene {
     for (const local of this.locals) {
       if (local.net && local.net.sendInput) local.net.sendInput(local);
     }
+
+    // §54: dim each seat's SERVICE touch button while its errand is pending
+    // or running (js/touch.js syncServiceState; no-op when the touch UI is off)
+    if (window.DustTouch && DustTouch.syncServiceState) DustTouch.syncServiceState();
 
     // Presentation, once per frame: these read sim state and drive
     // visuals/audio; the beep tracker diffs server rows and the HUD only

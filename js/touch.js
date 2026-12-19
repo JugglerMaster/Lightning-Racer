@@ -671,7 +671,7 @@ const DustTouch = (() => {
     for (const el of ui.querySelectorAll('[data-touch]')) {
       const action = el.getAttribute('data-touch');
       if (action === 'stick') bindStick(el);
-      else if (action === 'pause') bindTap(el, action);
+      else if (action === 'pause' || action === 'service') bindTap(el, action);
       else if (action === 'cycle') bindCycle(el);
       else if (action === 'move') bindMove(el);
       else if (action === 'reset') bindReset(el);
@@ -708,8 +708,26 @@ const DustTouch = (() => {
     init();
   }
 
+  // §54 SERVICE: dim every seat's SERVICE button while that seat's errand is
+  // in flight (a pending request waiting for GO, or an active ai.svc queue) —
+  // a second tap would be a no-op anyway, so make it visibly inert. Called
+  // once per frame from main.js.
+  function syncServiceState() {
+    const ui = uiEl();
+    if (!ui) return;
+    const s = scene();
+    for (const btn of ui.querySelectorAll('[data-touch="service"]')) {
+      const seat = seatOf(btn);
+      const local = s && s.locals ? s.locals[seat] : null;
+      const running = !!(local && local.ai && local.ai.svc && local.ai.svc.length);
+      const pending = !!(window.DustAutopilot && DustAutopilot.servicePending
+        && DustAutopilot.servicePending(seat));
+      btn.classList.toggle('busy', running || pending);
+    }
+  }
+
   return {
-    enabled, refresh, clearAll, syncCycleLabel,
+    enabled, refresh, clearAll, syncCycleLabel, syncServiceState,
     isEditing: () => editing,
     layout: () => layout,
     // gamepad.js's RB cycle path (§29): shop gating + refusal hint live here

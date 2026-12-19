@@ -220,8 +220,9 @@ for (const d of DEVICES) {
     await joinWithTouchOn(page);
     const { vw, vh, boxes } = await measure(page);
     // §18: the six car buttons collapsed into one CYCLE — the visible set is
-    // cycle + move + interact + handbrake + pause + stick + ability + boost
-    expect(boxes.length, 'touch controls measured').toBe(8);
+    // cycle + service (§54) + move + interact + handbrake + pause + stick +
+    // ability + boost
+    expect(boxes.length, 'touch controls measured').toBe(9);
     expect(
       boxes.some((b) => b.id === 'tcCycle'),
       'the CYCLE button is in the measured set',
@@ -462,13 +463,13 @@ for (const d of [
       null, { timeout: 5000 },
     );
     const { vw, vh, boxes } = await measure(page);
-    // seat 1's eight + seat 2's six (its row has no MOVE / II — those are
-    // seat 0's; RESET only exists in edit mode)
-    expect(boxes.length, 'both clusters measured').toBe(14);
+    // seat 1's nine + seat 2's seven (§54 added each seat's SERVICE; its row
+    // has no MOVE / II — those are seat 0's; RESET only exists in edit mode)
+    expect(boxes.length, 'both clusters measured').toBe(16);
     for (const id of ['tcCycle2', 'tcStick2']) {
       expect(boxes.some((b) => b.id === id), `${id} is visible in 2P`).toBe(true);
     }
-    expect(boxes.filter((b) => b.seat === 1).length, 'seat 2 owns six controls').toBe(6);
+    expect(boxes.filter((b) => b.seat === 1).length, 'seat 2 owns seven controls').toBe(7);
 
     const off = boxes.filter(
       (b) => b.x < 0 || b.y < 0 || b.right > vw || b.bottom > vh,

@@ -18,6 +18,7 @@ const KEYBOARD_ACTIONS = [
   { action: 'interact',    label: 'Interact',        code: 'KeyE',      group: 'World & Cars' },
   { action: 'interactAlt', label: 'Interact (alt)',  code: 'Numpad0',   group: 'World & Cars' },
   { action: 'ability',     label: 'Car Ability',     code: 'KeyF',      group: 'World & Cars' },
+  { action: 'service',     label: 'Service (auto-drive to shop)', code: 'KeyG', group: 'World & Cars' },
   { action: 'car1',        label: 'Car 1',           code: 'Digit1',    group: 'World & Cars' },
   { action: 'car2',        label: 'Car 2',           code: 'Digit2',    group: 'World & Cars' },
   { action: 'car3',        label: 'Car 3',           code: 'Digit3',    group: 'World & Cars' },
@@ -34,6 +35,7 @@ const SEAT_2_BINDS = {
   boost: 'KeyQ', handbrake: 'KeyC',
   interact: 'KeyF', interactAlt: 'KeyR',
   ability: 'KeyG',
+  service: 'KeyV',
 };
 
 const BIND_STORAGE_KEY = 'dustValleyBinds';

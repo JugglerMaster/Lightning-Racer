@@ -55,6 +55,37 @@ const AI_FUEL_TRIGGER = 0.22;   // head to the pump below this fuel
 const AI_DMG_TRIGGER = 0.30;    // head to the garage above this damage
 const AI_ARRIVE = 80;           // waypoint arrival radius
 
+// §54 one-touch service errand tuning (see PLAN.md §54)
+const AI_SVC_LATCH = 34;        // kid-mode stop latch: approach distance that
+                                // commits to the stop sequence
+const AI_SVC_STOP_V = 1;        // latch phase 1: brake/handbrake until below
+                                // this speed, then hold interact
+const AI_SVC_REBRAKE_V = 10;    // latch phase 2 hysteresis: moving faster than
+                                // this again re-arms the brake
+const AI_SVC_OVERSHOOT = 60;    // latched and farther than this from the stop
+                                // = overshoot: back out once, a second one
+                                // declares the leg blocked
+const AI_SVC_STANDOFF = 150;    // px back along the approach axis to wait when
+                                // the bay is occupied (mirrors the server AI's
+                                // AI_QUEUE_STANDOFF)
+const AI_SVC_BLOCK_T = 8;       // s without >1 px of progress toward the stop:
+                                // the approach leg is blocked
+const AI_SVC_RETRY_T = 6;       // s to hold at the standoff before retrying
+const AI_SVC_GIVEUP_T = 30;     // still blocked after this: give up (patrol +
+                                // busy note); the thresholds re-trigger later
+const AI_SVC_NOREV_V = 15;      // forward speed below which a negative throttle
+                                 // is reverse thrust in the sim (tools/sim.py
+                                 // brake/reverse branch) — the service-stop brake
+                                 // commands must never be issued below it
+const AI_SVC_BAY_R = 50;        // px around a service stop within which another
+                                 // car occupies the bay (the pump radius fits
+                                 // one car — a second one has to wait)
+
+// §54 one-touch service: pending SERVICE requests, seat → {t}. Module-level,
+// deliberately OUTSIDE local.ai — an admin teleport nulls local.ai (the probe
+// harness does it on every placement) and must not eat a queued request.
+const servicePending = new Map();
+
 function aiWrap(a) {
   while (a > Math.PI) a -= Math.PI * 2;
   while (a < -Math.PI) a += Math.PI * 2;
@@ -90,6 +121,79 @@ function aiNearestRoad(x, y) {
   return best;
 }
 
+// §54: brake command for the service-stop sequence that never reverse-thrusts.
+// The sim turns a negative throttle into reverse thrust once the forward speed
+// drops below ~15 px/s (tools/sim.py brake/reverse branch), so a car braking
+// toward a stop from a crawl flips into reverse and accelerates away from the
+// bay (the 2026-12-18 orbit: a car latched at the pump braked through 15 px/s,
+// reversed to 148 px/s, tripped the stuck recovery and looped the driveway
+// forever). Below the threshold the brake becomes coast + handbrake; the
+// engine-brake pull (|fwd| < 28.6 at throttle 0, sim.py) finishes the stop.
+function aiSvcBrake(fwd, speed) {
+  return fwd > AI_SVC_NOREV_V
+    ? { throttle: -0.4, steer: 0, handbrake: speed < 6, interact: false }
+    : { throttle: 0, steer: 0, handbrake: true, interact: false };
+}
+
+// §54: is another car within AI_SVC_BAY_R of a service stop — the bay is
+// occupied? Checked explicitly because the blocked-progress detector can
+// never fire under the collision model: car-vs-car contact is position-based
+// MTV with no momentum (collide_cars / collide_locals in tools/sim.py), so a
+// requester snowplows a stalled occupant aside and refuels alongside (the
+// refuel gate is pure distance). Two sources, mirroring the collision scan:
+// (i) the other seats of this page (split-screen locals), (ii) remote-player
+// proxies — phasing cars (silk / flight / ramp-airborne) pass through and
+// never count. Parked cars are deliberately ignored: the MECH stop sits
+// inside the showroom gap between the parked row.
+function aiBayOtherCar(scene, local, stop) {
+  for (const l of scene.locals || []) {
+    if (l === local || !l.player || !l.player.container) continue;
+    const c = l.player.container;
+    if (aiDist(c.x, c.y, stop.x, stop.y) < AI_SVC_BAY_R) return true;
+  }
+  if (scene.remotes) {
+    for (const rp of scene.remotes.playerBoxes()) {
+      if (rp.phasing) continue;
+      if (aiDist(rp.x, rp.y, stop.x, stop.y) < AI_SVC_BAY_R) return true;
+    }
+  }
+  return false;
+}
+
+// §54: form the occupied-bay standoff — the wait post 150 px back along the
+// approach axis (the direction from the stop to the car, or straight back
+// along the heading when the car is essentially on the stop), arm the retry
+// window and drop any lane-pass commitment.
+function aiFormSvcStand(ai, stop, x, y, heading) {
+  const d = aiDist(x, y, stop.x, stop.y);
+  const ux = d > 20 ? (x - stop.x) / d : -Math.sin(heading);
+  const uy = d > 20 ? (y - stop.y) / d : Math.cos(heading);
+  ai.svcStand = {
+    x: stop.x + ux * AI_SVC_STANDOFF, y: stop.y + uy * AI_SVC_STANDOFF,
+  };
+  ai.svcRetryT = AI_SVC_RETRY_T;
+  ai.svcHeld = false;
+  ai.passT = 0;
+}
+
+// §54: reset the per-stop latch / overshoot / bay-wait state — called when a
+// stop completes, when the leg is (re)dispatched, or when the errand is given
+// up. The queue itself (ai.svc) is cleared separately, only on completion or
+// give-up: the tow hand-off depends on it surviving.
+function aiResetSvcStop(ai) {
+  ai.svcPhase = 0;
+  ai.svcOvershoot = 0;
+  // Infinity, not 0: the progress check below reads `d < svcBestD - 1`, and a
+  // 0 best would never admit a first reading — the watchdog would time every
+  // approach instead of only the blocked ones
+  ai.svcBestD = Infinity;
+  ai.svcNoProg = 0;
+  ai.svcBlockT = 0;
+  ai.svcRetryT = 0;
+  ai.svcStand = null;
+  ai.svcHeld = false;
+}
+
 function aiFreshState(local) {
   const p = local.player;
   return {
@@ -107,6 +211,10 @@ function aiFreshState(local) {
     reverse: 0,
     towFrom: null,
     towWait: 0,
+    // tow-mode residue nudge (see the 'tow' case): seconds left of the
+    // current throttle pulse and seconds until the next one may start
+    towNudgeT: 0,
+    towNudgeP: 0,
     // backing out of a tight spot (post-service U-turn or a wedged stuck):
     // seconds left of the straight reverse + where we started from
     backout: 0,
@@ -118,6 +226,23 @@ function aiFreshState(local) {
     // per proxy key ('p:'+id / 'd:'+index) and last frame's positions
     vehV: new Map(),
     prevVeh: new Map(),
+    // §54 one-touch service errand: queue of service legs still to run
+    // ('mech'/'gas', filtered against the stops the course carries), the
+    // stop-latch phase, the overshoot count and the occupied-bay wait state
+    // (see aiResetSvcStop). Cleared only on completion or give-up — the tow
+    // hand-off keeps the queue.
+    svc: null,
+    svcPhase: 0,
+    svcOvershoot: 0,
+    // see aiResetSvcStop — the first approach reading must always set the best
+    svcBestD: Infinity,
+    svcNoProg: 0,
+    svcBlockT: 0,
+    svcRetryT: 0,
+    svcStand: null,
+    // occupied-bay wait: the car has captured the standoff post and is
+    // holding it (handbrake) until the retry window is up
+    svcHeld: false,
   };
 }
 
@@ -349,6 +474,35 @@ const DustAutopilot = {
     return m === 'kid' || m === 'assist';
   },
 
+  // §54: queue a SERVICE request for this seat — one per seat, a second tap
+  // while one is pending is a no-op. Consumption lives in update(): it waits
+  // for GO during stage/countdown (staging bypasses update entirely) and for
+  // the tow when the tank is empty.
+  requestService(seat) {
+    if (servicePending.has(seat)) return false;
+    servicePending.set(seat, { t: performance.now() });
+    return true;
+  },
+
+  // §54: is a SERVICE request waiting for this seat? (touch SERVICE dims
+  // while pending or running — js/touch.js syncServiceState)
+  servicePending(seat) {
+    return servicePending.has(seat);
+  },
+
+  // §54 Feedback: the one-line note shown when a SERVICE tap is accepted —
+  // the shop trip when the car is damaged and the course carries a shop, the
+  // pump trip otherwise. null when the course carries neither stop (the
+  // errand can never start; the tap is dropped silently at consumption)
+  serviceNoteText(local) {
+    const shop = !!AI_GRAPH.serviceNode('repair');
+    const pump = !!AI_GRAPH.serviceNode('refuel');
+    if (!shop && !pump) return null;
+    const car = local && local.roster ? local.roster[local.current] : null;
+    return (car && car.damage > AI_DMG_TRIGGER && shop)
+      ? 'ON OUR WAY TO THE SHOP' : 'HEADING TO THE PUMP';
+  },
+
   update(scene, local, dt) {
     const p = local.player;
     const car = local.roster[local.current];
@@ -379,6 +533,10 @@ const DustAutopilot = {
       ai.backoutFrom = null;
       ai.passDir = 0;
       ai.passT = 0;
+      // §54: the latch / overshoot / bay-wait state is position-bound and
+      // resets with the teleport — but ai.svc survives it (the errand queue
+      // is the request, not the position; the tow hand-off depends on it)
+      aiResetSvcStop(ai);
       if (ai.goal) Object.assign(ai, aiBuildRoute(x, y, ai.goal));
     }
     ai.lastX = x;
@@ -388,6 +546,10 @@ const DustAutopilot = {
     // assistant driver: the AI steers (and holds interact at service stops)
     // but the player keeps gas, brakes, handbrake and boost
     const assist = !!(window.DustHandling && DustHandling.assist(local.seat));
+    // §54: the stop latch (brake-to-standstill + interact hysteresis) only
+    // arms in kid mode — in assist mode the player owns the pedals and the
+    // sim's speed <= 45 pump gate keeps the fill correct while they brake
+    const kid = !!(window.DustHandling && DustHandling.kid(local.seat));
 
     // services are optional per course: a missing pump / shop reads as
     // Infinity so its errand never triggers instead of crashing the loop
@@ -442,11 +604,53 @@ const DustAutopilot = {
         ai.mode = 'tow';
         ai.towFrom = { x, y };
         ai.towWait = 0;
+        ai.towNudgeT = 0;
+        ai.towNudgeP = 0;
       }
     }
 
-    // ---- goal picking (only while mobile)
-    if (ai.mode === 'patrol' || ai.mode === 'transit') {
+    // ---- §54 one-touch service: consume a pending SERVICE press ----
+    // Resolution order (the goal picker below must not pre-empt it):
+    // mid-errand → the tap adds nothing (drop); fuel <= 0 → wait (the tow
+    // owns the car); a threshold-driven service trip → drop; patrol → start
+    // the errand. Staging seats never reach here at all (main.js runs
+    // updateStagingAI instead), so a request made during stage/countdown
+    // simply waits for GO.
+    if (servicePending.has(local.seat)) {
+      if (ai.svc && ai.svc.length) {
+        // already mid-errand — the car is on its way; a second tap is a no-op
+        servicePending.delete(local.seat);
+      } else if (car.fuel > 0 && ai.mode === 'patrol') {
+        // mobile: start the errand. Legs are filtered against the stops the
+        // course actually carries (a pump-only course runs ['gas'], never a
+        // route to a MECH that doesn't exist); if no leg survives the request
+        // is dropped silently — there is nothing to drive to.
+        const legs = [];
+        if (car.damage > AI_DMG_TRIGGER && AI_GRAPH.serviceNode('repair')) legs.push('mech');
+        if (AI_GRAPH.serviceNode('refuel')) legs.push('gas');
+        servicePending.delete(local.seat);
+        if (legs.length) {
+          ai.svc = legs;
+          aiResetSvcStop(ai);
+          const stop = AI_GRAPH.serviceNode(legs[0] === 'mech' ? 'repair' : 'refuel');
+          ai.mode = 'transit';
+          ai.goal = stop.name;
+          Object.assign(ai, aiBuildRoute(x, y, stop.name));
+          // no note here — the request-time note already fired in main.js
+          // (PLAN.md §54 Feedback: "a one-line note on request")
+        }
+      } else if (ai.mode === 'refuel' || ai.mode === 'repair'
+          || ai.mode === 'transit' || ai.mode === 'tow') {
+        // a threshold-driven service trip (or the tow): the tap adds nothing
+        servicePending.delete(local.seat);
+      }
+      // fuel <= 0 in patrol (a course with no pump): the request waits — the
+      // car is not mobile and nothing else can take over
+    }
+
+    // ---- goal picking (only while mobile; §54: an active errand owns the
+    // route — the picker must not reroute mid-queue)
+    if ((ai.mode === 'patrol' || ai.mode === 'transit') && !(ai.svc && ai.svc.length)) {
       // service stops come from the road graph; a map without a pump /
       // garage simply never triggers that errand
       const gasStop = AI_GRAPH.serviceNode('refuel');
@@ -510,8 +714,34 @@ const DustAutopilot = {
           ai.towWait = 0;
           ai.towFrom = { x, y };
         }
+        // Fuel-residue breaker: the online fuel mirror is rounded to 2 dp
+        // (the server's public() row, applied in remote.js), so the client
+        // can read fuel 0 while the server still holds a sub-cent residue
+        // (0.001) — and a stopped car burns nothing (the sim only burns on
+        // throttle != 0 or speed > 25), so the server's tow (fuel <= 0)
+        // never fires. Observed 2026-12-19: parked against the west wall,
+        // interact held, server towTimer frozen at 0 with fuel 0.001. While
+        // stopped, pulse the throttle in reverse: the burn scales with
+        // |throttle|, so the residue is gone within a couple of pulses, and
+        // once the server flips to noFuel the car is physically pinned (no
+        // thrust, fwd zeroed below 5 px/s) so it can't creep off. The pulse
+        // is inert when fuel really is 0 (no burn, no thrust — the tow
+        // fires as usual), and interact stays held except while the car is
+        // actually moving, so the server's 2 s tow hold resumes the moment
+        // it settles.
+        ai.towNudgeT -= dt;
+        ai.towNudgeP -= dt;
+        if (speed < 8 && ai.towNudgeP <= 0) {
+          ai.towNudgeT = 0.3; // pulse: short reverse burn, not a brake
+          ai.towNudgeP = 1.5; // period between pulses
+        }
+        // the brake must not cross into reverse thrust near standstill —
+        // see aiSvcBrake (the tow would never fire and the car would
+        // accelerate backwards off the pump)
+        const fwd = p.vx * Math.sin(p.heading) - p.vy * Math.cos(p.heading);
         cmd = {
-          throttle: speed > 6 ? -0.4 : 0,
+          throttle: ai.towNudgeT > 0 ? -1
+            : (speed > 6 && fwd > AI_SVC_NOREV_V ? -0.4 : 0),
           steer: 0,
           handbrake: speed > 80, // stop dead before overshooting into something
           interact: speed < 8,
@@ -532,41 +762,211 @@ const DustAutopilot = {
         }
         const done = ai.mode === 'refuel' ? car.fuel >= 0.999 : car.damage <= 0.004;
         if (done) {
-          ai.mode = 'patrol';
-          // rejoin at the loop node nearest the bay — with the loop graph
-          // that is the driveway mouth itself, already in the traffic
-          // direction (an old 4-corner ring made the nearest corner face
-          // against traffic)
-          ai.ringIdx = AI_GRAPH.nearestIdx(x, y);
-          ai.route = null;
+          // §54 errand queue: pop the completed leg only when it matches the
+          // queue head — the tow's in-place refuel must not pop 'gas' out of
+          // a surviving ['mech','gas'] (head 'mech' ≠ leg 'gas', so the queue
+          // continues to MECH after the fill). A queued next leg routes the
+          // car there; an empty queue ends the errand and rejoins the loop.
+          const leg = ai.mode === 'refuel' ? 'gas' : 'mech';
+          let nextLeg = null;
+          if (ai.svc && ai.svc.length && ai.svc[0] === leg) {
+            ai.svc.shift();
+            if (ai.svc.length) nextLeg = ai.svc[0];
+          }
+          if (!ai.svc || !ai.svc.length) ai.svc = null;
+          aiResetSvcStop(ai);
+          const nextStop = nextLeg
+            ? AI_GRAPH.serviceNode(nextLeg === 'mech' ? 'repair' : 'refuel') : null;
+          if (nextStop) {
+            // the errand continues: route to the next queued leg
+            ai.mode = 'transit';
+            ai.goal = nextStop.name;
+            Object.assign(ai, aiBuildRoute(x, y, nextStop.name));
+          } else {
+            // errand over (or no queue): rejoin at the loop node nearest the
+            // bay — with the loop graph that is the driveway mouth itself,
+            // already in the traffic direction (an old 4-corner ring made the
+            // nearest corner face against traffic)
+            ai.mode = 'patrol';
+            ai.ringIdx = AI_GRAPH.nearestIdx(x, y);
+            ai.route = null;
+          }
           // The garage exception: the stop sits inside the showroom gap
-          // between parked cars, so facing INTO it means the next loop node
-          // is behind — and a U-turn inside a 100 px gap wedges the car
-          // against the parked row (confirmed 2026-12-10: freshly repaired,
-          // stuck in the gap, fuel draining at 40%). Back straight out past
-          // the row first; out in the open let patrol steer the turn.
-          const node0 = AI_GRAPH.nodes[ai.ringIdx % AI_GRAPH.nodes.length];
-          const wantA = Math.atan2(node0.x - x, -(node0.y - y));
-          if (tightCap < 999 && Math.abs(aiWrap(wantA - p.heading)) > 1.9) {
-            ai.backout = 2.8;
-            ai.backoutFrom = { x, y };
+          // between parked cars, so facing INTO it means the next target is
+          // behind — and a U-turn inside a 100 px gap wedges the car against
+          // the parked row (confirmed 2026-12-10: freshly repaired, stuck in
+          // the gap, fuel draining at 40%). Back straight out past the row
+          // first; out in the open let the drive steer the turn.
+          const node0 = nextStop
+            ? (ai.route && ai.route.length ? ai.route[0] : null)
+            : AI_GRAPH.nodes[ai.ringIdx % AI_GRAPH.nodes.length];
+          if (node0) {
+            const wantA = Math.atan2(node0.x - x, -(node0.y - y));
+            if (tightCap < 999 && Math.abs(aiWrap(wantA - p.heading)) > 1.9) {
+              ai.backout = 2.8;
+              ai.backoutFrom = { x, y };
+            }
           }
           cmd = { throttle: 0, steer: 0, handbrake: false, interact: false };
           break;
         }
         const d = aiDist(x, y, stop.x, stop.y);
-        if (d < 34) {
-          // final approach: coast to a complete stop, then hold interact.
-          // (creeping at a fixed speed cap oscillates around the stop point
-          // and never drops below the interact speed threshold)
-          cmd = speed > 5
-            ? { throttle: -0.4, steer: 0, handbrake: false, interact: false }
-            : { throttle: 0, steer: 0, handbrake: false, interact: true };
+        // signed forward speed — the reverse-thrust guard below reads it
+        const fwd = p.vx * Math.sin(p.heading) - p.vy * Math.cos(p.heading);
+
+        // §54 explicit occupancy check: another car within AI_SVC_BAY_R of
+        // the stop → wait at the standoff post and retry. The blocked
+        // detector below can never catch this case (the collision model has
+        // no momentum — see aiBayOtherCar), so occupancy is checked
+        // directly. Phase 2 is excluded: the bay is in use by this car, it
+        // is holding interact at the stop.
+        if (!ai.svcStand && ai.svcPhase !== 2
+            && aiBayOtherCar(scene, local, stop)) {
+          aiFormSvcStand(ai, stop, x, y, p.heading);
+        }
+
+        // §54 occupied-bay wait: the 64 px pump radius fits one car — a
+        // stalled occupant means this car wedges on it, the stuck-recovery
+        // backs out, and the re-approach wedges again (the 2026-12-10
+        // showroom wedge loop). Blocked detection: no >1 px of progress
+        // toward the stop for AI_SVC_BLOCK_T seconds → wait at
+        // AI_SVC_STANDOFF back along the approach axis and retry; still
+        // blocked after AI_SVC_GIVEUP_T → give up (patrol + busy note). The
+        // fuel/damage threshold re-triggers the errand later. Progress is
+        // tracked in phases 0 AND 1 — an occupant can hold the car in the
+        // brake/re-approach loop just outside the 34 px latch forever.
+        // Phase 2 (holding interact at the stop) is excluded: the slow
+        // service rate must not trip the watchdog mid-fill.
+        if (!ai.svcStand && ai.svcPhase !== 2 && ai.backout <= 0) {
+          if (d < ai.svcBestD - 1) {
+            ai.svcBestD = d;
+            ai.svcNoProg = 0;
+          } else {
+            ai.svcNoProg += dt;
+          }
+          if (ai.svcNoProg > AI_SVC_BLOCK_T) {
+            aiFormSvcStand(ai, stop, x, y, p.heading);
+          }
+        }
+        if (ai.svcStand) {
+          ai.svcBlockT += dt;
+          const ds = aiDist(x, y, ai.svcStand.x, ai.svcStand.y);
+          if (ai.svcBlockT > AI_SVC_GIVEUP_T) {
+            // give up: drop the whole errand (queue included) and patrol; the
+            // fuel/damage threshold re-triggers a fresh trip later
+            const busy = ai.mode === 'refuel' ? 'PUMP IS BUSY' : 'GARAGE IS BUSY';
+            ai.svc = null;
+            aiResetSvcStop(ai);
+            ai.mode = 'patrol';
+            ai.ringIdx = AI_GRAPH.nearestIdx(x, y);
+            ai.route = null;
+            if (scene.showPopup) scene.showPopup(busy, local.seat);
+            cmd = { throttle: 0, steer: 0, handbrake: false, interact: false };
+            break;
+          }
+          if (ds <= 20) {
+            // inside the capture band: brake to a stop, then capture and hold
+            // (handbrake). The approach creeps at ~22 px/s — aiDrive's cruise
+            // would carry the car straight THROUGH the 20 px band (it only
+            // holds above target*1.25, never below), and the 2026-12-18 orbit
+            // was exactly that: the car circled the post forever. aiSvcBrake
+            // stops it inside the band (brake above 15 px/s forward, coast +
+            // handbrake below, never reverse thrust); the sim's engine-brake
+            // pull finishes the stop and speed < 5 captures the hold.
+            if (speed < 5) {
+              ai.svcHeld = true;
+              cmd = { throttle: 0, steer: 0, handbrake: true, interact: false };
+              ai.svcRetryT -= dt;
+              if (ai.svcRetryT <= 0) {
+                ai.svcStand = null;
+                ai.svcHeld = false;
+                ai.svcNoProg = 0;
+                ai.svcBestD = d;
+              }
+            } else {
+              cmd = aiSvcBrake(fwd, speed);
+            }
+          } else {
+            // drive back to the post — graduated cap, brake to a crawl before
+            // the band; a car pushed out of the hold re-approaches the same way
+            cmd = aiDrive(local, ai.svcStand.x, ai.svcStand.y, ds,
+              ds > 60 ? 60 : 24, tightCap);
+            ai.svcHeld = false;
+          }
+          break;
+        }
+
+        if (kid) {
+          // §54 flaky-fill fix: the stop sequence LATCHES once the car is
+          // within AI_SVC_LATCH — brake/handbrake to a full stop, then hold
+          // interact with hysteresis. The old coast-and-creep gate (brake
+          // above 5 px/s, interact below 8) let a car creeping through the
+          // 5-8 band brake WITHOUT holding interact and drift through the
+          // bay; the latch commits to the stop either way.
+          if (ai.svcPhase > 0 && d > AI_SVC_OVERSHOOT) {
+            // overshoot past the bay (a slope or a push carried it through)
+            if (ai.svcOvershoot < 1) {
+              // first overshoot: back out once and re-approach
+              ai.svcOvershoot = 1;
+              ai.backout = 1.6;
+              ai.backoutFrom = { x, y };
+              ai.svcPhase = 0;
+              cmd = { throttle: 0, steer: 0, handbrake: false, interact: false };
+              break;
+            }
+            // second overshoot on the same leg: the bay is effectively
+            // blocked — jump straight to the occupied-bay wait
+            aiFormSvcStand(ai, stop, x, y, p.heading);
+            ai.svcPhase = 0;
+            cmd = { throttle: 0, steer: 0, handbrake: false, interact: false };
+            break;
+          }
+          if (ai.svcPhase === 2) {
+            // phase 2 — holding interact at the stop: stay until the done
+            // branch ends the latch, or the car moves again (re-brake)
+            if (speed > AI_SVC_REBRAKE_V) ai.svcPhase = 1;
+            cmd = speed > AI_SVC_REBRAKE_V
+              ? aiSvcBrake(fwd, speed)
+              : { throttle: 0, steer: 0, handbrake: false, interact: true };
+          } else if (ai.svcPhase === 1) {
+            // phase 1 — latched: brake/handbrake to a standstill, then hold
+            // interact (phase 2)
+            if (d < AI_SVC_LATCH) {
+              if (speed < AI_SVC_STOP_V) {
+                ai.svcPhase = 2;
+                cmd = { throttle: 0, steer: 0, handbrake: false, interact: true };
+              } else {
+                // brake without ever crossing into reverse thrust — see
+                // aiSvcBrake (a brake through 15 px/s flips the sim into
+                // reverse and the car accelerates away from the bay)
+                cmd = aiSvcBrake(fwd, speed);
+              }
+            } else {
+              // pushed back out of latch range while braking: re-approach
+              cmd = aiDrive(local, stop.x, stop.y, d, 24, tightCap);
+            }
+          } else {
+            // phase 0 — approach: graduated caps, latch inside 34 px
+            const cap = d > 200 ? 110 : d > 110 ? 60 : 24;
+            cmd = aiDrive(local, stop.x, stop.y, d, cap, tightCap);
+            if (d < AI_SVC_LATCH) ai.svcPhase = 1;
+          }
         } else {
-          // graduated cap: cruise in, then slow — never overshoot into a wall
-          const cap = d > 200 ? 110 : d > 110 ? 60 : 24;
-          cmd = aiDrive(local, stop.x, stop.y, d, cap, tightCap);
-          if (d < 60 && speed < 8) cmd.interact = true;
+          // assist mode (and any non-latched stop): the classic graduated
+          // approach — the latch only arms in kid mode (§54 decision)
+          if (d < 34) {
+            // final approach: coast to a complete stop, then hold interact.
+            // (creeping at a fixed speed cap oscillates around the stop point
+            // and never drops below the interact speed threshold)
+            cmd = speed > 5
+              ? aiSvcBrake(fwd, speed) // never brake into reverse thrust
+              : { throttle: 0, steer: 0, handbrake: false, interact: true };
+          } else {
+            // graduated cap: cruise in, then slow — never overshoot into a wall
+            const cap = d > 200 ? 110 : d > 110 ? 60 : 24;
+            cmd = aiDrive(local, stop.x, stop.y, d, cap, tightCap);
+            if (d < 60 && speed < 8) cmd.interact = true;
+          }
         }
         break;
       }
@@ -644,7 +1044,21 @@ const DustAutopilot = {
             ty += (next.y - wp.y) * t;
           }
         }
-        const cap = wp.slow && d < 150 ? 85 : 999;
+        // §54: the final leg into a service goal gets a graduated cap — the
+        // flat 999 cap carried the car through the bay approach at racing
+        // speed (the 2026-12-18 orbit: 159 px/s at the pump, the phase-1
+        // brake crossing into reverse thrust, endless retreat-and-orbit).
+        // The service-stop brake only takes over inside the 34 px latch, so
+        // the approach has to bleed speed well before that: brake from the
+        // 110 cap at 200 px out, 60 at 110, a 24 crawl into the latch.
+        // (route() marks the final waypoint — always the service stop — slow;
+        // the old slow-cap-85 within 150 px was too late to matter.)
+        const svcFinal = ai.wp === ai.route.length - 1
+          && AI_GRAPH.byName[ai.goal]
+          && AI_GRAPH.byName[ai.goal].kind === 'service';
+        const cap = svcFinal
+          ? (d > 200 ? 110 : d > 110 ? 60 : 24)
+          : (wp.slow && d < 150 ? 85 : 999);
         cmd = aiDrive(local, tx, ty, d, cap, tightCap);
         break;
       }
@@ -663,7 +1077,8 @@ const DustAutopilot = {
       || (ai.mode === 'transit' && ai.route && ai.wp < ai.route.length);
     // backing out is a deliberate straight maneuver — avoidance push and
     // braking would fight the reverse
-    if (cmd && !backing && (mobile || (stopNode && stopDist >= 60))) {
+    if (cmd && !backing && !ai.svcStand
+        && (mobile || (stopNode && stopDist >= 60))) {
       const aim = mobile
         ? (retPt || (ai.mode === 'patrol'
             ? AI_GRAPH.nodes[ai.ringIdx % AI_GRAPH.nodes.length]
@@ -674,7 +1089,17 @@ const DustAutopilot = {
       // braking is the player's job in assistant driver mode — there the AI
       // can only steer around trouble
       if (!assist && (av.brake || av.brakeHard)) {
-        cmd.throttle = Math.min(cmd.throttle, av.brakeHard ? -0.8 : -0.3);
+        // §54: never brake a crawling car into reverse thrust (tools/sim.py
+        // brake/reverse branch) — the service flow drives its approach at
+        // 24-60 px/s on purpose, and a brake below the threshold would shove
+        // the car backwards off the approach instead of holding it there.
+        // The wedge flag still arms the stuck recovery, so a pinned crawler
+        // backs out rather than grinding. Patrol traffic keeps its brake.
+        const fwdAvoid = p.vx * Math.sin(p.heading) - p.vy * Math.cos(p.heading);
+        const svcFlow = stopNode !== null || ai.mode === 'transit';
+        if (!svcFlow || fwdAvoid > AI_SVC_NOREV_V) {
+          cmd.throttle = Math.min(cmd.throttle, av.brakeHard ? -0.8 : -0.3);
+        }
         avoided = true;
         wedge = av.wedge;
       }
@@ -693,8 +1118,12 @@ const DustAutopilot = {
     // responsible for their own driving). Covers patrol, transit and the
     // approach leg of a service errand; the last 60px before the stop point
     // is a deliberate creep (or an interact hold), so no recovery there.
-    if (!assist && !backing && cmd && (ai.mode === 'patrol' || ai.mode === 'transit'
-        || (stopNode && stopDist >= 60))) {
+    // (§54: the occupied-bay standoff is excluded — the car holds at its post
+    // by design, and the stuck counter reading a parked car as stuck would
+    // fire reverses that override the wait and re-create the wedge loop)
+    if (!assist && !backing && !ai.svcStand && cmd
+        && (ai.mode === 'patrol' || ai.mode === 'transit'
+            || (stopNode && stopDist >= 60))) {
       // braking for an obstacle isn't being stuck — unless it's a wedge: a
       // close vehicle whose brake we cannot outrun (see aiAvoid's wedge).
       // There the recovery must stay armed or the car pins itself behind the
