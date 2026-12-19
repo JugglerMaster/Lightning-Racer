@@ -110,6 +110,10 @@ class Handler(SimpleHTTPRequestHandler):
             self.send_error(404, 'not found')
 
     def gallery(self):
+        # rescan per request: the review flow keeps dropping new renders into
+        # the tree while the server runs, and a startup-only snapshot would
+        # hide them until a restart
+        self.files = collect_images(self.root)
         sections = []
         last_dir = None
         for rel, d in self.files:
@@ -132,6 +136,7 @@ class Handler(SimpleHTTPRequestHandler):
 
     def viewer(self, rel):
         rel = rel.strip('/')
+        self.files = collect_images(self.root)
         if rel not in [r for r, _ in self.files]:
             self.send_error(404, 'not found')
             return
