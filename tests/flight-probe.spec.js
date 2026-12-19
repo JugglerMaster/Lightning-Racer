@@ -10,36 +10,71 @@
 //   - flight arc: sprite scales up, shadow detaches/fades, lands home
 //   - wings: the baked wing pair rides local + remote Blaze mid-arc and is
 //     gone on landing
-//   - flying on dirt: sand never touches a flying car's top speed
+//   - flying on dirt: the sand multiplier never bites a flying car's top
+//     speed (measured with actual speed — see the §50 note below)
 //   - driving Blaze into a parked car mid-flight: zero crash damage, passes
 //     through (collideCars is phase-gated)
 //   - immunities: gust push / cannon blast / Boulder spin all skip a flying
 //     car (direct calls; the network chain is proven by the remote tint)
-//   - map walls stay solid (clampToWorld holds, no crash damage)
+//   - map walls stay solid (clamp_to_world is not phase-gated; crash()
+//     early-returns while flying, so the wall contact deals no damage)
 //   - landing on the fountain / a parked car nudges out, never traps
-//   - presses during flight are discarded (the cooldown eats the edge)
+//   - presses during flight are discarded (the cooldown eats the edge —
+//     mid-arc a second press must not reset abilityCd nor re-fire the arc)
 //   - remote Blaze: pale-orange tint + the proxy's own scale ramp
+//
+// §50 migration (admin channel): the server sim owns car state online, so the
+// old client-side placement writes (p.container.x/y, p.heading, p.vx/p.vy,
+// p.abilityCd) and the fake arc flags (p.abilityActive = 2; p.flying = true)
+// are inert here — placement goes through the marshal channel (admin login +
+// ack-waiting teleport; the dedicated server carries ADMIN_PASSWORD), the car
+// switch rides the car6 input key at the mechanic (the sim gates switches
+// server-side on nearMech && speed <= 45), and every assertion reads
+// server-authoritative state instead of client physics:
+//   - positions come off the seat's raw snapshot row (no render lerp);
+//   - the flight arc is the real 3 s sim arc (tools/sim.py trigger_ability +
+//     resolve_flight_landing): the hover phases hold no throttle so the car
+//     stays over the landing target and the landing nudge resolves exactly
+//     like the offline test's short-dropped arcs;
+//   - the arc clock is not mirrored (the row carries the ab/fly bits and the
+//     ability cooldown, not abilityActive's float), so "how far into the arc"
+//     is read off the mirrored abilityCd (ac): cd starts at 7 on the press and
+//     ticks down, so ac <= 4.4 means ≥ 2.6 s into the 3 s arc;
+//   - the sand-top-speed proof is actual speed (effectiveMaxSpeed is offline
+//     client math in updatePlayer that the sim never mirrors): grounded on
+//     sand Blaze plateaus at maxSpeed * sandSpeed (198 px/s), airborne he runs
+//     at maxSpeed * FLIGHT_SPEED_BONUS (429 px/s) regardless of terrain;
+//   - the ability cooldown is sim-authoritative: every phase waits the
+//     mirrored ac out instead of zeroing it (a press while ac > 0 is eaten
+//     silently — consume_press is unconditional and trigger_ability refuses).
+// Phase 2 (the immunities) stays a hand-run synchronous block: it calls the
+// client's own updateGustWind / applyBlast / applySpin inside one evaluate,
+// and no server tick can interleave mid-evaluate, so the client gate code is
+// still exercised directly even online.
 //
 // Headless Chromium keeps every page "visible" with rAF running (verified),
 // so both tabs simulate physics simultaneously.
 const { test, expect } = require('@playwright/test');
 const { startDedicatedServer, stopDedicatedServer } = require('./dedicated-server');
 
-const DEDICATED_PORT = 8236;
-
-// 240 s: two tabs x (joinGame <= 40 s + waitPlaying <= 60 s) plus the flight
-// phases; the join windows also ride out a dropout/reconnect cycle under
-// suite load (see waitPlaying)
 test.setTimeout(240_000);
 
-let dedicated;
+// Phase 1's corridor and phase 1b's field need AI traffic out of the way
+// (the drive-over and the grounded speed run happen on the ground); the
+// fuel probe's errand traffic can't exist here — AI fuel starts at 1.0 and
+// the first refuel trigger is ~92 s away. ADMIN_PASSWORD unlocks the marshal
+// channel the flyer places its car through.
+const DEDICATED_PORT = 8236;
+const ADMIN_PASSWORD = 'flight-probe';
+let dedicated = null;
 
 test.beforeAll(async () => {
-  dedicated = await startDedicatedServer(DEDICATED_PORT);
+  dedicated = await startDedicatedServer(DEDICATED_PORT, { ADMIN_PASSWORD });
 });
 
 test.afterAll(async () => {
   stopDedicatedServer(dedicated);
+  dedicated = null;
 });
 
 async function joinGame(page, name) {
@@ -92,6 +127,117 @@ async function waitPlaying(page) {
     }).catch(() => ({ diag: 'evaluate failed' }));
     throw new Error(`waitPlaying timed out: ${JSON.stringify(diag)}`);
   }
+}
+
+async function adminLogin(page) {
+  await page.evaluate((pw) => {
+    window.__acks = [];
+    window.DustNet.on('admin-message', (m) => window.__acks.push(m));
+    window.DustNet.sendRaw({ t: 'admin_login', password: pw });
+  }, ADMIN_PASSWORD);
+  await page.waitForFunction(
+    () => window.__acks.some((a) => a.t === 'admin_ack' && a.action === 'login'),
+    null, { timeout: 8000 },
+  );
+}
+
+// Ack-waiting marshal teleport (gust/cannon/ramp-probe pattern). spot is
+// {x, y} or {landmark}; heading and speed are optional — speed seeds the
+// landing momentum along the heading (it never re-aims), so a probe can kick
+// a car off without driving it there.
+async function adminTeleport(page, spot, heading, speed) {
+  const id = await page.evaluate(
+    () => window.dustValley.scene.scenes[0].locals[0].net.playerId,
+  );
+  await page.evaluate(({ id, spot, heading, speed }) => {
+    window.__cmdMark = (window.__acks || []).length;
+    const cmd = { t: 'admin', cmd: 'teleport', target: id };
+    if (spot.landmark) cmd.landmark = spot.landmark;
+    else { cmd.x = spot.x; cmd.y = spot.y; }
+    if (heading !== null && heading !== undefined) cmd.heading = heading;
+    if (speed !== null && speed !== undefined) cmd.speed = speed;
+    window.DustNet.sendRaw(cmd);
+  }, { id, spot, heading, speed });
+  await page.waitForFunction(
+    () => (window.__acks || []).slice(window.__cmdMark).some(
+      (a) => a.t === 'admin_error' || (a.t === 'admin_ack' && a.action === 'teleport'),
+    ),
+    null, { timeout: 8000 },
+  );
+  const reply = await page.evaluate(
+    () => (window.__acks || []).slice(window.__cmdMark).find(
+      (a) => a.t === 'admin_error' || (a.t === 'admin_ack' && a.action === 'teleport'),
+    ),
+  );
+  if (reply.t === 'admin_error') throw new Error('teleport rejected: ' + reply.message);
+}
+
+// State read straight off the seat's raw snapshot row: positions are the
+// sim's (no render lerp), damage is the mirrored gauge, and the ability bits
+// are the flags the row carries. The local mirror's abilityActive is a 0.1/0
+// stub of the ab bit — the row is the only place the sim's real numbers show
+// up, and even it carries no abilityActive float (just ab/fly/ac).
+async function rowState(page) {
+  return page.evaluate(() => {
+    const s = window.dustValley.scene.scenes[0];
+    const l = s.locals[0];
+    const row = s.remotes.row(l.net.playerId);
+    const p = l.player;
+    return {
+      x: row ? row.x : p.container.x,
+      y: row ? row.y : p.container.y,
+      speed: row ? row.speed : (p.speed || 0),
+      terrain: row ? row.terrain : p.terrain,
+      dmg: row ? row.dmg : (l.roster[l.current].damage || 0),
+      ab: row ? !!row.ab : false,
+      fly: row ? !!row.fly : false,
+      ac: row ? row.ac : (p.abilityCd || 0),
+      car: row ? row.car : (p.sprite && p.sprite.texture.key),
+      current: l.current,
+    };
+  });
+}
+
+// ability cooldown wait: sim-authoritative — the row mirrors ability_cd
+// (ac); a press before it drains is eaten silently, so every arc starts from
+// a confirmed ac <= 0 instead of the old client-side p.abilityCd = 0 write
+async function waitAbilityReady(page) {
+  await page.waitForFunction(
+    () => {
+      const s = window.dustValley.scene.scenes[0];
+      const l = s.locals[0];
+      const row = s.remotes.row(l.net.playerId);
+      return !!(row && row.ac <= 0);
+    },
+    null, { timeout: 20000 },
+  );
+}
+
+// The arc must be OBSERVED up before waiting for it down: p.flying only flips
+// when a snapshot carrying fly=1 lands, and right after the press there is a
+// window where no row has carried the bit yet — a bare !flying wait can
+// resolve inside that gap and the arc starts a frame later.
+async function waitArcUp(page) {
+  await page.waitForFunction(
+    () => {
+      const s = window.dustValley.scene.scenes[0];
+      const l = s.locals[0];
+      const row = s.remotes.row(l.net.playerId);
+      return !!(row && row.fly);
+    },
+    null, { timeout: 10000 },
+  );
+}
+
+async function pressAbility(page) {
+  await page.evaluate(() => {
+    DustKeys.setVirtual(0, 'ability', true);
+    DustKeys.setVirtual(0, 'ability', false);
+  });
+}
+
+async function holdThrottle(page, down) {
+  await page.evaluate((d) => DustKeys.setVirtual(0, 'up', d), down);
 }
 
 // flight-visuals recorder on the shooter tab: peak sprite scale, deepest
@@ -217,28 +363,31 @@ test('Blaze flight probe: arc, drive-over, immunities, walls, landing nudges', a
   // ---- instrumentation ----
   await installFlightSampler(page);
   await installBlazeScanner(victim);
+  await adminLogin(page);
 
   // ---- key 6 selects Blaze at the mechanic (the shop gate) ----
-  await page.evaluate(() => {
-    const l = window.dustValley.scene.scenes[0].locals[0];
-    const p = l.player;
-    p.container.x = INTERACT.mechanic.x;
-    p.container.y = INTERACT.mechanic.y;
-    p.vx = 0;
-    p.vy = 0;
-  });
-  await waitFrames(page, 1); // settle: nearMech && speed <= 45
+  // the sim gates switches server-side on nearMech && speed <= 45: the
+  // teleport lands the car there with momentum zeroed and the car6 press
+  // rides the input stream (setVirtual's rising edge queues it); switch_car
+  // wipes the ability cooldowns, so phase 1's press always fires
+  await adminTeleport(page, { landmark: 'mech' });
+  await page.waitForFunction(
+    () => (window.dustValley.scene.scenes[0].locals[0].player.speed || 0) <= 45,
+    null, { timeout: 5000 },
+  );
   await page.evaluate(() => {
     DustKeys.setVirtual(0, 'car6', true);
     DustKeys.setVirtual(0, 'car6', false);
   });
-  await waitFrames(page, 2); // the shop gate consumes the latched press
-  const sel = await page.evaluate(() => {
-    const l = window.dustValley.scene.scenes[0].locals[0];
-    return { current: l.current, texture: l.player.sprite.texture.key };
-  });
+  // the swap lands server-side and rides the row back — remote.js calls
+  // switchCar on the key change (that's also the setCar sound + texture swap)
+  await page.waitForFunction(
+    () => window.dustValley.scene.scenes[0].locals[0].current === 5,
+    null, { timeout: 8000 },
+  );
+  const sel = await rowState(page);
   expect(sel.current).toBe(5);
-  expect(sel.texture).toBe('car_blaze');
+  expect(sel.car).toBe('car_blaze');
 
   // the witness tab must see the switched car arrive as a remote Blaze
   await victim.waitForFunction(
@@ -250,30 +399,18 @@ test('Blaze flight probe: arc, drive-over, immunities, walls, landing nudges', a
   // Parked car #1 sits at (1180, 850); approach from the west on the y=850
   // line with a seeded 200 px/s and the throttle held for the whole arc.
   await waitAiClear(page, 1340, 850);
-  await page.evaluate(() => {
-    const l = window.dustValley.scene.scenes[0].locals[0];
-    const p = l.player;
-    p.container.x = 1030;
-    p.container.y = 850;
-    p.heading = Math.PI / 2; // facing east
-    p.vx = 200;
-    p.vy = 0;
-    p.gkx = 0;
-    p.gky = 0;
-    p.abilityCd = 0;
-    window.__dmg0 = l.roster[l.current].damage;
-  });
-  await page.evaluate(() => { DustKeys.setVirtual(0, 'up', true); });
-  await page.evaluate(() => {
-    DustKeys.setVirtual(0, 'ability', true);
-    DustKeys.setVirtual(0, 'ability', false);
-  });
+  await adminTeleport(page, { x: 1030, y: 850 }, Math.PI / 2, 200);
+  const dmg0 = (await rowState(page)).dmg;
+  await holdThrottle(page, true);
+  await pressAbility(page);
   // mid-cruise: wait for the car to actually be over the parked car — a fixed
   // wall-clock wait undershoots simulation time when the renderer drops frames
   await page.waitForFunction(
     () => {
-      const p = window.dustValley.scene.scenes[0].locals[0].player;
-      return p.flying && p.container.x >= 1180;
+      const s = window.dustValley.scene.scenes[0];
+      const l = s.locals[0];
+      const row = s.remotes.row(l.net.playerId);
+      return !!(row && row.fly && row.x >= 1180);
     },
     null, { timeout: 20000 },
   );
@@ -288,8 +425,6 @@ test('Blaze flight probe: arc, drive-over, immunities, walls, landing nudges', a
       shadowDist: Math.hypot(p.shadow.x - 1, p.shadow.y - 3),
       wingsUp: !!(p.wings && p.wings.visible),
       x: p.container.x,
-      damage: l.roster[l.current].damage,
-      dmg0: window.__dmg0,
     };
   });
   expect(mid.flying, 'flying flag up mid-arc').toBe(true);
@@ -300,16 +435,19 @@ test('Blaze flight probe: arc, drive-over, immunities, walls, landing nudges', a
   // the drive-over happens inside the flight window, so this is the damage
   // assertion that matters: every damage path (client crash, the server's
   // relayed AI hits, gusts, blasts, spins) is gated while the flag is up
-  expect(mid.damage, 'zero crash damage from the drive-over').toBe(mid.dmg0);
+  expect((await rowState(page)).dmg, 'zero crash damage from the drive-over').toBe(dmg0);
 
   // the 3 s arc + landing frame, on condition: the landing snap runs on the
   // same frame the flag drops, so polling !flying is exact (a wall-clock wait
-  // covers less sim time than it looks like when the renderer drops frames)
+  // covers less sim time than it looks like when the renderer drops frames).
+  // Two render frames after the row mirror drops p.flying, localVisuals has
+  // snapped the scale/shadow/wings home.
   await page.waitForFunction(
     () => !window.dustValley.scene.scenes[0].locals[0].player.flying,
     null, { timeout: 30000 },
   );
-  await page.evaluate(() => { DustKeys.setVirtual(0, 'up', false); });
+  await holdThrottle(page, false);
+  await waitFrames(page, 2);
   const drive = await page.evaluate(() => {
     const l = window.dustValley.scene.scenes[0].locals[0];
     const p = l.player;
@@ -338,60 +476,80 @@ test('Blaze flight probe: arc, drive-over, immunities, walls, landing nudges', a
   expect(remote.wingsSeen, 'remote proxy grew its wings mid-arc').toBe(true);
 
   // ---- phase 1b: flying ignores the dirt and outruns the road (§9) ----
-  // Blaze parked on open sand (the (2000, 1000) field the landing phases use):
-  // grounded, the sand multiplier drags his top speed down; the same car with
-  // the arc flag up runs at road top speed + the flight bonus. effectiveMaxSpeed
-  // is recomputed every frame by updatePlayer, so two samples a beat apart
-  // settle it.
+  // Blaze on open sand (the (2000, 1000) field the landing phases use):
+  // grounded, the sand multiplier drags his top speed down to
+  // maxSpeed * sandSpeed (198 px/s) and he plateaus there; the same car with
+  // the real 3 s arc up runs at maxSpeed * FLIGHT_SPEED_BONUS (429 px/s) —
+  // terrain never touches an airborne car's cap. effectiveMaxSpeed is offline
+  // client math the sim never mirrors, so the proof is actual speed: the
+  // grounded plateau, then the airborne cap read 2.2 s into the arc (the cap
+  // is reached ~1.9 s in; the arc ends at 3 s and ground drag starts biting
+  // the moment it does).
+  await waitAiClear(page, 2000, 1000);
+  await adminTeleport(page, { x: 2000, y: 1000 });
   const sand = await page.evaluate(() => {
     const l = window.dustValley.scene.scenes[0].locals[0];
-    const p = l.player;
-    p.container.x = 2000;
-    p.container.y = 1000;
-    p.vx = 0;
-    p.vy = 0;
-    p.gkx = 0;
-    p.gky = 0;
-    p.abilityCd = 0;
-    p.abilityActive = 0;
-    p.flying = false;
     return {
-      terrain: terrainAt(2000, 1000),
-      max: l.roster[l.current].maxSpeed,
+      max: l.roster[5].maxSpeed,
       bonus: FLIGHT_SPEED_BONUS,
+      sandSpeed: l.roster[5].sandSpeed,
     };
   });
-  expect(sand.terrain, 'the test field is dirt').toBe('sand');
-  await waitFrames(page, 2); // a beat for the grounded effectiveMaxSpeed
-  const sandGrounded = await page.evaluate(
-    () => window.dustValley.scene.scenes[0].locals[0].player.effectiveMaxSpeed,
+  await holdThrottle(page, true);
+  // grounded plateau: the sand multiplier bites (maxSpeed * sandSpeed = 198)
+  await page.waitForFunction(
+    (cfg) => {
+      const s = window.dustValley.scene.scenes[0];
+      const l = s.locals[0];
+      const row = s.remotes.row(l.net.playerId);
+      return !!(row && row.speed >= cfg.max * cfg.sandSpeed * 0.95);
+    },
+    sand, { timeout: 15000 },
   );
-  expect(sandGrounded, 'grounded on sand the sand multiplier bites').toBeLessThan(sand.max * 0.8);
-  await page.evaluate(() => {
-    const p = window.dustValley.scene.scenes[0].locals[0].player;
-    p.abilityActive = 2;
-    p.flying = true;
-  });
-  await waitFrames(page, 2); // a beat for the airborne effectiveMaxSpeed
-  const sandFlying = await page.evaluate(
-    () => window.dustValley.scene.scenes[0].locals[0].player.effectiveMaxSpeed,
+  const grounded = await rowState(page);
+  expect(grounded.terrain, 'the test field is dirt').toBe('sand');
+  expect(grounded.speed, 'grounded on sand the sand multiplier bites')
+    .toBeLessThan(sand.max * 0.8);
+  // reset: teleport zeroes the momentum, then the real arc starts
+  await holdThrottle(page, false);
+  await adminTeleport(page, { x: 2000, y: 1000 });
+  await waitAbilityReady(page); // phase 1's arc left its cooldown
+  await holdThrottle(page, true);
+  await pressAbility(page);
+  // 2.2 s into the arc (ac ticks down from 7): the airborne cap, on sand
+  await page.waitForFunction(
+    () => {
+      const s = window.dustValley.scene.scenes[0];
+      const l = s.locals[0];
+      const row = s.remotes.row(l.net.playerId);
+      return !!(row && row.ac <= 4.9 && row.fly);
+    },
+    null, { timeout: 15000 },
   );
-  expect(sandFlying, 'airborne Blaze outruns road top speed')
-    .toBeCloseTo(sand.max * sand.bonus, 5);
+  const airborne = await rowState(page);
+  expect(airborne.speed, 'airborne Blaze outruns road top speed')
+    .toBeGreaterThan(sand.max);
+  expect(airborne.speed, 'airborne cap is maxSpeed * the flight bonus')
+    .toBeLessThan(sand.max * sand.bonus + 20);
   expect(sand.bonus, 'flight actually outruns road driving').toBeGreaterThan(1);
-  await page.evaluate(() => {
-    const p = window.dustValley.scene.scenes[0].locals[0].player;
-    p.abilityActive = 0;
-    p.flying = false;
-  });
+  // land it clean: the teleport zeroes momentum mid-arc, the arc ends on
+  // open sand and the landing nudge has nothing to nudge
+  await adminTeleport(page, { x: 2000, y: 1000 });
+  await holdThrottle(page, false);
+  await page.waitForFunction(
+    () => !window.dustValley.scene.scenes[0].locals[0].player.flying,
+    null, { timeout: 15000 },
+  );
 
   // ---- phase 2: immunities — gust / cannon blast / spin skip a flying car ----
   // Direct calls on the flyer tab, mirroring the gust probe's phase 2: the
   // network chain is proven by phase 1's remote tint, and every check reads
   // the ability kind + abilityActive (applySpin reads the flying flag, which
-  // is set by hand here so the synchronous call sees it). The gust is the
-  // sustained corridor now (updateGustWind + gustList), so a synthetic Sparkle
-  // source is injected through gustList and the wind run by hand.
+  // is set by hand here so the synchronous call sees it — the reset writes
+  // are inert against the server sim, they only steer the client gate code
+  // inside this one evaluate, which no server tick can interleave). The gust
+  // is the sustained corridor now (updateGustWind + gustList), so a synthetic
+  // Sparkle source is injected through gustList and the wind run by hand.
   const immunity = await page.evaluate(() => {
     const s = window.dustValley.scene.scenes[0];
     const l = s.locals[0];
@@ -455,214 +613,162 @@ test('Blaze flight probe: arc, drive-over, immunities, walls, landing nudges', a
   expect(immunity.spinFlight, 'flying ignored the spin').toBe(0);
 
   // ---- phase 3: map walls stay solid mid-flight ----
-  // West wall, facing into it with a seeded 300 px/s: clampToWorld holds the
-  // position every frame and crash() early-returns, so the car pins itself to
-  // the wall without a scratch. Samples taken mid-arc (the only window where
-  // server AI hits can't matter — a landed car near the ring is fair game);
-  // the car is then teleported to open sand before the landing frame so no
-  // post-landing contact can muddy the damage check.
-  await page.evaluate(() => {
-    const l = window.dustValley.scene.scenes[0].locals[0];
-    const p = l.player;
-    p.container.x = WORLD.wall + 14 + 60;
-    p.container.y = 1200;
-    p.heading = -Math.PI / 2; // facing west, into the wall
-    p.vx = -300;
-    p.vy = 0;
-    p.abilityCd = 0;
-    window.__dmg1 = l.roster[l.current].damage;
-  });
-  await page.evaluate(() => { DustKeys.setVirtual(0, 'up', true); });
-  await page.evaluate(() => {
-    DustKeys.setVirtual(0, 'ability', true);
-    DustKeys.setVirtual(0, 'ability', false);
-  });
+  // West wall, facing into it with a seeded 300 px/s: clamp_to_world is NOT
+  // phase-gated and holds the position every frame, and crash() early-returns
+  // while flying, so the car pins itself to the wall without a scratch.
+  // Samples taken mid-arc (the only window where server AI hits can't matter —
+  // a landed car near the ring is fair game); the car is then teleported to
+  // open sand before the landing frame so no post-landing contact can muddy
+  // the state. The arc clock is read off the mirrored cooldown: ac <= 4.4
+  // means ≥ 2.6 s into the 3 s arc — the settle, still airborne.
+  await waitAbilityReady(page);
+  const wall = await page.evaluate(() => WORLD.wall);
+  const wallDmg1 = (await rowState(page)).dmg;
+  await adminTeleport(page, { x: wall + 14 + 60, y: 1200 }, -Math.PI / 2, 300);
+  await holdThrottle(page, true);
+  await pressAbility(page);
   // wall reached inside the 0.4 s climb — poll the clamp, not the clock
   await page.waitForFunction(
     () => {
-      const p = window.dustValley.scene.scenes[0].locals[0].player;
-      return p.flying && p.container.x <= WORLD.wall + 14.5;
+      const s = window.dustValley.scene.scenes[0];
+      const l = s.locals[0];
+      const row = s.remotes.row(l.net.playerId);
+      return !!(row && row.fly && row.x <= WORLD.wall + 14.5);
     },
     null, { timeout: 15000 },
   );
-  const wallMid = await page.evaluate(() => {
-    const l = window.dustValley.scene.scenes[0].locals[0];
-    return {
-      flying: l.player.flying,
-      x: l.player.container.x,
-      damage: l.roster[l.current].damage,
-      dmg1: window.__dmg1,
-      clamp: WORLD.wall + 14,
-    };
-  });
-  expect(wallMid.flying, 'still airborne at the wall').toBe(true);
-  expect(wallMid.x, 'held at the wall clamp').toBeCloseTo(wallMid.clamp, 0);
-  expect(wallMid.damage, 'wall contact mid-flight dealt no damage').toBe(wallMid.dmg1);
-  // still flying at 2.7 s, into the settle: poll the arc clock's last 0.4 s
+  const wallMid = await rowState(page);
+  expect(wallMid.fly, 'still airborne at the wall').toBe(true);
+  expect(wallMid.x, 'held at the wall clamp').toBeCloseTo(wall + 14, 0);
+  expect(wallMid.dmg, 'wall contact mid-flight dealt no damage').toBe(wallDmg1);
+  // still flying at 2.6 s, into the settle: poll the cooldown's last third
   await page.waitForFunction(
     () => {
-      const p = window.dustValley.scene.scenes[0].locals[0].player;
-      return p.flying && p.abilityActive > 0 && p.abilityActive <= 0.4;
+      const s = window.dustValley.scene.scenes[0];
+      const l = s.locals[0];
+      const row = s.remotes.row(l.net.playerId);
+      return !!(row && row.fly && row.ac <= 4.4);
     },
     null, { timeout: 20000 },
   );
-  const wallLate = await page.evaluate(() => {
-    const l = window.dustValley.scene.scenes[0].locals[0];
-    const out = {
-      flying: l.player.flying,
-      x: l.player.container.x,
-      damage: l.roster[l.current].damage,
-      dmg1: window.__dmg1,
-      clamp: WORLD.wall + 14,
-    };
-    // clear of the ring before the landing frame: open sand, no objects
-    l.player.container.x = 2000;
-    l.player.container.y = 1000;
-    return out;
-  });
-  expect(wallLate.flying, 'wall hold survives the settle').toBe(true);
-  expect(wallLate.x, 'never left the world').toBeGreaterThanOrEqual(wallLate.clamp - 1);
-  expect(wallLate.damage, 'no wall damage through the whole arc').toBe(wallLate.dmg1);
-  await page.evaluate(() => { DustKeys.setVirtual(0, 'up', false); });
-  await page.waitForTimeout(500); // landing frame on open sand
-
-  // ---- phase 4: landing nudges — fountain basin and a parked car ----
-  const fountain = await page.evaluate(() => {
-    const s = window.dustValley.scene.scenes[0];
-    const l = s.locals[0];
-    const p = l.player;
-    p.abilityActive = 0;
-    p.flying = false;
-    p.abilityCd = 0;
-    p.container.x = FOUNTAIN.x;
-    p.container.y = FOUNTAIN.y;
-    p.vx = 0;
-    p.vy = 0;
-    window.__dmg2 = l.roster[l.current].damage;
-    // take off over the basin, then drop the arc short: the landing frame
-    // resolves the nudge (the flying flag carries one frame)
-    p.abilityActive = 2;
-    p.flying = true;
-    return { fx: FOUNTAIN.x, fy: FOUNTAIN.y, fr: FOUNTAIN.r, radius: p.radius };
-  });
-  // one frame of flight over the basin — poll the arc clock ticking down
+  const wallLate = await rowState(page);
+  expect(wallLate.fly, 'wall hold survives the settle').toBe(true);
+  expect(wallLate.x, 'never left the world').toBeGreaterThanOrEqual(wall + 13);
+  expect(wallLate.dmg, 'no wall damage through the whole arc').toBe(wallDmg1);
+  // clear of the ring before the landing frame: open sand, no objects
+  await adminTeleport(page, { x: 2000, y: 1000 });
+  await holdThrottle(page, false);
   await page.waitForFunction(
-    () => {
-      const p = window.dustValley.scene.scenes[0].locals[0].player;
-      return p.flying && p.abilityActive < 2;
-    },
+    () => !window.dustValley.scene.scenes[0].locals[0].player.flying,
     null, { timeout: 15000 },
   );
-  await page.evaluate(() => {
-    const l = window.dustValley.scene.scenes[0].locals[0];
-    l.player.abilityActive = 0; // landing frame next tick
-  });
-  // landing frame: the nudge resolves on the same tick the flag drops
+
+  // ---- phase 4: landing nudges — fountain basin and a parked car ----
+  // The real arc, held over the target with no throttle (a hover: speed zero,
+  // no forces, so the car stays exactly over the landing spot for the whole
+  // 3 s) — resolve_flight_landing then pushes it out exactly like the offline
+  // test's short-dropped arcs, and the nudge is the same call either way.
+  await waitAbilityReady(page);
+  await adminTeleport(page, { landmark: 'fountain' });
+  const fDmg2 = (await rowState(page)).dmg;
+  await pressAbility(page);
+  await waitArcUp(page);
   await page.waitForFunction(
     () => !window.dustValley.scene.scenes[0].locals[0].player.flying,
     null, { timeout: 15000 },
   );
   const fOut = await page.evaluate(() => {
-    const l = window.dustValley.scene.scenes[0].locals[0];
-    const p = l.player;
+    const s = window.dustValley.scene.scenes[0];
+    const l = s.locals[0];
+    const row = s.remotes.row(l.net.playerId);
     return {
-      d: Math.hypot(p.container.x - FOUNTAIN.x, p.container.y - FOUNTAIN.y),
+      d: Math.hypot(row.x - FOUNTAIN.x, row.y - FOUNTAIN.y),
       fr: FOUNTAIN.r,
-      radius: p.radius,
-      flying: p.flying,
-      damage: l.roster[l.current].damage,
-      dmg2: window.__dmg2,
+      radius: l.player.radius,
+      flying: l.player.flying,
+      damage: row.dmg,
     };
   });
   expect(fOut.flying).toBe(false);
   expect(fOut.d, 'nudged out of the basin, never trapped').toBeGreaterThanOrEqual(fOut.fr + fOut.radius - 0.5);
-  expect(fOut.damage, 'the nudge deals no damage').toBe(fOut.dmg2);
+  expect(fOut.damage, 'the nudge deals no damage').toBe(fDmg2);
 
-  // parked car: relocate parked #1 under the landing spot, drop the arc,
-  // assert the push-out past the far side, then put it back
-  await page.evaluate(() => {
+  // parked car: land 5 px off parked #1's centre (dead centre has no push
+  // direction — resolve_flight_landing skips d == 0), assert the push-out
+  // past the far side, and confirm the parked spot was never touched
+  await waitAbilityReady(page);
+  const parked0 = await page.evaluate(() => {
     const s = window.dustValley.scene.scenes[0];
-    const l = s.locals[0];
-    const p = l.player;
-    const parked = s.parked[0];
-    window.__parked0 = { x: parked.x, y: parked.y };
-    parked.x = 2000;
-    parked.y = 1030;
-    p.container.x = 2005;
-    p.container.y = 1030;
-    p.vx = 0;
-    p.vy = 0;
-    p.abilityCd = 0;
-    window.__dmg3 = l.roster[l.current].damage;
-    p.abilityActive = 2;
-    p.flying = true;
+    return { x: s.parked[0].x, y: s.parked[0].y };
   });
-  // one frame of flight over the parked car, then the landing frame
-  await page.waitForFunction(
-    () => {
-      const p = window.dustValley.scene.scenes[0].locals[0].player;
-      return p.flying && p.abilityActive < 2;
-    },
-    null, { timeout: 15000 },
-  );
-  await page.evaluate(() => {
-    window.dustValley.scene.scenes[0].locals[0].player.abilityActive = 0;
-  });
-  // landing frame: the nudge resolves on the same tick the flag drops
+  await adminTeleport(page, { x: parked0.x + 5, y: parked0.y });
+  const pDmg3 = (await rowState(page)).dmg;
+  await pressAbility(page);
+  await waitArcUp(page);
   await page.waitForFunction(
     () => !window.dustValley.scene.scenes[0].locals[0].player.flying,
     null, { timeout: 15000 },
   );
-  const carOut = await page.evaluate(() => {
+  const carOut = await page.evaluate(([px, py]) => {
     const s = window.dustValley.scene.scenes[0];
     const l = s.locals[0];
-    const p = l.player;
-    const parked = s.parked[0];
-    const out = {
-      d: Math.hypot(p.container.x - parked.x, p.container.y - parked.y),
-      flying: p.flying,
-      damage: l.roster[l.current].damage,
-      dmg3: window.__dmg3,
+    const row = s.remotes.row(l.net.playerId);
+    return {
+      d: Math.hypot(row.x - px, row.y - py),
+      flying: l.player.flying,
+      damage: row.dmg,
+      parkedStill: s.parked[0].x === px && s.parked[0].y === py,
     };
-    parked.x = window.__parked0.x;
-    parked.y = window.__parked0.y;
-    return out;
-  });
+  }, [parked0.x, parked0.y]);
   expect(carOut.flying).toBe(false);
   // push-out radius: parked r+6 (20) + player radius (14) + 4 = 38 px
   expect(carOut.d, 'nudged past the parked car, never trapped').toBeGreaterThanOrEqual(34);
-  expect(carOut.damage, 'the nudge deals no damage').toBe(carOut.dmg3);
+  expect(carOut.damage, 'the nudge deals no damage').toBe(pDmg3);
+  expect(carOut.parkedStill, 'the parked car never moved').toBe(true);
 
   // ---- phase 5: presses during flight are discarded ----
-  await page.evaluate(() => {
-    const l = window.dustValley.scene.scenes[0].locals[0];
-    const p = l.player;
-    p.abilityCd = 0;
-    p.abilityActive = 0;
-  });
-  await page.evaluate(() => {
-    DustKeys.setVirtual(0, 'ability', true);
-    DustKeys.setVirtual(0, 'ability', false);
-  });
-  // 0.3 s into the 3 s arc (cooldown ~6.7): poll the arc clock ticking down
+  // The cooldown eats the edge: a second press mid-arc must not reset the
+  // cooldown (ac would snap back to 7) nor re-fire the arc (a re-triggered
+  // abilityActive would hold the fly bit up past the landing — after the
+  // landing, wait out the cooldown's remainder and confirm the car stays
+  // down).
+  await waitAbilityReady(page);
+  await adminTeleport(page, { x: 2000, y: 1000 });
+  await pressAbility(page);
+  // 0.3 s into the 3 s arc (cooldown ticking down from 7): poll ac
   await page.waitForFunction(
     () => {
-      const p = window.dustValley.scene.scenes[0].locals[0].player;
-      return p.flying && p.abilityActive <= 2.7;
+      const s = window.dustValley.scene.scenes[0];
+      const l = s.locals[0];
+      const row = s.remotes.row(l.net.playerId);
+      return !!(row && row.fly && row.ac <= 6.7);
     },
     null, { timeout: 15000 },
   );
-  await page.evaluate(() => {
-    DustKeys.setVirtual(0, 'ability', true);
-    DustKeys.setVirtual(0, 'ability', false);
-  });
-  const press = await page.evaluate(() => {
-    const l = window.dustValley.scene.scenes[0].locals[0];
-    const p = l.player;
-    return { cd: p.abilityCd, active: p.abilityActive };
-  });
-  expect(press.cd, 'second press did not reset the cooldown').toBeLessThan(6.9);
-  expect(press.active, 'second press did not re-fire the arc').toBeLessThanOrEqual(2.8);
+  await pressAbility(page);
+  await waitFrames(page, 2);
+  const press = await rowState(page);
+  expect(press.ac, 'second press did not reset the cooldown').toBeLessThan(6.9);
+  expect(press.ab, 'the arc the second press tried to re-fire is still up').toBe(true);
+  expect(press.fly, 'the car never left the arc').toBe(true);
+  // land it, then sit out the cooldown's remainder: a buffered re-trigger
+  // would raise the fly bit again once ac drains
+  await page.waitForFunction(
+    () => !window.dustValley.scene.scenes[0].locals[0].player.flying,
+    null, { timeout: 15000 },
+  );
+  await page.waitForFunction(
+    () => {
+      const s = window.dustValley.scene.scenes[0];
+      const l = s.locals[0];
+      const row = s.remotes.row(l.net.playerId);
+      return !!(row && row.ac <= 0.5);
+    },
+    null, { timeout: 15000 },
+  );
+  const after = await rowState(page);
+  expect(after.fly, 'the discarded press never re-fired after landing').toBe(false);
+  expect(after.ab, 'no re-triggered ability window either').toBe(false);
 
   expect(errors).toEqual([]);
 });

@@ -24,6 +24,22 @@
 // (except the ability's own dash), so AI traffic cannot interfere with the
 // sound counts. Cannon shells always burst at their 240 px range when fired
 // into open ground.
+//
+// §50 migration (admin channel): the server sim owns car state online, so
+// the old client-side placement writes (p.container.x/y, p.heading,
+// p.vx/p.vy) and the prepFire switchCar/abilityCd writes are inert — the
+// next snapshot row clobbers them all. Everything moves through the marshal
+// channel instead: placements are ack-waiting teleports (the dedicated
+// server carries ADMIN_PASSWORD), car swaps ride the car1–car6 input keys
+// at the mechanic (the sim gates switches on nearMech && speed <= 45 and
+// switch_car wipes the ability cooldowns, so the press that follows always
+// fires), and every sound is driven by the server's rows coming back:
+//   - the local seat's own ability sound rides its own row's ab edge
+//     (remote.js applyLocalPlayer — the 0->1 transition plays the per-car
+//     sound, ridge skipped, the shell rows own the cannon crack);
+//   - the rival hears the same transition on the shooter's proxy row;
+//   - setCar counts come from the row-driven switchCar (a client-side
+//     switchCar would be reverted by the next row carrying the sim's car).
 const { test, expect } = require('@playwright/test');
 const { startDedicatedServer, stopDedicatedServer } = require('./dedicated-server');
 
@@ -31,11 +47,16 @@ test.setTimeout(180_000);
 // the join click is a real gesture, but belt-and-braces for headless audio
 test.use({ launchOptions: { args: ['--autoplay-policy=no-user-gesture-required'] } });
 
+// A private server: the join handshake, the marshal teleports and the AI's
+// own errands (none of which can start until ~92 s in — fuel begins at 1.0)
+// all need a world no other spec is racing for. ADMIN_PASSWORD unlocks the
+// marshal channel both tabs place their cars through.
 const DEDICATED_PORT = 8235;
+const ADMIN_PASSWORD = 'sound-probe';
 let dedicated = null;
 
 test.beforeAll(async () => {
-  dedicated = await startDedicatedServer(DEDICATED_PORT);
+  dedicated = await startDedicatedServer(DEDICATED_PORT, { ADMIN_PASSWORD });
 });
 
 test.afterAll(async () => {
@@ -47,7 +68,7 @@ const SOUNDS = ['crash', 'whoosh', 'blip', 'finish', 'rumble', 'shimmer', 'crack
 const ABILITY_SOUNDS = ['whoosh', 'rumble', 'shimmer', 'crack', 'boom'];
 
 // roster order in local.roster (js/cars.js): comet, boulder, mosey, ridge,
-// sparkle, blaze — the switchCar indices the probe cycles through
+// sparkle, blaze — the car1–car6 presses the probe cycles through
 const CAR_KEYS = ['car_comet', 'car_boulder', 'car_mosey', 'car_ridge', 'car_sparkle', 'car_blaze'];
 const SWITCH_ORDER = [1, 2, 3, 4, 5, 0];
 
@@ -65,6 +86,101 @@ async function joinGame(page, name) {
       return !!(s && s.locals && s.locals.length && s.locals[0].net && s.locals[0].net.joined);
     },
     null, { timeout: 20000 },
+  );
+}
+
+async function adminLogin(page) {
+  await page.evaluate((pw) => {
+    window.__acks = [];
+    window.DustNet.on('admin-message', (m) => window.__acks.push(m));
+    window.DustNet.sendRaw({ t: 'admin_login', password: pw });
+  }, ADMIN_PASSWORD);
+  await page.waitForFunction(
+    () => window.__acks.some((a) => a.t === 'admin_ack' && a.action === 'login'),
+    null, { timeout: 8000 },
+  );
+}
+
+// Ack-waiting marshal teleport (gust/smoke-probe pattern). heading 0 = north,
+// momentum zeroed on landing — the sound geometry parks cars still and aimed
+// down the same lane.
+async function adminTeleport(page, spot, heading) {
+  const id = await page.evaluate(
+    () => window.dustValley.scene.scenes[0].locals[0].net.playerId,
+  );
+  await page.evaluate(({ id, spot, heading }) => {
+    window.__cmdMark = (window.__acks || []).length;
+    const cmd = { t: 'admin', cmd: 'teleport', target: id };
+    if (spot.landmark) cmd.landmark = spot.landmark;
+    else { cmd.x = spot.x; cmd.y = spot.y; }
+    if (heading !== null && heading !== undefined) cmd.heading = heading;
+    window.DustNet.sendRaw(cmd);
+  }, { id, spot, heading });
+  await page.waitForFunction(
+    () => (window.__acks || []).slice(window.__cmdMark).some(
+      (a) => a.t === 'admin_error' || (a.t === 'admin_ack' && a.action === 'teleport'),
+    ),
+    null, { timeout: 8000 },
+  );
+  const reply = await page.evaluate(
+    () => (window.__acks || []).slice(window.__cmdMark).find(
+      (a) => a.t === 'admin_error' || (a.t === 'admin_ack' && a.action === 'teleport'),
+    ),
+  );
+  if (reply.t === 'admin_error') throw new Error('teleport rejected: ' + reply.message);
+}
+
+// park a car at x/y facing north (heading 0), through the marshal channel
+async function placeCar(page, x, y) {
+  await adminTeleport(page, { x, y }, 0);
+}
+
+// switch cars the online way: the sim gates switches server-side on
+// nearMech && speed <= 45, so the car is placed at the mechanic first
+// (teleport lands it there with momentum zeroed), the carN press rides the
+// input stream (setVirtual's rising edge queues it), and the swap comes back
+// on the row — remote.js calls switchCar on the key change, which is also
+// what plays the setCar sound. switch_car wipes the ability cooldowns, so
+// the ability press that follows always fires.
+//
+// The ability window must be CLOSED before the car moves: an open charge
+// window forces full throttle (tools/sim.py update_player — `if charging:
+// throttle = 1.0`, accel x2.2, maxSpeed x2) and the car re-accelerates off
+// the teleport pad, over the shop's 45 px/s gate — and handle_interactions
+// silently DRAINS every carN press while canSwitch is false, so the swap
+// never happens. ab down is the window-closed signal: the server mirrors
+// ab = abilityActive > 0 (server.py) and remote.js stubs the local seat's
+// abilityActive to 0.1 while the bit is up, 0 when it drops. Cannon never
+// raises ab at all; flight lands (abilityActive hits 0) before the bit drops.
+async function switchCarAtMechanic(page, carIndex) {
+  await page.waitForFunction(
+    () => window.dustValley.scene.scenes[0].locals[0].player.abilityActive === 0,
+    null, { timeout: 15000 },
+  );
+  const mech = await page.evaluate(() => ({
+    x: INTERACT.mechanic.x,
+    y: INTERACT.mechanic.y,
+  }));
+  await adminTeleport(page, { x: mech.x, y: mech.y }, 0);
+  await page.waitForTimeout(150); // settle: nearMech && speed <= 45
+  // belt-and-braces on the gate: the teleport zeroed momentum and the
+  // ability window is closed, so nothing should be moving — if it is,
+  // surface it here instead of a mysterious switch timeout
+  await page.waitForFunction(
+    () => (window.dustValley.scene.scenes[0].locals[0].player.speed || 0) <= 45,
+    null, { timeout: 5000 },
+  );
+  await page.evaluate((n) => {
+    const action = `car${n}`;
+    DustKeys.setVirtual(0, action, true);
+    DustKeys.setVirtual(0, action, false);
+  }, carIndex + 1);
+  // the swap lands server-side and rides the row back — poll for it instead
+  // of a fixed wait (a press to the car already held is a sim no-op, and the
+  // wait resolves on the already-current index)
+  await page.waitForFunction(
+    (n) => window.dustValley.scene.scenes[0].locals[0].current === n,
+    carIndex, { timeout: 8000 },
   );
 }
 
@@ -90,30 +206,6 @@ async function resetCounters(page) {
 
 async function counters(page) {
   return page.evaluate(() => ({ ...window.__snd }));
-}
-
-async function placeCar(page, x, y) {
-  await page.evaluate(({ x, y }) => {
-    const l = window.dustValley.scene.scenes[0].locals[0];
-    const p = l.player;
-    p.container.x = x;
-    p.container.y = y;
-    p.heading = 0; // north, away from anything interesting
-    p.vx = 0;
-    p.vy = 0;
-  }, { x, y });
-}
-
-// switch car + clear every ability timer so the press always fires
-async function prepFire(page, carIndex) {
-  await page.evaluate((idx) => {
-    const s = window.dustValley.scene.scenes[0];
-    const l = s.locals[0];
-    switchCar(s, l, idx);
-    l.player.abilityCd = 0;
-    l.player.abilityActive = 0;
-  }, carIndex);
-  await page.waitForTimeout(120);
 }
 
 async function pressAbility(page) {
@@ -146,6 +238,12 @@ test('sound probe: every ability sounds locally and remotely', async ({ page, co
   await instrument(page);
   await instrument(rival);
 
+  // both tabs drive their own single local seat; the marshal channel places
+  // every car from here on
+  expect(await page.evaluate(() => window.dustValley.scene.scenes[0].locals.length)).toBe(1);
+  await adminLogin(page);
+  await adminLogin(rival);
+
   // ---- park both cars 80 px apart in open desert, host west / rival east ----
   await placeCar(page, 2450, 1500);
   await placeCar(rival, 2530, 1500);
@@ -159,17 +257,33 @@ test('sound probe: every ability sounds locally and remotely', async ({ page, co
 
   // ============ phase A: local sounds on the host ============
 
-  // A1 — all six roster cars produce a profile change via setCar
+  // A1 — all six roster cars produce a profile change via setCar. Online the
+  // swap is server-gated at the shop: park at the mechanic once and ride the
+  // car1–car6 presses through the input stream; each swap comes back on the
+  // row and the row-driven switchCar plays setCar (a client-side switchCar
+  // would be reverted by the next row carrying the sim's car).
+  const mech = await page.evaluate(() => ({
+    x: INTERACT.mechanic.x,
+    y: INTERACT.mechanic.y,
+  }));
+  await adminTeleport(page, { x: mech.x, y: mech.y }, 0);
+  await page.waitForTimeout(150); // settle: nearMech && speed <= 45
   await resetCounters(page);
   for (let i = 0; i < SWITCH_ORDER.length; i++) {
-    await page.evaluate((idx) => {
-      const s = window.dustValley.scene.scenes[0];
-      switchCar(s, s.locals[0], idx);
-    }, SWITCH_ORDER[i]);
+    const idx = SWITCH_ORDER[i];
+    await page.evaluate((n) => {
+      const action = `car${n}`;
+      DustKeys.setVirtual(0, action, true);
+      DustKeys.setVirtual(0, action, false);
+    }, idx + 1);
+    await page.waitForFunction(
+      (n) => window.dustValley.scene.scenes[0].locals[0].current === n,
+      idx, { timeout: 8000 },
+    );
     const st = await counters(page);
     expect(st.setCar, `switch ${i + 1} calls setCar`).toBe(i + 1);
     const profile = await page.evaluate(() => window.DustAudio.profile);
-    expect(profile, `profile after switch ${i + 1}`).toBe(CAR_KEYS[SWITCH_ORDER[i]]);
+    expect(profile, `profile after switch ${i + 1}`).toBe(CAR_KEYS[idx]);
   }
 
   // A2 — each state ability fires its own sound locally, and the rival
@@ -182,9 +296,11 @@ test('sound probe: every ability sounds locally and remotely', async ({ page, co
     { idx: 5, sound: 'whoosh' },  // blaze FLIGHT
   ];
   for (const f of localFires) {
+    // switch the host's car at the shop (the swap wipes the cooldowns), then
+    // park both cars 80 px apart in open desert
+    await switchCarAtMechanic(page, f.idx);
     await placeCar(page, 2450, 1500);
     await placeCar(rival, 2530, 1500);
-    await prepFire(page, f.idx);
     await resetCounters(page);
     await resetCounters(rival);
     await pressAbility(page);
@@ -204,9 +320,9 @@ test('sound probe: every ability sounds locally and remotely', async ({ page, co
   // A3 — cannon: fire crack now, burst boom when the shell runs out of
   // range (240 px, ~0.4 s); the rival 253 px from the burst point hears the
   // shot-relay crack and the relayed blast — one of each, never doubled
+  await switchCarAtMechanic(page, 3); // ridge
   await placeCar(page, 2450, 1500);
   await placeCar(rival, 2530, 1500);
-  await prepFire(page, 3); // ridge
   await resetCounters(page);
   await resetCounters(rival);
   await pressAbility(page);
@@ -238,9 +354,9 @@ test('sound probe: every ability sounds locally and remotely', async ({ page, co
     { idx: 5, sound: 'whoosh' },  // blaze FLIGHT
   ];
   for (const f of remoteFires) {
+    await switchCarAtMechanic(rival, f.idx);
     await placeCar(rival, 2530, 1500);
     await placeCar(page, 2450, 1500);
-    await prepFire(rival, f.idx);
     await resetCounters(page);
     await resetCounters(rival);
     await pressAbility(rival);
@@ -260,9 +376,9 @@ test('sound probe: every ability sounds locally and remotely', async ({ page, co
   // B2 — ridge cannon remotely: fire crack on the 'shot' relay, boom on
   // the 'blast' relay — and exactly one crack (the ab transition skips
   // ridge, so the two never double up)
+  await switchCarAtMechanic(rival, 3);
   await placeCar(rival, 2530, 1500);
   await placeCar(page, 2450, 1500);
-  await prepFire(rival, 3);
   await resetCounters(page);
   await resetCounters(rival);
   await pressAbility(rival);
@@ -280,13 +396,13 @@ test('sound probe: every ability sounds locally and remotely', async ({ page, co
 
   // ============ phase C: the distance gate ============
   // a rival beyond the 700 px radius is silent on the host (1000 px west)
+  await switchCarAtMechanic(rival, 0); // comet (the swap wipes the cooldowns)
   await placeCar(rival, 1450, 1500);
   await page.waitForFunction(
     () => window.dustValley.scene.scenes[0].remotes.playerList()
       .some((p) => Math.hypot(p.x - 1450, p.y - 1500) < 150),
     null, { timeout: 15000 },
   );
-  await prepFire(rival, 0); // comet
   await resetCounters(page);
   await resetCounters(rival);
   await pressAbility(rival);

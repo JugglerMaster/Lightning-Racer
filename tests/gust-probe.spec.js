@@ -18,14 +18,34 @@
 //   - roster length 6 (Sparkle is #5; §9's Blaze came after), key 5 selects
 //     Sparkle (through the mechanic gate)
 //   - two-tab gust: the first cloud touch throws the victim's car down the
-//     lane (gk spikes to ~GUST_BLOW, ~280 px of slide — at 900 px/s the car
-//     clears the 175 px reach in ~0.2 s, then the tail decays), zero damage,
-//     the shooter never pushes itself, remote tint + cloud visible
+//     lane (the row's drift rate spikes to the blow, ~280 px of slide), zero
+//     damage, the shooter never pushes itself, remote tint + cloud visible
 //   - §26 re-arm: leaving the corridor (or the window closing) re-arms the
 //     one-shot flag, so a re-entering / next-window car is thrown again
 //   - gust immunities: nitro i-frames / mid-CHARGE / mid-SILK / mid-FLIGHT
 //     resist the wind (updateGustWind skips them)
 //   - surge: +35% top speed / +50% accel for the 1.2 s window
+//
+// §50 migration (admin channel): the server sim owns car state online, so the
+// old client-side placement writes (p.container.x/y, p.heading, p.vx/p.vy,
+// p.gkx/gky, p.abilityCd) are inert here — placement goes through the marshal
+// channel (admin login + ack-waiting teleport; the dedicated server carries
+// ADMIN_PASSWORD), the car switch rides the car5 input key at the mechanic
+// (the sim gates switches server-side on nearMech && speed <= 45), and every
+// assertion reads server-authoritative state instead of client physics:
+//   - positions come off the seat's raw snapshot row (no render lerp);
+//   - the §26 blow kick shows up as the row's DRIFT RATE — the gk field is a
+//     position-level impulse the server never mirrors, and the blow's
+//     ~900 px/s kick is an order of magnitude above the ~184 px/s the
+//     sustained wind alone plateaus at;
+//   - the surge is proven with actual speed (effectiveMaxSpeed is offline
+//     client math in updatePlayer that the sim never mirrors);
+//   - the ability cooldown is sim-authoritative: phase 3 waits the mirrored
+//     p.abilityCd out instead of zeroing it.
+// Phase 2 (the immunities) stays a hand-run synchronous block: it calls the
+// client's own updateGustWind inside one evaluate, and no server tick can
+// interleave mid-evaluate, so the client gate code is still exercised
+// directly even online.
 //
 // Geometry (verified against js/cars.js gustScaleAt):
 //   shooter (2000,1000) heading PI/2 -> forward (1,0) (east)
@@ -34,9 +54,9 @@
 //   the blow + wind slide the victim down the lane with no lateral component
 //   (the lane runs clear to the right road band at x 2900). The 50 px gap
 //   is deliberate: cars are 36 px long, so anything under 36 px puts the two
-//   boxes in contact and the client's car-on-car separation (the MP overlap
-//   fix) shoves the shooter out from under the victim — the "shooter never
-//   moves" assertion below measures the gust alone, not contact physics.
+//   boxes in contact and the car-on-car separation shoves the shooter out from
+//   under the victim — the "shooter never moves" assertion below measures the
+//   gust alone, not contact physics.
 //
 // Headless Chromium keeps every page "visible" with rAF running (verified),
 // so both tabs simulate physics simultaneously.
@@ -54,12 +74,14 @@ test.setTimeout(120_000);
 // cars drive straight down the GAS spur that runs through the driveway. Hence a
 // private server: AI fuel starts at 1.0 and the first refuel trigger is ~92 s
 // away, so no errand traffic can exist during this run. See
-// tests/dedicated-server.js.
+// tests/dedicated-server.js. ADMIN_PASSWORD unlocks the marshal channel both
+// tabs place their cars through.
 const DEDICATED_PORT = 8233;
+const ADMIN_PASSWORD = 'gust-probe';
 let dedicated = null;
 
 test.beforeAll(async () => {
-  dedicated = await startDedicatedServer(DEDICATED_PORT);
+  dedicated = await startDedicatedServer(DEDICATED_PORT, { ADMIN_PASSWORD });
 });
 
 test.afterAll(async () => {
@@ -113,17 +135,61 @@ async function waitPlaying(page) {
   }
 }
 
-// peak speed + effectiveMaxSpeed recorder (runs on the shooter tab)
+async function adminLogin(page) {
+  await page.evaluate((pw) => {
+    window.__acks = [];
+    window.DustNet.on('admin-message', (m) => window.__acks.push(m));
+    window.DustNet.sendRaw({ t: 'admin_login', password: pw });
+  }, ADMIN_PASSWORD);
+  await page.waitForFunction(
+    () => window.__acks.some((a) => a.t === 'admin_ack' && a.action === 'login'),
+    null, { timeout: 8000 },
+  );
+}
+
+// Ack-waiting marshal teleport (cannon/ramp-probe pattern). spot is {x, y} or
+// {landmark}; heading and speed are optional — speed seeds the landing
+// momentum along the heading (it never re-aims), so a probe can kick a car
+// off without driving it there.
+async function adminTeleport(page, spot, heading, speed) {
+  const id = await page.evaluate(
+    () => window.dustValley.scene.scenes[0].locals[0].net.playerId,
+  );
+  await page.evaluate(({ id, spot, heading, speed }) => {
+    window.__cmdMark = (window.__acks || []).length;
+    const cmd = { t: 'admin', cmd: 'teleport', target: id };
+    if (spot.landmark) cmd.landmark = spot.landmark;
+    else { cmd.x = spot.x; cmd.y = spot.y; }
+    if (heading !== null && heading !== undefined) cmd.heading = heading;
+    if (speed !== null && speed !== undefined) cmd.speed = speed;
+    window.DustNet.sendRaw(cmd);
+  }, { id, spot, heading, speed });
+  await page.waitForFunction(
+    () => (window.__acks || []).slice(window.__cmdMark).some(
+      (a) => a.t === 'admin_error' || (a.t === 'admin_ack' && a.action === 'teleport'),
+    ),
+    null, { timeout: 8000 },
+  );
+  const reply = await page.evaluate(
+    () => (window.__acks || []).slice(window.__cmdMark).find(
+      (a) => a.t === 'admin_error' || (a.t === 'admin_ack' && a.action === 'teleport'),
+    ),
+  );
+  if (reply.t === 'admin_error') throw new Error('teleport rejected: ' + reply.message);
+}
+
+// peak speed recorder (runs on the shooter tab): p.speed is the sim's
+// velocity magnitude mirrored off the row — the client's own p.vx/p.vy are
+// never written online (§50)
 async function installPeakSampler(page) {
   await page.evaluate(() => {
-    window.__peak = { speed: 0, ems: 0 };
+    window.__peak = { speed: 0 };
     const samp = () => {
       const g = window.dustValley;
       const s = g && g.scene && g.scene.scenes[0];
       if (s && s.locals && s.locals[0]) {
         const p = s.locals[0].player;
-        window.__peak.speed = Math.max(window.__peak.speed, Math.hypot(p.vx, p.vy));
-        window.__peak.ems = Math.max(window.__peak.ems, p.effectiveMaxSpeed || 0);
+        window.__peak.speed = Math.max(window.__peak.speed, p.speed || 0);
       }
       requestAnimationFrame(samp);
     };
@@ -160,14 +226,19 @@ async function installTintScanner(page) {
   });
 }
 
+// State read straight off the seat's raw snapshot row: positions are the
+// sim's (no render lerp), damage is the mirrored gauge, and the ability bit
+// is the window flag the row carries.
 async function localState(page) {
   return page.evaluate(() => {
-    const l = window.dustValley.scene.scenes[0].locals[0];
+    const s = window.dustValley.scene.scenes[0];
+    const l = s.locals[0];
+    const row = s.remotes.row(l.net.playerId);
     return {
-      x: l.player.container.x,
-      y: l.player.container.y,
-      damage: l.roster[l.current].damage,
-      abilityActive: l.player.abilityActive,
+      x: row ? row.x : l.player.container.x,
+      y: row ? row.y : l.player.container.y,
+      damage: row ? row.dmg : l.roster[l.current].damage,
+      abilityActive: row ? row.ab : (l.player.abilityActive > 0 ? 1 : 0),
     };
   });
 }
@@ -192,6 +263,10 @@ test('Sparkle gust probe: blow-away throw, corridor push, immunities, surge, rem
   expect(await page.evaluate(() => window.dustValley.scene.scenes[0].locals.length)).toBe(1);
   expect(await victim.evaluate(() => window.dustValley.scene.scenes[0].locals.length)).toBe(1);
 
+  // both tabs place their cars through the marshal channel
+  await adminLogin(page);
+  await adminLogin(victim);
+
   // ---- roster: fifth car is Sparkle, the gust car ----
   const roster = await page.evaluate(() => ({
     len: ROSTER.length,
@@ -212,20 +287,28 @@ test('Sparkle gust probe: blow-away throw, corridor push, immunities, surge, rem
   await installTintScanner(victim);
 
   // ---- key 5 selects Sparkle at the mechanic (the shop gate) ----
-  await page.evaluate(() => {
-    const l = window.dustValley.scene.scenes[0].locals[0];
-    const p = l.player;
-    p.container.x = INTERACT.mechanic.x;
-    p.container.y = INTERACT.mechanic.y;
-    p.vx = 0;
-    p.vy = 0;
-  });
+  // The sim gates car switches server-side (nearMech && speed <= 45), so the
+  // car is placed at the mechanic through the marshal channel first — the
+  // teleport lands it there with momentum zeroed — and the car5 press rides
+  // the input stream (setVirtual's rising edge queues the press; the sim
+  // swaps the seat's car and the row carries the new key back, remote.js
+  // calls switchCar on the change).
+  const mech = await page.evaluate(() => ({
+    x: INTERACT.mechanic.x,
+    y: INTERACT.mechanic.y,
+  }));
+  await adminTeleport(page, { x: mech.x, y: mech.y });
   await page.waitForTimeout(150); // settle: nearMech && speed <= 45
   await page.evaluate(() => {
     DustKeys.setVirtual(0, 'car5', true);
     DustKeys.setVirtual(0, 'car5', false);
   });
-  await page.waitForTimeout(200);
+  // the swap lands server-side and rides the row back — poll for it instead
+  // of a fixed wait
+  await page.waitForFunction(() => {
+    const l = window.dustValley.scene.scenes[0].locals[0];
+    return l.current === 4 && l.player.sprite.texture.key === 'car_sparkle';
+  }, null, { timeout: 8000 });
   const sel = await page.evaluate(() => {
     const l = window.dustValley.scene.scenes[0].locals[0];
     return { current: l.current, texture: l.player.sprite.texture.key };
@@ -240,43 +323,42 @@ test('Sparkle gust probe: blow-away throw, corridor push, immunities, surge, rem
   );
 
   // ---- phase 1: sustained gust -> forward lane push, zero damage ----
-  await page.evaluate(() => {
-    const l = window.dustValley.scene.scenes[0].locals[0];
-    const p = l.player;
-    p.container.x = 2000;
-    p.container.y = 1000;
-    p.heading = Math.PI / 2; // facing east
-    p.vx = 0;
-    p.vy = 0;
-    p.gkx = 0;
-    p.gky = 0;
-    p.abilityCd = 0;
-    window.__peak.speed = 0;
-    window.__peak.ems = 0;
-  });
+  // Place both cars through the marshal channel (heading PI/2 = facing east;
+  // the teleport zeroes the sim's gk field on landing).
+  await adminTeleport(page, { x: 2000, y: 1000 }, Math.PI / 2);
+  await adminTeleport(victim, { x: 2050, y: 1008 }, Math.PI / 2);
+
+  // §26: record the peak row DRIFT RATE across the window — the one-shot
+  // blow kick spikes the victim's position-level gk field to ~GUST_BLOW
+  // (900 px/s of drift, clamped at GUST_KMAX 1100), an order of magnitude
+  // above the ~184 px/s the sustained wind alone plateaus at. The gk field
+  // itself is server-authoritative and never mirrored, so the raw row's
+  // x/y drift rate is the observable.
   await victim.evaluate(() => {
-    const l = window.dustValley.scene.scenes[0].locals[0];
-    const p = l.player;
-    p.container.x = 2050;
-    p.container.y = 1008; // 50 px ahead (clear of the 36 px car length), 8 px right of the lane line
-    p.heading = Math.PI / 2;
-    p.vx = 0;
-    p.vy = 0;
-    p.gkx = 0;
-    p.gky = 0;
-    p.gustBlown = false;
-    // §26: record the peak gk magnitude + the blow flag across the window —
-    // the one-shot throw spikes the field to ~GUST_BLOW on the first cloud
-    // touch, far above the ~220 the sustained wind alone could reach
-    window.__gustPeak = { gk: 0, blown: false };
+    window.__gustPeak = { drift: 0 };
     const samp = () => {
-      const q = window.dustValley.scene.scenes[0].locals[0].player;
-      window.__gustPeak.gk = Math.max(window.__gustPeak.gk, Math.hypot(q.gkx || 0, q.gky || 0));
-      if (q.gustBlown) window.__gustPeak.blown = true;
+      const s = window.dustValley.scene.scenes[0];
+      const l = s.locals[0];
+      const row = s.remotes.row(l.net.playerId);
+      const now = performance.now();
+      if (row) {
+        if (window.__gLast) {
+          const dt = (now - window.__gLast.t) / 1000;
+          if (dt >= 0.008) {
+            const rate = Math.hypot(row.x - window.__gLast.x,
+                                    row.y - window.__gLast.y) / dt;
+            if (rate > window.__gustPeak.drift) window.__gustPeak.drift = rate;
+            window.__gLast = { x: row.x, y: row.y, t: now };
+          }
+        } else {
+          window.__gLast = { x: row.x, y: row.y, t: now };
+        }
+      }
       requestAnimationFrame(samp);
     };
     requestAnimationFrame(samp);
   });
+
   // let the shooter's position + car reach the server so the victim's remote
   // Sparkle proxy is in place before the window opens: poll the victim's own
   // remote list (the network is wall-clock, but the victim's snapshot
@@ -294,13 +376,15 @@ test('Sparkle gust probe: blow-away throw, corridor push, immunities, surge, rem
   const before = await localState(victim);
   const shooterBefore = await localState(page);
 
+  // the press rides the input stream like any other key (setVirtual's rising
+  // edge queues it); the sim opens the window off the shooter's synced state
   await page.evaluate(() => {
     DustKeys.setVirtual(0, 'ability', true);
     DustKeys.setVirtual(0, 'ability', false);
   });
   // 1.2 s window + slide decay + sync, all on condition: the shooter's clock
-  // opens and closes the window, then the victim's gk field settles once the
-  // synced window closes and its slide is over
+  // opens and closes the window (the mirrored ab bit), then the victim's row
+  // has to come to rest once the wind tail has fully decayed
   await page.waitForFunction(
     () => window.dustValley.scene.scenes[0].locals[0].player.abilityActive > 0,
     null, { timeout: 15000 },
@@ -309,26 +393,31 @@ test('Sparkle gust probe: blow-away throw, corridor push, immunities, surge, rem
     () => window.dustValley.scene.scenes[0].locals[0].player.abilityActive <= 0,
     null, { timeout: 20000 },
   );
-  await victim.waitForFunction(
-    () => {
-      const p = window.dustValley.scene.scenes[0].locals[0].player;
-      return Math.abs(p.gkx || 0) + Math.abs(p.gky || 0) < 25;
-    },
-    null, { timeout: 20000 },
-  );
+  // wait for the row to stop moving: a 250 ms observation span with less
+  // than 1 px of travel means the blow's exponential tail (e^-3.5t) has
+  // decayed to a crawl — restart the span if it hasn't
+  await victim.waitForFunction(() => {
+    const s = window.dustValley.scene.scenes[0];
+    const l = s.locals[0];
+    const row = s.remotes.row(l.net.playerId);
+    if (!row) return false;
+    const now = performance.now();
+    if (!window.__restMark) {
+      window.__restMark = { t: now, x: row.x, y: row.y };
+      return false;
+    }
+    if (now - window.__restMark.t < 250) return false;
+    const moved = Math.hypot(row.x - window.__restMark.x,
+                             row.y - window.__restMark.y);
+    if (moved < 1.0) return true;
+    window.__restMark = { t: now, x: row.x, y: row.y };
+    return false;
+  }, null, { timeout: 20000 });
 
   const after = await localState(victim);
   const tint = await victim.evaluate(() => window.__tint);
   const gustPeak = await victim.evaluate(() => window.__gustPeak);
-  const shooterAfter = await page.evaluate(() => {
-    const l = window.dustValley.scene.scenes[0].locals[0];
-    return {
-      x: l.player.container.x,
-      y: l.player.container.y,
-      damage: l.roster[l.current].damage,
-      peak: window.__peak,
-    };
-  });
+  const shooterAfter = await localState(page);
 
   const dx = after.x - before.x;
   const dy = after.y - before.y;
@@ -337,10 +426,9 @@ test('Sparkle gust probe: blow-away throw, corridor push, immunities, surge, rem
   // brief wind burst — well clear of the ~200 the sustained wind alone gives
   expect(dx, 'victim was thrown forward down the lane by the blow + wind').toBeGreaterThan(200);
   expect(Math.abs(dy), 'the push is forward, not lateral').toBeLessThan(25);
-  // §26 blow-away: the sustained wind alone plateaus near GUST_ACC*scale/3.5
-  // ≈ 184 px/s, so a peak above 700 can only be the one-shot GUST_BLOW throw
-  expect(gustPeak.gk, 'the first cloud touch spiked gk to the blow').toBeGreaterThan(700);
-  expect(gustPeak.blown, "the victim's one-shot flag fired").toBe(true);
+  // §26 blow-away: the sustained wind alone plateaus near 184 px/s of row
+  // drift, so a peak above 500 can only be the one-shot GUST_BLOW kick
+  expect(gustPeak.drift, 'the first cloud touch spiked the drift to the blow').toBeGreaterThan(500);
   expect(after.damage).toBe(before.damage); // the gust deals no damage
   expect(after.abilityActive).toBe(0);      // the victim wasn't the shooter
   expect(tint.tintSeen, 'remote lavender tint landed').toBe(true);
@@ -351,14 +439,19 @@ test('Sparkle gust probe: blow-away throw, corridor push, immunities, surge, rem
     'shooter moved under its own gust',
   ).toBeLessThan(2);
   expect(shooterAfter.damage).toBe(shooterBefore.damage);
-  // surge hook (sand terrain: 350*0.55 = 192.5 -> *1.35 = 259.9)
-  expect(shooterAfter.peak.ems, 'effectiveMaxSpeed rose during the window').toBeGreaterThan(250);
+  // The surge's effectiveMaxSpeed lift (sand: 192.5 -> 259.9 at *1.35) is
+  // offline client math in updatePlayer that the sim never mirrors — phase 3
+  // below proves the surge with the car's actual speed instead.
 
   // ---- phase 2: immunities — the wind doesn't touch active abilities ----
   // updateGustWind is the only push path now. We inject a synthetic Sparkle
   // source through gustList and run the corridor push by hand on the victim
   // tab: phase 1 proved the network chain, so this isolates the immunity gate
   // (ability kind + abilityActive). Eight 60 fps frames build a clear field.
+  // The whole block runs inside ONE synchronous evaluate — no server tick can
+  // interleave mid-run — so the client's own gate code (cars.js
+  // updateGustWind) is exercised directly even online; the snapshot rows keep
+  // flowing around it but never touch these fields until it returns.
   const immunity = await victim.evaluate(() => {
     const s = window.dustValley.scene.scenes[0];
     const l = s.locals[0];
@@ -432,6 +525,13 @@ test('Sparkle gust probe: blow-away throw, corridor push, immunities, surge, rem
   // (On the dedicated server above no errand can exist during this run at all
   // — the exclusion only matters if the probe ever moves back to the shared
   // world.)
+  // The shooter spent phase 1's 6 s ability cooldown; online the cooldown is
+  // sim-authoritative (p.abilityCd mirrors the row's ac) — wait it out instead
+  // of zeroing it (client writes are inert).
+  await page.waitForFunction(
+    () => window.dustValley.scene.scenes[0].locals[0].player.abilityCd <= 0,
+    null, { timeout: 15000 },
+  );
   await page.waitForFunction(() => {
     const s = window.dustValley.scene.scenes[0];
     if (!s.remotes) return false;
@@ -441,23 +541,14 @@ test('Sparkle gust probe: blow-away throw, corridor push, immunities, surge, rem
     });
   }, null, { timeout: 30000 });
 
-  await page.evaluate(() => {
-    const l = window.dustValley.scene.scenes[0].locals[0];
-    const p = l.player;
-    p.container.x = 1300;
-    p.container.y = 480;
-    p.heading = Math.PI; // facing south, down the driveway
-    p.vx = 0;
-    p.vy = 330; // seeded forward speed (heading PI -> forward is +y)
-    p.gkx = 0;
-    p.gky = 0;
-    p.abilityCd = 0;
-    window.__peak.speed = 0;
-    window.__peak.ems = 0;
-  });
+  // Place on the driveway facing south with a seeded 330 px/s (the teleport's
+  // speed seed — heading PI points forward +y), hold the throttle, and fire:
+  // the surge window lifts the sim's own top-speed ceiling and the sampler's
+  // mirrored p.speed must cross 400 inside it.
   await page.evaluate(() => { DustKeys.setVirtual(0, 'up', true); });
-  await page.waitForTimeout(120);
+  await adminTeleport(page, { x: 1300, y: 480 }, Math.PI, 330);
   await page.evaluate(() => {
+    window.__peak.speed = 0;
     DustKeys.setVirtual(0, 'ability', true);
     DustKeys.setVirtual(0, 'ability', false);
   });
@@ -479,7 +570,8 @@ test('Sparkle gust probe: blow-away throw, corridor push, immunities, surge, rem
 
   const surge = await page.evaluate(() => window.__peak);
   expect(surge.speed, 'surge drove past 400 px/s').toBeGreaterThan(400);
-  expect(surge.ems, 'effectiveMaxSpeed reached 350*1.35').toBeGreaterThan(465);
+  // effectiveMaxSpeed itself (350*1.35 = 472.5) is offline client math the
+  // sim never mirrors — the >400 speed bound above is its online observable.
 
   expect(errors).toEqual([]);
 });
