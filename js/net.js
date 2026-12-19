@@ -538,6 +538,8 @@ const DustNet = (() => {
   let input2 = null;
   let p2Row = null;
   let playersBtn = null;
+  let deviceBtn = null;
+  let deviceBtn2 = null;
   let joinBtn = null;
   let offlineBtn = null;
   let statusEl = null;
@@ -586,6 +588,28 @@ const DustNet = (() => {
     const count = DustLocal.count();
     if (playersBtn) playersBtn.textContent = 'PLAYERS: ' + count;
     if (p2Row) p2Row.style.display = count === 2 ? 'block' : 'none';
+  }
+
+  // §55: per-seat input-device declaration — each button cycles the seat
+  // between KEYBOARD and GAMEPAD (session-only seat state; the join overlay
+  // reappears after a reload, which is where it gets set again). The seat-2
+  // button lives inside p2Row, so it shows/hides with the seat count like the
+  // P2 name row; offline join gets the same toggle for free.
+  function renderDeviceToggles() {
+    if (!window.DustKeys) return;
+    const label = (seat) => 'PLAYER ' + (seat + 1) + ': ' +
+      (DustKeys.deviceMode(seat) === 'gamepad' ? 'GAMEPAD' : 'KEYBOARD');
+    if (deviceBtn) deviceBtn.textContent = label(0);
+    if (deviceBtn2) deviceBtn2.textContent = label(1);
+  }
+
+  function wireDeviceToggle(btn, seat) {
+    if (!btn || !window.DustKeys) return;
+    btn.addEventListener('click', () => {
+      DustKeys.setDeviceMode(seat,
+        DustKeys.deviceMode(seat) === 'gamepad' ? 'keyboard' : 'gamepad');
+      renderDeviceToggles();
+    });
   }
 
   // ------------------------------------------------------------ course list
@@ -677,6 +701,8 @@ const DustNet = (() => {
       input2 = document.getElementById('nameInput2');
       p2Row = document.getElementById('p2Row');
       playersBtn = document.getElementById('playersBtn');
+      deviceBtn = document.getElementById('deviceBtn');
+      deviceBtn2 = document.getElementById('deviceBtn2');
       joinBtn = document.getElementById('joinBtn');
       offlineBtn = document.getElementById('offlineBtn');
       statusEl = document.getElementById('joinStatus');
@@ -696,6 +722,9 @@ const DustNet = (() => {
       clients[1].desiredCar = savedCar2;
     }
     renderPlayersToggle();
+    renderDeviceToggles();
+    wireDeviceToggle(deviceBtn, 0);
+    wireDeviceToggle(deviceBtn2, 1);
     loadCourses();
 
     if (playersBtn) {

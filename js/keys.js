@@ -169,6 +169,13 @@ class KeybindManager {
     this.uiCaptures = new Set();         // UI surfaces that own the keyboard
     this.activeSeat = 0;                 // which seat the rebind panel shows
     this.edgeHandlers = new Map();       // action -> [fn]
+    // §55: per-seat input-device declaration — 'keyboard' (default) or
+    // 'gamepad'. Session-only: nothing is written to localStorage, a reload
+    // goes back to keyboard, and the join overlay (which reappears after a
+    // reload) is where it is set. A gamepad-mode seat ignores its physical
+    // keyboard binds; the virtual path (touch / assigned pad feeds) is
+    // untouched either way.
+    this.deviceModes = ['keyboard', 'keyboard'];
 
     this._onKeyDown = this._handleKeyDown.bind(this);
     this._onKeyUp = this._handleKeyUp.bind(this);
@@ -182,6 +189,17 @@ class KeybindManager {
 
   seatCount() {
     return window.DustLocal ? DustLocal.count() : 1;
+  }
+
+  // §55: per-seat input-device declaration (see the constructor). 'keyboard'
+  // (default) lets the physical key path through; 'gamepad' silences it —
+  // the seat is then driven only by its CONTROLS-assigned pad (gamepad.js).
+  deviceMode(seat) {
+    return this.deviceModes[seat] === 'gamepad' ? 'gamepad' : 'keyboard';
+  }
+
+  setDeviceMode(seat, mode) {
+    this.deviceModes[seat] = mode === 'gamepad' ? 'gamepad' : 'keyboard';
   }
 
   bindsFor(playerIdx) {
@@ -217,6 +235,10 @@ class KeybindManager {
 
   isDown(playerIdx, action) {
     if (this.virtual[playerIdx] && this.virtual[playerIdx][action]) return true;
+    // §55: a gamepad-mode seat ignores its physical keyboard binds — the
+    // declaration picked at login is the contract. keyState stays raw and
+    // global, so flipping the mode mid-game never leaves stale held state.
+    if (this.deviceMode(playerIdx) === 'gamepad') return false;
     const bind = this.bindsFor(playerIdx)[action];
     return !!(bind && this.keyState[bind.code]);
   }
@@ -295,8 +317,9 @@ class KeybindManager {
   }
 
   // Pad rebind capture: gamepad.js's poll loop reports the next button press
-  // through assignGamepadButton. While a capture is pending the pad neither
-  // claims a seat nor feeds the car, so the press can't do either mid-rebind.
+  // through assignGamepadButton. While a capture is pending the pad feeds
+  // nothing, so the press can't drive the car mid-rebind (§55: there is no
+  // press-to-claim any more — pads only feed through explicit assignment).
   startGamepadListen(action, seat) {
     this.listening = null;
     this.padListening = { action, seat: seat === undefined ? this.activeSeat : seat };
@@ -324,6 +347,10 @@ class KeybindManager {
     // AI driver mode (assist / kid) or a tweaked steering sensitivity would
     // survive the reset and keep driving the seat after "RESET DEFAULTS"
     if (window.DustHandling) window.DustHandling.reset(seat);
+    // §55: the pad→seat assignments are session wiring, not bindings — a
+    // reset clears them too (device mode itself stays: it is the seat's
+    // login declaration, and the join overlay is where it is changed)
+    if (window.DustGamepad && DustGamepad.resetAssignments) DustGamepad.resetAssignments();
     this.keyState = Object.create(null);
     renderBindsPanel();
   }
@@ -417,10 +444,14 @@ class KeybindManager {
     if (event.repeat) return;
 
     // match the key against every active seat's binds; shared keys (1-4, M)
-    // reach both seats — that's a hardware reality of one keyboard
+    // reach both seats — that's a hardware reality of one keyboard. §55:
+    // gamepad-mode seats are skipped entirely (press queues and edge one-shots
+    // included) so neither can leak into a seat that declared a controller;
+    // keyState above stays raw, so a flip back to keyboard reads the held key.
     const seats = this.seatCount();
     const firedEdges = new Set(); // one edge fire per physical keypress
     for (let s = 0; s < seats; s++) {
+      if (this.deviceMode(s) === 'gamepad') continue;
       const binds = this.bindsFor(s);
       for (const def of KEYBOARD_ACTIONS) {
         const bind = binds[def.action];
@@ -605,6 +636,43 @@ function renderBindsPanel() {
   for (const def of PAD_ONLY) {
     rowsEl.appendChild(bindRow(def.label, [padBindCell(def.action, seat, padBinds)]));
   }
+
+  // ---- §55: gamepad assignment — which connected pad drives this seat ----
+  // session-only wiring (the button table above keeps persisting): the row
+  // cycles through the currently connected pads, '—' → GAMEPAD 1 → … → '—'.
+  // Assigning a pad clears any other pad on this seat and any seat the pad
+  // drove before (one pad per seat, one seat per pad).
+  const asHead = document.createElement('div');
+  asHead.className = 'binds-group';
+  asHead.textContent = 'GAMEPAD ASSIGNMENT';
+  rowsEl.appendChild(asHead);
+
+  const assignRow = document.createElement('div');
+  assignRow.className = 'bind-row';
+  const assignLabel = document.createElement('span');
+  assignLabel.className = 'bind-label';
+  assignLabel.textContent = 'Seat controller';
+  const assignBtn = document.createElement('button');
+  assignBtn.type = 'button';
+  assignBtn.className = 'bind-key';
+  const curPad = window.DustGamepad ? DustGamepad.assignmentOf(seat) : null;
+  assignBtn.textContent = curPad !== null && curPad !== undefined
+    ? 'GAMEPAD ' + (curPad + 1) : '—';
+  assignBtn.title = 'Which connected controller drives this seat — click to cycle';
+  assignBtn.addEventListener('click', () => {
+    if (!window.DustGamepad) return;
+    const pads = DustGamepad.connectedIndices();
+    if (!pads.length) return; // nothing plugged in to assign
+    const cur = DustGamepad.assignmentOf(seat);
+    const pos = cur === null || cur === undefined ? -1 : pads.indexOf(cur);
+    const next = pos + 1 < pads.length ? pads[pos + 1] : null;
+    if (next === null) DustGamepad.unassign(cur);
+    else DustGamepad.assign(next, seat);
+    renderBindsPanel();
+  });
+  assignRow.appendChild(assignLabel);
+  assignRow.appendChild(assignBtn);
+  rowsEl.appendChild(assignRow);
 
   // ---- handling: steering sensitivity + AI driver mode (per seat) ----
   const hHead = document.createElement('div');
