@@ -4343,6 +4343,101 @@ unless noted:
 
 ---
 
+## 55. Control-set assignment — a seat picks its input device `[ ]`
+
+User decision (2026-12-18): §29's press-to-claim gamepad model goes — a pad
+should not grab whichever seat the allocator hands it on first press. Each
+seat declares its input device at login (KEYBOARD or GAMEPAD), and a GAMEPAD
+seat is driven only by the controller assigned to it in CONTROLS. Unassigned
+pads do nothing (a toast points at CONTROLS); there is no press-to-claim
+fallback and no persisted pairing.
+
+### Design
+
+- **Per-seat device mode (`js/keys.js`):** `KeybindManager` gains an
+  in-memory `deviceMode` pair — `'keyboard'` (default) or `'gamepad'`, per
+  seat, with `deviceMode(seat)` / `setDeviceMode(seat, mode)`. Session-only:
+  nothing is written to localStorage, a reload goes back to keyboard, and the
+  join overlay (which reappears after a reload) is where it is set.
+- **Keyboard gating:** `isDown(playerIdx, action)` keeps its two paths
+  separate — the virtual path (touch/pad feeds) is untouched, the physical
+  `keyState[bind.code]` path counts only while the seat's mode is
+  `'keyboard'`. `_handleKeyDown` skips press-queueing for gamepad-mode seats
+  so ability/car-key one-shots can't leak in either. `keyState` itself stays
+  raw and global — gating happens at read time, so flipping the mode mid-game
+  never leaves stale held state behind.
+- **Assignment replaces claim (`js/gamepad.js`):** `claim()` and the
+  `anyInput → claim` branch are removed. The pad→seat map is now fed by an
+  explicit assignment set from CONTROLS (session-only, in-memory; the pad
+  bind table keeps persisting as §29 built it). Feed rule: a pad drives a
+  seat only when that seat's assignment names the pad's index AND the seat's
+  device mode is `'gamepad'` — a keyboard-mode seat ignores pads entirely,
+  even an assigned one. An unassigned pad with input raises the toast
+  `'GAMEPAD N — ASSIGN IT IN CONTROLS'` (rate-limited per pad); no seat is
+  ever taken by a stray press. Disconnect drops the pad's holds as today and
+  clears the assignment pointing at it — a reconnecting pad must be
+  reassigned (no sticky pairing). `padListening` rebind capture and the
+  panel/dock input-ownership hold-drop are unchanged.
+- **CONTROLS panel (`js/keys.js`):** a `GAMEPAD ASSIGNMENT` group after the
+  pad binds — per seat, a row cycling the assignment through the currently
+  connected pads ('—' → GAMEPAD 1 → GAMEPAD 2 → … → '—'), re-rendering on
+  each click. RESET DEFAULTS clears the assignments alongside the binds.
+  The panel's per-seat tabs scope the row like every other setting.
+- **Login toggle (`index.html` + `js/net.js`):** an `INPUT DEVICE` row in
+  the join form — one toggle per seat (the seat-2 toggle lives inside
+  `p2Row`, shown/hidden with the seat count like the P2 name row). The
+  button shows the current mode and cycles KEYBOARD ↔ GAMEPAD, writing
+  straight into `DustKeys.setDeviceMode`. Offline mode gets the same toggle
+  for free (device mode is seat state, not connection state).
+- **Touch stays automatic:** the touch overlay keeps feeding the virtual map
+  regardless of device mode (§3/§23 untouched) — a seat can have thumbs and
+  a declared device at once, same merged-virtual corner §29 already accepts
+  for pad+touch.
+
+### Edge cases / decisions
+
+- **Assignment is session-only (user decision 2026-12-18):** the wiring of
+  controllers to seats is a per-session decision; the button map is the
+  per-seat setting that persists. Nothing about pairing survives a reload.
+- **Mode wins over assignment:** a seat set to KEYBOARD drives off the
+  keyboard even if a pad is assigned to it — the declaration picked at login
+  is the contract.
+- **Gamepad-mode seat with no pad assigned:** the car is simply still; pad
+  presses toast the CONTROLS hint. There is no silent fallback to keyboard
+  (the seat declared otherwise) and no automatic seat grab.
+- **Two pads, one seat:** only the assigned pad feeds; the other is unassigned
+  and toasts on input. Two seats each get their own assignment row.
+- **Seat-count change at the join screen:** seat 2 starts on keyboard with no
+  assignment, like any fresh seat.
+
+### Test plan
+
+- **`tests/gamepad-probe.spec.js`** (rewrite of phase B; the rebind /
+  persistence / disconnect phases stay): fake pads stay put until assigned —
+  an idle pad claims nothing and feeds nothing; `DustGamepad.assign` (or a
+  real CONTROLS assignment-row click) puts a pad on a seat and the pad then
+  drives it; an unassigned pad's press raises the toast and drives nothing;
+  a gamepad-mode seat ignores its keyboard binds while the assigned pad still
+  feeds; reload clears the assignment but keeps the binds (session-only
+  pairing); disconnect drops the assignment and the holds.
+- **Join toggle:** the probe's join step clicks the seat's device toggle and
+  asserts `DustKeys.deviceMode` follows — both online and offline join.
+- **Gates:** `tools/check-parity.mjs` 17/17 (no sim/server code touched),
+  full Playwright suite (five baseline reds excepted), `node --check` on
+  every changed js. Dedicated :8247 probe port unchanged.
+
+### Rollout
+
+1. `js/keys.js`: device-mode state + gating, CONTROLS assignment group,
+   reset-defaults clearing.
+2. `js/gamepad.js`: claim → assignment, unassigned toast, disconnect drop,
+   introspection API (`assign`, `assignmentOf`, `connectedIndices`).
+3. `index.html` + `js/net.js`: join-overlay device toggles + wiring.
+4. Probe updates + gates, then the usual commit pattern (feature commit with
+   the claim row in progress, docs commit flipping it to shipped).
+
+---
+
 ## Build order
 
 1. ~~**0.1 boost**~~ — done (verified: browser probes + user driving test)
