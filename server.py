@@ -1874,7 +1874,7 @@ def crash_car_key(car) -> str:
 class Player:
     __slots__ = (
         "id", "name", "car", "slot", "ws", "x", "y", "heading", "vx", "vy",
-        "joined", "bump_ready", "hit_ready", "sk", "dmg", "ab", "fly",
+        "joined", "bump_ready", "hit_ready", "sk", "sl", "dmg", "ab", "fly",
         "pos", "gate", "lap", "fin", "ft", "arrived", "last_gate_at",
         "px", "py",
         # admin-teleport hop flag: the mirror skips its px/py reset for one
@@ -1914,6 +1914,10 @@ class Player:
         # client-relayed cosmetic state for network particles (PLAN.md §5):
         # sk = drifting/handbrake-slipping flag, dmg = damage 0..1
         self.sk = False
+        # §50: sim-mirrored slide flag — the slide's own state (cars.js's
+        # `sliding`, which sk only covers as a superset), mirrored for the
+        # probe's direct parity assertion and any future slide presentation
+        self.sl = False
         self.dmg = 0.0
         # marshal dock (§16): fuel / boost mirrors relayed from the client
         # (the roster is authoritative); admin flag + wrong-password strikes
@@ -1970,6 +1974,7 @@ class Player:
             "y": round(self.y, 1),
             "heading": round(self.heading, 3),
             "sk": 1 if self.sk else 0,
+            "sl": 1 if self.sl else 0,
             "dmg": round(self.dmg, 2),
             "ab": 1 if self.ab else 0,
             "fly": 1 if self.fly else 0,
@@ -4581,6 +4586,8 @@ class Game:
             # the old client state messages; the sim's drifting flag is the
             # same predicate net.js used to send)
             player.sk = loc.player.drifting
+            # slide flag for direct parity (sk is drifting, a superset of it)
+            player.sl = loc.player.sliding
             # mirror HUD prompt
             if 0 <= seat < len(self.sim_scene.huds):
                 player.prompt = self.sim_scene.huds[seat].get("prompt", "")

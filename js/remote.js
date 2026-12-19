@@ -179,6 +179,7 @@ function createRemoteManager(scene) {
     p.speed = Number(info.speed) || 0;
     if (typeof info.terrain === 'string') p.terrain = info.terrain;
     p.drifting = !!info.sk;
+    p.sliding = !!info.sl;
     p.boost = Number(info.bs) || 0;
     p.boostActive = !!info.ba;
     p.abilityCd = Number(info.ac) || 0;
