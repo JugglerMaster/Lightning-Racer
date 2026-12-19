@@ -265,6 +265,23 @@ Running list of known bugs and fix notes. Add new items at the top.
 
 ## Open
 
+- **Two players on one PC: missing mini map + seat order by first key press**
+  (reported in play 2026-12-18 via marshal ping ping-97c22e; evidence:
+  `reports/20261218-inc-20261218-202932-144619.md` + its addendum).
+  Client-side UI/input, not physics — the capture-time auto-diagnosis
+  ("sand_speed_cap") was just Dad's car parked on sand at 0 px/s. Two
+  observations + one request: **(1)** split-screen has no mini map for either
+  seat — the map draws only when the HUD is not compact (`js/hud.js:585`) and
+  every seat's HUD goes compact once a second local seat exists
+  (`js/main.js:2271`, `js/hud.js:80`); the comment calls it intentional ("no
+  room for it in split-screen"), so the fix is a design call, not a regression.
+  **(2)** seat order is first-press-wins — gamepads claim seats press-to-claim
+  (`js/gamepad.js:21-23`, `claim()` :116-130) with no persistence, so whoever
+  presses first is "PLAYER 1" every session (and `claim()` only skips seats
+  taken by other pads, not ones the keyboard/touch drives). **(3)** request:
+  persist the player→seat order in the browser (precedents: `dv_local_players`
+  `js/net.js:24-42`, `dv_course`, per-seat keybinds).
+
 - **Driving view judders; worse since the §50 server-authoritative rewrite**
   (reported in play 2026-12-17): the user sees a jittery screen while driving
   — some jitter existed before the upgrade, but it is worse now. Candidate
