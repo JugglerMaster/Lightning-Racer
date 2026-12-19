@@ -2,22 +2,23 @@
 // drawCarShape). Rebuilt as a 3D block model on the sprite grid (see carkit.js): 22 x 36 px,
 // 1 px = 0.09 m, nose at +Z. `body` is a param so the ai_ridge traffic variant (#4a6b3d) can reuse it.
 import * as THREE from 'three';
-import { X, Z, OUTLINE, WINDOW, TIRE, HEADLIGHT, TAIL, slab, merge, paint, paintMaterial, mirrors, wheels, axles, wheelClip, glyph } from './carkit.js';
+import { X, Z, OUTLINE, WINDOW, TIRE, HEADLIGHT, TAIL, slab, merge, paint, paintMaterial, mirrors, wheels, axles, wheelClip, glyph, worldUV, grunge } from './carkit.js';
 
 export const asset = {
   format: 1,
   type: 'vehicle',
   name: 'Ridge',
   tags: ['lightning-racer', 'car', 'jeep'],
-  budget: { triangles: 4000, materials: 2 },
+  budget: { triangles: 4000, materials: 2, texture: 512 },
 };
 
 export const params = {
   body: { type: 'color', default: '#3d7a3d', label: 'Body' },
   number: { type: 'boolean', default: true, label: 'Roof number' },
+  texture: { type: 'boolean', default: true, label: 'Surface grunge' },
 };
 
-export default function build({ body, number = true }) {
+export default function build({ body, number = true, texture = true }) {
   const stripe = '#5d4030';
   const parts = [];
   const push = (x0, x1, z0, z1, y0, y1, c) => parts.push(slab(x0, x1, z0, z1, y0, y1, c));
@@ -63,8 +64,11 @@ export default function build({ body, number = true }) {
 
   const root = new THREE.Group();
   root.name = 'ridge';
-  const mat = paintMaterial();
-  const shell = new THREE.Mesh(merge(parts), mat);
+  // Surface grunge: world-space UVs keep the tile real-world sized
+  // across every merged part; the map multiplies over the vertex colours.
+  const mat = paintMaterial(texture ? { map: grunge({ seed: 22, grain: 0.12, blotch: 0.20, rust: 0.45 }) } : {});
+  const shellGeo = merge(parts);
+  const shell = new THREE.Mesh(texture ? worldUV(shellGeo, 0.5) : shellGeo, mat);
   shell.name = 'shell';
   root.add(shell);
   for (const g of wheels(mat, 1.08, -0.45, stance)) root.add(g);

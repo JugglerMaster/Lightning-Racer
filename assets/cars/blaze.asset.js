@@ -9,22 +9,23 @@
 // the car_blaze palette; `body` is a param so traffic variants could reuse
 // this asset.
 import * as THREE from 'three';
-import { S, Z, OUTLINE, WINDOW, HEADLIGHT, TAIL, TIRE, WHEEL_R, WHEEL_W, slab, merge, paintMaterial, wheelClip, treadTire, glyph } from './carkit.js';
+import { S, Z, OUTLINE, WINDOW, HEADLIGHT, TAIL, TIRE, WHEEL_R, WHEEL_W, slab, merge, paintMaterial, wheelClip, treadTire, glyph, worldUV, grunge } from './carkit.js';
 
 export const asset = {
   format: 1,
   type: 'vehicle',
   name: 'Blaze',
   tags: ['lightning-racer', 'car', 'hotrod'],
-  budget: { triangles: 3000, materials: 2 },
+  budget: { triangles: 3000, materials: 2, texture: 512 },
 };
 
 export const params = {
   body: { type: 'color', default: '#e8641f', label: 'Body' },
   number: { type: 'boolean', default: true, label: 'Roof number' },
+  texture: { type: 'boolean', default: true, label: 'Surface grunge' },
 };
 
-export default function build({ body, number = true }) {
+export default function build({ body, number = true, texture = true }) {
   const stripe = '#e8e2d4';
   const parts = [];
   const push = (x0, x1, z0, z1, y0, y1, c) => parts.push(slab(x0, x1, z0, z1, y0, y1, c));
@@ -79,8 +80,11 @@ export default function build({ body, number = true }) {
 
   const root = new THREE.Group();
   root.name = 'blaze';
-  const mat = paintMaterial();
-  const shell = new THREE.Mesh(merge(parts), mat);
+  // Surface grunge: world-space UVs keep the tile real-world sized
+  // across every merged part; the map multiplies over the vertex colours.
+  const mat = paintMaterial(texture ? { map: grunge({ seed: 44, grain: 0.14, blotch: 0.18, rust: 0.10 }) } : {});
+  const shellGeo = merge(parts);
+  const shell = new THREE.Mesh(texture ? worldUV(shellGeo, 0.5) : shellGeo, mat);
   shell.name = 'shell';
   root.add(shell);
   // Wheels (user request 2026-12-10): textured tread on all four, rears

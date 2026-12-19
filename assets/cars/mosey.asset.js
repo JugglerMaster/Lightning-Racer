@@ -3,22 +3,23 @@
 // Softer volumes than the other cars, to match the rounded sprite; `body` is a param so the ai_mosey
 // traffic variant (#6b8a9a) can reuse this asset.
 import * as THREE from 'three';
-import { X, Z, OUTLINE, WINDOW, HEADLIGHT, TAIL, slab, rbox, merge, paintMaterial, mirrors, wheels, axles, wheelClip, glyph } from './carkit.js';
+import { X, Z, OUTLINE, WINDOW, HEADLIGHT, TAIL, slab, rbox, merge, paintMaterial, mirrors, wheels, axles, wheelClip, glyph, worldUV, grunge } from './carkit.js';
 
 export const asset = {
   format: 1,
   type: 'vehicle',
   name: 'Mosey',
   tags: ['lightning-racer', 'car', 'sedan'],
-  budget: { triangles: 4000, materials: 2 },
+  budget: { triangles: 4000, materials: 2, texture: 512 },
 };
 
 export const params = {
   body: { type: 'color', default: '#3d5d6b', label: 'Body' },
   number: { type: 'boolean', default: true, label: 'Roof number' },
+  texture: { type: 'boolean', default: true, label: 'Surface grunge' },
 };
 
-export default function build({ body, number = true }) {
+export default function build({ body, number = true, texture = true }) {
   const stripe = '#e8e2d4';
   const parts = [];
   const push = (x0, x1, z0, z1, y0, y1, c) => parts.push(slab(x0, x1, z0, z1, y0, y1, c));
@@ -65,8 +66,11 @@ export default function build({ body, number = true }) {
 
   const root = new THREE.Group();
   root.name = 'mosey';
-  const mat = paintMaterial();
-  const shell = new THREE.Mesh(merge(parts), mat);
+  // Surface grunge: world-space UVs keep the tile real-world sized
+  // across every merged part; the map multiplies over the vertex colours.
+  const mat = paintMaterial(texture ? { map: grunge({ seed: 55, grain: 0.10, blotch: 0.14, rust: 0.20 }) } : {});
+  const shellGeo = merge(parts);
+  const shell = new THREE.Mesh(texture ? worldUV(shellGeo, 0.5) : shellGeo, mat);
   shell.name = 'shell';
   root.add(shell);
   for (const g of wheels(mat, 0.99, -0.54)) root.add(g);

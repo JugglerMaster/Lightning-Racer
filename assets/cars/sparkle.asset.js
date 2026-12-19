@@ -4,22 +4,23 @@
 // 1 px = 0.09 m, nose at +Z. Colours follow the car_sparkle palette; `body` is a
 // param so traffic variants could reuse this asset.
 import * as THREE from 'three';
-import { X, Z, OUTLINE, WINDOW, HEADLIGHT, TAIL, slab, merge, paintMaterial, mirrors, wheels, axles, wheelClip, glyph } from './carkit.js';
+import { X, Z, OUTLINE, WINDOW, HEADLIGHT, TAIL, slab, merge, paintMaterial, mirrors, wheels, axles, wheelClip, glyph, worldUV, grunge } from './carkit.js';
 
 export const asset = {
   format: 1,
   type: 'vehicle',
   name: 'Sparkle',
   tags: ['lightning-racer', 'car', 'racer'],
-  budget: { triangles: 3000, materials: 2 },
+  budget: { triangles: 3000, materials: 2, texture: 512 },
 };
 
 export const params = {
   body: { type: 'color', default: '#a05ce8', label: 'Body' },
   number: { type: 'boolean', default: true, label: 'Roof number' },
+  texture: { type: 'boolean', default: true, label: 'Surface grunge' },
 };
 
-export default function build({ body, number = true }) {
+export default function build({ body, number = true, texture = true }) {
   const stripe = '#e8e2d4';
   const parts = [];
   const push = (x0, x1, z0, z1, y0, y1, c) => parts.push(slab(x0, x1, z0, z1, y0, y1, c));
@@ -73,8 +74,11 @@ export default function build({ body, number = true }) {
 
   const root = new THREE.Group();
   root.name = 'sparkle';
-  const mat = paintMaterial();
-  const shell = new THREE.Mesh(merge(parts), mat);
+  // Surface grunge: world-space UVs keep the tile real-world sized
+  // across every merged part; the map multiplies over the vertex colours.
+  const mat = paintMaterial(texture ? { map: grunge({ seed: 33, grain: 0.05, blotch: 0.06, rust: 0 }) } : {});
+  const shellGeo = merge(parts);
+  const shell = new THREE.Mesh(texture ? worldUV(shellGeo, 0.5) : shellGeo, mat);
   shell.name = 'shell';
   root.add(shell);
   for (const g of wheels(mat, 0.99, -0.54)) root.add(g);

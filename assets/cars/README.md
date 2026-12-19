@@ -76,6 +76,17 @@ sync by hand). The asset files are therefore the source of truth for wheel/axle/
 geometry; after editing one, re-run the bake (and `skap check` the asset) rather than
 hand-editing `js/car-sprites.js`.
 
+## Surface grunge
+
+Every roster car carries a `texture` param (on by default): `carkit.worldUV()` remaps the merged
+shell's UVs to world space (0.5 m per repeat) so `carkit.grunge()` -- a deterministic 512 px
+canvas map of fine grain, dirt blotches and rust flecks -- keeps its real-world size across every
+part and multiplies over the vertex colours, so scheme palettes still own the hue. Per-car seeds
+and wear levels match each car's role (boulder and ridge rusty, sparkle near-clean, blaze sooty).
+The map is bake-time only: the game ships the baked pixels and the hand-drawn `js/textures.js`
+fallback sprites stay unchanged. For a clean reference sprite, flip the `texture` default off
+and re-bake.
+
 ## Editing / rebuilding
 
 Requires the `skap` CLI (npm-linked to the threeforge repo) and Node. From this project root:

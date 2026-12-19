@@ -3,24 +3,25 @@
 // Colours follow the car_boulder palette; `body` is a param so the ai_boulder traffic variant (#d4c4a4)
 // can reuse this asset.
 import * as THREE from 'three';
-import { X, Z, OUTLINE, WINDOW, HEADLIGHT, TAIL, slab, merge, paintMaterial, mirrors, wheels, axles, wheelClip, glyph } from './carkit.js';
+import { X, Z, OUTLINE, WINDOW, HEADLIGHT, TAIL, slab, merge, paintMaterial, mirrors, wheels, axles, wheelClip, glyph, worldUV, grunge } from './carkit.js';
 
 export const asset = {
   format: 1,
   type: 'vehicle',
   name: 'Boulder',
   tags: ['lightning-racer', 'car', 'pickup'],
-  budget: { triangles: 3000, materials: 2 },
+  budget: { triangles: 3000, materials: 2, texture: 512 },
 };
 
 export const params = {
   body: { type: 'color', default: '#c8a878', label: 'Body' },
   number: { type: 'boolean', default: true, label: 'Roof number' },
+  texture: { type: 'boolean', default: true, label: 'Surface grunge' },
 };
 
 const BED = '#4a3327'; // bed interior, from the sprite
 
-export default function build({ body, number = true }) {
+export default function build({ body, number = true, texture = true }) {
   const stripe = '#5d4030';
   const parts = [];
   const push = (x0, x1, z0, z1, y0, y1, c) => parts.push(slab(x0, x1, z0, z1, y0, y1, c));
@@ -65,8 +66,11 @@ export default function build({ body, number = true }) {
 
   const root = new THREE.Group();
   root.name = 'boulder';
-  const mat = paintMaterial();
-  const shell = new THREE.Mesh(merge(parts), mat);
+  // Surface grunge: world-space UVs keep the tile real-world sized
+  // across every merged part; the map multiplies over the vertex colours.
+  const mat = paintMaterial(texture ? { map: grunge({ seed: 8, grain: 0.10, blotch: 0.16, rust: 0.55 }) } : {});
+  const shellGeo = merge(parts);
+  const shell = new THREE.Mesh(texture ? worldUV(shellGeo, 0.5) : shellGeo, mat);
   shell.name = 'shell';
   root.add(shell);
   for (const g of wheels(mat, 0.99, -0.54, stance)) root.add(g);
