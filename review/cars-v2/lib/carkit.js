@@ -1,0 +1,294 @@
+// Shared helpers for the review/cars-v2 car models — VENDORED copy of
+// assets/cars/carkit.js plus the depth/multi-tone extensions below. The
+// production kit is untouched until the review set is approved; when a model
+// is approved, its new helpers move into the production kit.
+//
+// The game draws its cars as 22 x 36 px top-down sprites (js/textures.js, drawCarShape).
+// These assets rebuild them as 3D block models on the same grid:
+//   1 sprite px = S metres, the sprite centre (px 11, py 18) is the world origin,
+//   the nose (sprite y = 0) points at +Z. Sprite (px, py) lands at
+//   x = (px - 11) * S, z = 1.62 - py * S.
+// All parts are vertex-coloured and merged into one 'shell' mesh per car; the four
+// wheels are separate named groups so the 'wheels' clip can spin them.
+import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+
+export const S = 0.09; // metres per sprite pixel
+export const X = (px) => (px - 11) * S;
+export const Z = (py) => (18 - py) * S;
+
+// Colours shared by all four cars (the palettes in js/textures.js).
+export const OUTLINE = '#1a1a1a';
+export const WINDOW = '#3d3d3d';
+export const TIRE = '#2b2b2b';
+export const HEADLIGHT = '#e8e2d4';
+export const TAIL = '#c8402e';
+
+// Wheels: 2 x 7 px at the sprite edges; axles at py 7 & 24 (py 6 & 23 for the jeep).
+export const WHEEL_R = 0.315;
+export const WHEEL_W = 0.18;
+export const WHEEL_X = 0.9;
+
+/** Vertex-colour a whole geometry (sRGB hex in, linear vertex colours out). */
+export function paint(g, hex) {
+  const c = new THREE.Color(hex);
+  const a = new Float32Array(g.attributes.position.count * 3);
+  for (let i = 0; i < a.length; i += 3) a.set([c.r, c.g, c.b], i);
+  g.setAttribute('color', new THREE.BufferAttribute(a, 3));
+  return g;
+}
+
+/** A box between any two corners (any order), vertex-coloured. */
+export function slab(x0, x1, z0, z1, y0, y1, color) {
+  const [xa, xb] = x0 < x1 ? [x0, x1] : [x1, x0];
+  const [za, zb] = z0 < z1 ? [z0, z1] : [z1, z0];
+  const [ya, yb] = y0 < y1 ? [y0, y1] : [y1, y0];
+  const g = new THREE.BoxGeometry(xb - xa, yb - ya, zb - za).translate((xa + xb) / 2, (ya + yb) / 2, (za + zb) / 2);
+  return paint(g, color);
+}
+
+/** A rounded box between any two corners, vertex-coloured. */
+export function rbox(x0, x1, y0, y1, z0, z1, radius, color, segments = 2) {
+  const [xa, xb] = x0 < x1 ? [x0, x1] : [x1, x0];
+  const [za, zb] = z0 < z1 ? [z0, z1] : [z1, z0];
+  const [ya, yb] = y0 < y1 ? [y0, y1] : [y1, y0];
+  const g = new RoundedBoxGeometry(xb - xa, yb - ya, zb - za, segments, radius).translate((xa + xb) / 2, (ya + yb) / 2, (za + zb) / 2);
+  return paint(g, color);
+}
+
+/** Merge pieces into one geometry (every piece must be vertex-coloured). */
+export function merge(geos) {
+  return mergeGeometries(geos.map((g) => (g.index ? g.toNonIndexed() : g)));
+}
+
+/** The one material every car part shares. */
+export function paintMaterial() {
+  return new THREE.MeshStandardMaterial({ name: 'paint', vertexColors: true, roughness: 0.6, metalness: 0.05 });
+}
+
+/** A wing mirror on each side, at the sprite's py 13..15. */
+export function mirrors(y0 = 0.46, y1 = 0.56) {
+  return [
+    slab(-WHEEL_X, -0.81, Z(15), Z(13), y0, y1, OUTLINE),
+    slab(0.81, WHEEL_X, Z(15), Z(13), y0, y1, OUTLINE),
+  ];
+}
+
+/** A cylinder with its axis along X (a wheel), centred on the origin, vertex-coloured. */
+export function tire(color = TIRE, radius = WHEEL_R, width = WHEEL_W, segments = 14) {
+  return paint(new THREE.CylinderGeometry(radius, radius, width, segments).rotateZ(Math.PI / 2), color);
+}
+
+/** A treaded tyre: the same silhouette as tire(), but the tread surface is
+ *  built as circumferential lug bands -- rib / groove / base / groove per
+ *  `lugs` lugs, with a rib centred at the top of the tyre -- so the top-down
+ *  bakes read as tread instead of a flat colour band. */
+export function treadTire(color = TIRE, radius = WHEEL_R, width = WHEEL_W, lugs = 8) {
+  const D = (Math.PI * 2) / lugs;
+  const bands = [
+    [-0.12 * D, 0.12 * D, '#454545'],
+    [0.12 * D, 0.30 * D, '#171717'],
+    [0.30 * D, 0.70 * D, color],
+    [0.70 * D, 0.88 * D, '#171717'],
+  ];
+  const geos = [];
+  for (let k = 0; k < lugs; k++) {
+    const phiC = k * D;
+    for (const [a, b, hex] of bands) {
+      const g = new THREE.CylinderGeometry(
+        radius, radius, width, 2, 1, false,
+        Math.PI / 2 - (phiC + b), b - a,
+      ).rotateZ(Math.PI / 2);
+      geos.push(paint(g, hex));
+    }
+  }
+  return merge(geos);
+}
+
+/** The four wheels as named groups at the given axle z positions; add them to the root.
+ *  opts.x sets the track; opts.front / opts.rear set per-axle { r, w };
+ *  opts.tread = lug count switches the rubber to treadTire (review v2). */
+export function wheels(mat, zFront, zRear, opts = {}) {
+  const x = opts.x ?? WHEEL_X;
+  const groups = [];
+  for (const [name, x0, z, o] of [
+    ['wheel-fl', -x, zFront, opts.front || {}],
+    ['wheel-fr', x, zFront, opts.front || {}],
+    ['wheel-rl', -x, zRear, opts.rear || {}],
+    ['wheel-rr', x, zRear, opts.rear || {}],
+  ]) {
+    const group = new THREE.Group();
+    group.name = name;
+    const r = o.r ?? WHEEL_R, w = o.w ?? WHEEL_W;
+    const geo = o.tread ? treadTire(TIRE, r, w, o.tread) : tire(TIRE, r, w);
+    geo.computeBoundingBox();
+    group.position.set(x0, -geo.boundingBox.min.y, z);
+    const m = new THREE.Mesh(geo, mat);
+    m.name = `${name}-tire`;
+    group.add(m);
+    groups.push(group);
+  }
+  return groups;
+}
+
+/** Visible axle shafts: one grey bar per axle, spanning wheel-to-wheel at axle height. */
+export function axles(zFront, zRear, opts = {}) {
+  const x = opts.x ?? WHEEL_X;
+  const r = opts.r ?? 0.06;
+  const y = opts.y ?? 0.3;
+  const color = opts.color ?? '#454545';
+  const out = [];
+  for (const [z, o] of [[zFront, opts.front || {}], [zRear, opts.rear || {}]]) {
+    const span = x + (o.w ?? WHEEL_W) / 2;
+    out.push(paint(
+      new THREE.CylinderGeometry(r, r, span * 2, 10).rotateZ(Math.PI / 2).translate(0, y, z),
+      color,
+    ));
+  }
+  return out;
+}
+
+/** A spinning-wheels clip: every wheel group turns about X (forward roll = +Z). */
+export function wheelClip(turnsPerSecond = 2) {
+  return {
+    duration: 1,
+    loop: true,
+    animate(root, t) {
+      const a = t * Math.PI * 2 * turnsPerSecond;
+      for (const name of ['wheel-fl', 'wheel-fr', 'wheel-rl', 'wheel-rr']) {
+        root.getObjectByName(name).rotation.x = a;
+      }
+    },
+  };
+}
+
+// 3 x 5 px racing-number digits -- keep identical to GLYPHS in js/textures.js.
+const GLYPHS = {
+  '0': ['111', '101', '101', '101', '111'],
+  '1': ['010', '110', '010', '010', '111'],
+  '2': ['111', '001', '111', '100', '111'],
+  '3': ['111', '001', '111', '001', '111'],
+  '4': ['101', '101', '111', '001', '001'],
+  '5': ['111', '100', '111', '001', '111'],
+  '6': ['111', '100', '101', '101', '111'],
+  '7': ['111', '001', '010', '010', '010'],
+  '8': ['111', '101', '111', '101', '111'],
+  '9': ['111', '101', '111', '001', '111'],
+};
+
+/** The game's 3 x 5 px number glyphs as pixel boxes on a roof, top row at zTop. */
+export function glyph(ch, x0, zTop, y, color) {
+  const rows = GLYPHS[ch];
+  const parts = [];
+  for (let r = 0; r < rows.length; r++) {
+    for (let c = 0; c < rows[r].length; c++) {
+      if (rows[r][c] === '1') {
+        const x = x0 + c * S;
+        const z0 = zTop - r * S;
+        parts.push(slab(x, x + S, z0 - S, z0, y, y + 0.02, color));
+      }
+    }
+  }
+  return parts;
+}
+
+// --------------------------------------------------------------------------
+// review v2 extensions -- depth + multi-tone helpers (production kit untouched)
+// --------------------------------------------------------------------------
+
+/** Mix a hex toward white (amt > 0) or black (amt < 0) in sRGB space: the
+ *  paint-step generator for crown/shade strips derived from a scheme body. */
+export function tint(hex, amt) {
+  const n = parseInt(hex.slice(1), 16);
+  const t = amt >= 0 ? 255 : 0, a = Math.abs(amt);
+  const ch = (v) => Math.round(v + (t - v) * a);
+  const r = ch((n >> 16) & 255), g = ch((n >> 8) & 255), b = ch(n & 255);
+  return '#' + ((1 << 24) | (r << 16) | (g << 8) | b).toString(16).slice(1);
+}
+
+/** Cross-section shading on a flat body top: dark strips along both outer
+ *  rims (and optionally a lighter spine down the centre), so the top reads
+ *  as curvature instead of one flat colour (the top-down "depth of field"
+ *  ask). Rim-only by default: a centre spine collides with the stripe/glyph
+ *  zone most cars paint there. */
+export function crown(parts, x0, x1, z0, z1, y, body, opts = {}) {
+  const rim = opts.rim ?? 0.09;
+  const spine = opts.spine ?? 0;
+  const dark = opts.dark ?? 0.2;
+  const light = opts.light ?? 0.13;
+  const yy = y + 0.004;
+  parts.push(slab(x0, x0 + rim, z0, z1, yy, yy + 0.01, tint(body, -dark)));
+  parts.push(slab(x1 - rim, x1, z0, z1, yy, yy + 0.01, tint(body, -dark)));
+  parts.push(slab(-spine / 2, spine / 2, z0, z1, yy, yy + 0.01, tint(body, light)));
+}
+
+/** A panel-gap line: a thin dark strip ON the top face. From a pure top-down
+ *  view a raised dark line reads the same as a recessed seam, and it can never
+ *  z-fight with the body under it. */
+export function gap(parts, x0, x1, z, y, color = '#141414') {
+  parts.push(slab(x0, x1, z - 0.022, z + 0.022, y, y + 0.008, color));
+}
+
+/** Fender flares: a trim-colour lip hugging each wheel opening, inboard of
+ *  the sprite rim so the bake crop never squashes the car. */
+export function flares(parts, opts = {}) {
+  const x = opts.x ?? WHEEL_X;
+  const inb = opts.inb ?? 0.72;
+  const outb = opts.outb ?? 0.985;
+  const y = opts.y ?? 0.5;
+  const half = opts.half ?? 0.34;
+  const color = opts.color;
+  const rim = opts.rim ?? OUTLINE;
+  for (const z of [opts.zFront, opts.zRear]) {
+    for (const s of [-1, 1]) {
+      parts.push(slab(s * inb, s * outb, z - half, z + half, y - 0.1, y, color));
+      parts.push(slab(s * (outb - 0.03), s * outb, z - half, z + half, y, y + 0.014, rim));
+    }
+  }
+}
+
+/** A flat spare tyre lying disc-up (vertical axis): from above it reads as a
+ *  wheel -- concentric tread rings plus a hub -- unlike Ridge's tailgate spare. */
+export function spareFlat(parts, x, z, y, opts = {}) {
+  const r = opts.r ?? 0.3;
+  const hub = opts.hub ?? '#5a5a5a';
+  const strap = opts.strap ?? OUTLINE;
+  const disc = (rad, hex, dy, h = 0.09) => parts.push(paint(
+    new THREE.CylinderGeometry(rad, rad, h, 18).translate(x, y + dy, z), hex));
+  disc(r, TIRE, 0.045);
+  disc(r - 0.05, '#171717', 0.052, 0.09);
+  disc(r - 0.13, '#454545', 0.059, 0.09);
+  disc(r - 0.17, hub, 0.066, 0.09);
+  // two strap bars across the tyre
+  parts.push(slab(x - r, x + r, z - 0.03, z + 0.03, y + 0.09, y + 0.104, strap));
+  parts.push(slab(x - 0.03, x + 0.03, z - r, z + r, y + 0.09, y + 0.104, strap));
+}
+
+/** A roll bar across the roof: crossbar plus two upright end caps. */
+export function rollBar(parts, z, y, half, color = OUTLINE) {
+  parts.push(slab(-half, half, z - 0.05, z + 0.05, y, y + 0.07, color));
+  parts.push(slab(-half - 0.07, -half + 0.02, z - 0.1, z + 0.1, y - 0.12, y + 0.02, color));
+  parts.push(slab(half - 0.02, half + 0.07, z - 0.1, z + 0.1, y - 0.12, y + 0.02, color));
+}
+
+/** A row of headlight dots (light bar). */
+export function lightBar(parts, x0, x1, z, y, color = HEADLIGHT, n = 5) {
+  const w = (x1 - x0) / n;
+  for (let i = 0; i < n; i++) {
+    parts.push(slab(x0 + i * w + w * 0.18, x0 + i * w + w * 0.82, z - 0.05, z + 0.05, y, y + 0.03, color));
+  }
+}
+
+/** Side exhaust pipe: an accent line hugging the flank with a brighter tip. */
+export function exhaust(parts, x, z0, z1, y, color, tip) {
+  for (const s of [-1, 1]) {
+    parts.push(slab(s * x - 0.022, s * x + 0.022, z1, z0, y, y + 0.05, color));
+    parts.push(slab(s * x - 0.03, s * x + 0.03, z0 - 0.07, z0, y, y + 0.06, tip));
+  }
+}
+
+/** A bright glint strip inside a glass panel (offset to one side). */
+export function glint(parts, x0, x1, z0, z1, y, color = '#6a6a6a') {
+  parts.push(slab(x0, x0 + (x1 - x0) * 0.22, z0, z1, y, y + 0.012, color));
+}
