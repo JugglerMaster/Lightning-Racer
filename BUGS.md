@@ -265,6 +265,105 @@ Running list of known bugs and fix notes. Add new items at the top.
 
 ## Open
 
+- **Marshal-ping triage queue** — the 2026-12-18 evening batch of 8 user-reported
+  pings (local 20:41–20:51, room dust-valley, all by Dad). The ring is RAM-only,
+  so the evidence below is the surviving copy; triage from the top — five root
+  causes are already pinned in code, two are tuning/layout requests, one is a
+  feature, and one is ambiguous and needs a follow-up:
+  - **open** ping-182a7f — "when another player refuels, I get the words on my
+    screen" (root cause pinned, one-line fix). server.py:2212 builds the HUD
+    prompt table as `scene.huds = [{"prompt": ""}] * self.max_players` — N
+    references to ONE shared dict (Python aliasing). The sim writes per-seat
+    prompts through `scene.huds[local.seat]['prompt']` (tools/sim.py:1407-1411),
+    so a refuel line written for one seat lands in the shared dict and is
+    mirrored onto EVERY seat's row (server.py:4585-4586 `player.prompt =
+    self.sim_scene.huds[seat].get("prompt","")`). Online the client just mirrors
+    the row (js/remote.js:222-227; the local overwrite path handleInteractions
+    is offline-only, js/main.js:3419-3424), so Dad watches the other player's
+    'REFUELING...' / 'TANK IS FULL' on his own screen. Fix:
+    `[{'prompt': ''} for _ in range(self.max_players)]` — the shape
+    tools/sim.py:391 already uses offline. Needs a :8000 restart to land.
+  - **open** ping-20765d — "When mosey goes invisible, I still see the
+    headlights, make that go away" (root cause pinned). Silk-ride Mosey is
+    hidden with `entity.container.setAlpha(0)` (js/remote.js:510-512), but the
+    dusk headlight cones are world-space RT entries outside the car container
+    (js/main.js buildDusk :2684-2753) and the cone collector updateDuskSeat
+    pushes a cone per playerBoxes() entry without checking the silk state
+    (js/main.js:2852-2855) — even though playerBoxes already computes a
+    `phasing` bit the cone pass ignores (js/remote.js:974-983). Invisible Mosey
+    keeps casting a ~150 px cone. Fix: skip silk ghosts in the cone candidates
+    (an explicit `silk` bit on playerBoxes, or skip `b.key === 'car_mosey' &&
+    b.phasing`); Blaze's flight/ramp boxes stay lit — only Mosey's silk hides
+    the car.
+  - **open** ping-632caf — "random car lights here" (same dusk-cone family as
+    ping-20765d). Dad pointed at (1767,1710) while parked at (1772,1633); the
+    watch ring (~30 s later) shows AI Ridge + AI Mosey crossing the bottom road
+    just south — AI traffic cones at the viewport edge. Two mechanisms: (a) the
+    same unfiltered silk ghosts, and (b) cone-pool churn — candidates are
+    re-sorted by distance every frame and poured into a fixed pool of
+    DUSK_LIGHT_CAP = 10 entries (js/main.js:64, :2865-2877), so when the
+    candidate set shifts a pool slot jumps from one car to the next and the
+    light visibly pops/teleports at the edge. Fix: the silk filter above;
+    optionally match cones to cars across frames (key the pool by car key) to
+    stop the slot-jumping.
+  - **open** ping-e2d598 — "cannon also goes through objects after it explodes.
+    Should die when it explodes" (root cause pinned). The real shell is sim-owned
+    and dies on range/car/AI/wall hit (tools/sim.py:601-642, pop + detonate
+    :640-642), but each tab draws a cosmetic shell per snapshot row that flies
+    its OWN copy of the path and only dies on its own range/wall clock
+    (js/remote.js:680-698 spawnShell, :871-884). When the real shell detonates
+    early (hits a car mid-flight) the row vanishes but the cosmetic shell keeps
+    flying past the burst — applyShots only spawns on list growth/travelled
+    reset, never despawns on shrink (js/remote.js:700-723), and the blast
+    broadcast is presentation-only (server.py:4670-4679 → js/net.js:236-237 →
+    onNetBlast js/main.js:1771-1791, FX + boom, no shell kill). Fix: reconcile
+    in applyShots — when an owner's row list shrinks or its travelled clock
+    restarts, destroy that owner's excess cosmetic shells (and/or kill the shell
+    nearest the point on 'blast').
+  - **open** ping-b6aad4 — "cannon should throw them back more" (tuning
+    request). Player blast knock is a gk-field impulse of 120 px/s
+    (tools/sim.py:683-684) applied at js/cars.js:695-700 with decay
+    exp(-3.5·dt) — total displacement ≈ 120/3.5 ≈ 34 px. AI knock mirrors it at
+    120 (server.py:4695-4696); blast radius 40 px everywhere (tools/sim.py:98,
+    server.py:199, js/cars.js:1258). Fix: raise the impulse (≈240–300) and/or
+    soften the gk decay, on both the sim (player) and relay (AI) paths.
+  - **open** ping-62e032 — "Move car 4,5,6 to the right and handle the road
+    under" (layout request — he pointed at car 4 itself). Display cars 4/5/6 =
+    Ridge/Sparkle/Blaze at x 1345/1405/1465, y 1584 (defaults js/world.js
+    :285-290; the authoritative positions ride the ldtk cars layer —
+    js/world.js:500, assets/courses/dust-valley.ldtk). The mechanic driveway
+    pavement strip is x 1250–1350 (js/world.js:64, server.py:1153), so car 4
+    sits half-on the pavement edge and cars 5/6 are on bare sand. Constraint:
+    the queue-gap comment (js/world.js:277-283) keeps Mosey/Ridge clear of the
+    (1300,1610) service queue — the shift must keep the queue gap + driveway
+    drivable and re-check AI service approaches (js/autopilot.js:501 parked-row
+    crawl cap). Fix: shift 4/5/6 right ~60 px in BOTH the ldtk and the world.js
+    defaults, and extend/re-pave the driveway under their old spots ("handle
+    the road under").
+  - **open** ping-f61a90 — "Allow setting the number of laps at the fountain"
+    (feature request). Laps are a module constant LAPS = 3 (server.py:187) gated
+    at server.py:3303 (`if p.lap > LAPS`); races start from the fountain's RACE
+    item (FM_LABELS js/main.js:667, fireFountainItem :913 → net.sendMode →
+    server.py:4705 _handle_fountain_action → _start_race :2630, which needs 2+
+    joined players). The menu is exactly five items mapped to car1–car5 keys
+    (js/main.js:964), so a sixth LAPS item would ride the car6 key, which
+    doubles as a car-switch press elsewhere — design call: a cycling LAPS item
+    (1/3/5) retapped to change, or an admin-only laps command. Needs per-room
+    laps state on the server + broadcast.
+  - **open, ambiguous** ping-00bd1d — "trying to hit something now" (needs a
+    follow-up/re-ping to disambiguate). Evidence: Dad's car (seat 0) parked at
+    ~(1399,1667) with ZERO seat-0 inputs across the whole evidence window while
+    seat 1 raced past at 189–315 px/s; he pointed at (1144,1741), the bottom
+    road west of the garage; a crash cluster near the garage row just before
+    (impacts 81–168 at (1208–1367, 1526–1552), t 295073–295088). The display
+    cars ARE solid server-side (parked OBB colliders, server.py:833-842) and the
+    mechanic shop too (buildings), so ramming them registers crashes — candidate
+    readings: (a) he wants the showroom cars knockable/destructible rather than
+    solid, (b) he's trying to hit the other player's car, (c) seat-0 input not
+    registering — cross-ref the first-press-wins seat-order bug above
+    (ping-97c22e). The watch ring shows no AI cars near him, so it's not
+    traffic.
+
 - **Two players on one PC: missing mini map + seat order by first key press**
   (reported in play 2026-12-18 via marshal ping ping-97c22e; evidence:
   `reports/20261218-inc-20261218-202932-144619.md` + its addendum).
