@@ -2487,6 +2487,10 @@ class DustValleyScene extends Phaser.Scene {
     if (!this.multiplayer || !msg) return;
     const local = this.locals[seat];
     if (!local) return;
+    // traffic hit: the offline pass pops TRAFFIC HIT on every landed hit
+    // (js/cars.js collideAI), and remote AI rows only tint past 25% damage —
+    // without this the first few hits on traffic read as "no damage"
+    if (msg.traffic && this.showPopup) this.showPopup('TRAFFIC HIT', seat);
     crash(this, local, local.player, msg.impact || 120, msg.x, msg.y);
   }
 
@@ -2851,7 +2855,14 @@ class DustValleyScene extends Phaser.Scene {
     }
     if (this.remotes) {
       if (this.remotes.playerBoxes) {
-        for (const b of this.remotes.playerBoxes()) push(b.x, b.y, b.heading, 1);
+        for (const b of this.remotes.playerBoxes()) {
+          // §25 + ping-371dfa: a silk-riding Mosey is invisible to everyone
+          // else (container alpha 0) — his cone must not punch a hole in the
+          // veil either. Blaze flight/ramp boxes stay lit; only silk ghosts
+          // are skipped
+          if (b.silk) continue;
+          push(b.x, b.y, b.heading, 1);
+        }
       }
       if (this.remotes.aiBoxes) {
         for (const b of this.remotes.aiBoxes()) push(b.x, b.y, b.heading, 1);

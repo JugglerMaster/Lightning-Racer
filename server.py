@@ -4398,6 +4398,13 @@ class Game:
                         if not second_charging:
                             self.simmod.crash(self.sim_scene, second_loc, second_loc.player,
                                              impact_speed, cx, cy, emit=False)
+                        # the mirror ran BEFORE this loop, so carry the crash
+                        # damage onto the Player rows now — the snapshot for
+                        # this tick would otherwise relay pre-crash values
+                        # (and _sync_players_to_sim must not copy them back:
+                        # the sim owns the gauges)
+                        first.dmg = first_loc.roster[first_loc.current].damage
+                        second.dmg = second_loc.roster[second_loc.current].damage
 
                 # Boulder spin-out (§6.6): a charging Boulder whips the other
                 # player. §50: the server applies the spin directly to the sim
@@ -4470,6 +4477,7 @@ class Game:
                             "t": "hit",
                             "impact": round(impact_speed, 1),
                             "x": round(cx, 1), "y": round(cy, 1),
+                            "traffic": True,
                         })
                         ai["damage"] = min(1, ai["damage"] + min(0.25, impact_speed / 2500))
                         ai["cruise"] = self._ai_cruise(ai)
@@ -4535,6 +4543,10 @@ class Game:
                         "t": "hit",
                         "impact": round(impact_speed, 1),
                         "x": round(cx, 1), "y": round(cy, 1),
+                        # traffic hit: the client pops TRAFFIC HIT (the AI
+                        # rows only tint past 25% damage, so the first few
+                        # hits would otherwise read as "no damage")
+                        "traffic": True,
                     })
                     ai["damage"] = min(1, ai["damage"] + min(0.25, impact_speed / 2500))
                     ai["cruise"] = self._ai_cruise(ai)
@@ -4755,17 +4767,19 @@ class Game:
             if player is None or not player.joined:
                 continue
             # sync position/velocity/heading (resolve_contacts may have applied
-            # spin/damage/impulse)
+            # spin/impulse to the Player rows)
             loc.player.x = player.x
             loc.player.y = player.y
             loc.player.heading = player.heading
             loc.player.vx = player.vx
             loc.player.vy = player.vy
-            # sync gauges (admin dock may have written fuel/damage/boost)
-            sim_car = loc.roster[loc.current]
-            sim_car.fuel = player.fuel
-            sim_car.damage = player.dmg
-            loc.player.boost = player.boost
+            # gauges deliberately NOT copied back: the sim is the authority
+            # (see _sim_admin_gauges). The mirror ran earlier this tick, so
+            # player.fuel/dmg/boost hold pre-resolve_contacts values — copying
+            # them back would wipe the crash damage resolve_contacts just
+            # applied to the sim cars (the seat-vs-seat no-damage bug). The
+            # only Player -> sim gauge writers are _sync_player_to_sim (join/
+            # warp) and _sim_admin_gauges (dock commands), both intentional.
 
 
 async def rooms_tick_loop():

@@ -4,6 +4,43 @@ Running list of known bugs and fix notes. Add new items at the top.
 
 ## Fixed
 
+- **Hitting cars does no damage: seat-vs-seat crashes relay pre-crash gauges,
+  AI hits are invisible below the 25% tint** (reported via marshal ping
+  ping-1cb022; fixed 2026-12-20): two stacked mechanisms. (1) The rammer's
+  damage never reached anyone: since §50 the server sim is the authority, and
+  `tick_once` mirrors sim→player BEFORE `resolve_contacts` runs — so the pair
+  loop's `crash()` writes the fresh crash damage into the SIM cars, but
+  `_sync_players_to_sim` then copies the stale `player.dmg` (mirrored pre-
+  contact) back over them, and the same-tick broadcast relays the pre-crash
+  row. Instrumented proof: the sim applied 0.000→0.133 with every i-frame
+  gate at zero (the chargeGrace hypothesis was wrong), the client saw 0.000;
+  AI damage escaped only because it lives in the `ai["damage"]` dict, not the
+  sim car. Fix: the pair loop carries the post-crash gauge onto the Player
+  rows so this tick's snapshot is fresh, and `_sync_players_to_sim` stops
+  copying fuel/damage/boost back — the sim owns the gauges (the only
+  intentional Player→sim writers are `_sync_player_to_sim` join/warp and
+  `_sim_admin_gauges`, which already write both sides). (2) The AI side read
+  as "no damage" too: server damage was climbing (live room 0.07..0.33) but
+  remote AI rows only tinted past 25% and there was no per-hit feedback, so
+  the first hits were invisible. Fix: the player↔AI hit relay carries
+  `traffic: true`, `onNetHit` pops TRAFFIC HIT like the offline `collideAI`
+  pass, and remote AI rows tint on any landed hit (the >0.25 tier is now the
+  grime step toward 0.6). Verified with a headless two-tab repro: charger
+  0→0.120, struck 0→0.120 at impact 192.5, sustained chase does not re-fire
+  (closing<80). Needs a :8000 restart to land (server.py).
+
+- **Invisible Mosey keeps casting a headlight cone through the dusk veil**
+  (reported via marshal ping ping-371dfa, repeat of the pinned ping-20765d
+  root cause; fixed 2026-12-20): silk-ride hides the Mosey with
+  `entity.container.setAlpha(0)`, but the dusk headlight cones are world-space
+  entries outside the car container and `updateDuskSeat` pushed a cone per
+  `playerBoxes()` entry without checking the silk state — every other seat
+  saw a ~150 px light hole where an invisible car was. Fix: `playerBoxes()`
+  grows an explicit `silk` bit (ability up + car_mosey, distinct from
+  `phasing` which also covers ramp flight) and the cone collector skips silk
+  ghosts; locals keep their cones, Blaze flight/ramp boxes stay lit, traffic
+  untouched. Client-only — live immediately, no restart needed.
+
 - **Race start: cars circle the start line instead of sitting in the grid**
   (reported in play 2026-12-18 via marshal ping ping-c742c9; evidence:
   `reports/20261218-inc-20261218-154418-2dadfa.md` + its addendum; fixed
@@ -283,8 +320,9 @@ Running list of known bugs and fix notes. Add new items at the top.
     'REFUELING...' / 'TANK IS FULL' on his own screen. Fix:
     `[{'prompt': ''} for _ in range(self.max_players)]` — the shape
     tools/sim.py:391 already uses offline. Needs a :8000 restart to land.
-  - **open** ping-20765d — "When mosey goes invisible, I still see the
-    headlights, make that go away" (root cause pinned). Silk-ride Mosey is
+  - **fixed** ping-20765d — "When mosey goes invisible, I still see the
+    headlights, make that go away" (fixed 2026-12-20 via the ping-371dfa fix
+    at the top: explicit `silk` bit + cone-candidate skip). Silk-ride Mosey is
     hidden with `entity.container.setAlpha(0)` (js/remote.js:510-512), but the
     dusk headlight cones are world-space RT entries outside the car container
     (js/main.js buildDusk :2684-2753) and the cone collector updateDuskSeat
@@ -305,7 +343,8 @@ Running list of known bugs and fix notes. Add new items at the top.
     candidate set shifts a pool slot jumps from one car to the next and the
     light visibly pops/teleports at the edge. Fix: the silk filter above;
     optionally match cones to cars across frames (key the pool by car key) to
-    stop the slot-jumping.
+    stop the slot-jumping. The silk-filter half (a) landed with the
+    ping-371dfa fix at the top; the cone-pool churn half (b) remains.
   - **open** ping-e2d598 — "cannon also goes through objects after it explodes.
     Should die when it explodes" (root cause pinned). The real shell is sim-owned
     and dies on range/car/AI/wall hit (tools/sim.py:601-642, pop + detonate

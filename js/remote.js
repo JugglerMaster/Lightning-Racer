@@ -576,8 +576,10 @@ function createRemoteManager(scene) {
     entity.th = Number(info.heading) || 0;
 
     entity.damage = Number(info.damage) || 0;
+    // any landed hit tints the traffic — the offline pass tints on the first
+    // hit too (js/cars.js collideAI); the 25% step is only for heavier grime
     if (entity.damage > 0.6) entity.sprite.setTint(0xb0a090);
-    else if (entity.damage > 0.25) entity.sprite.setTint(0xd8c8b8);
+    else if (entity.damage > 0) entity.sprite.setTint(0xd8c8b8);
     else entity.sprite.clearTint();
   }
 
@@ -990,6 +992,12 @@ function createRemoteManager(scene) {
       // phasing car the same way the server skips it
       phasing: !!(p.ab && (p.car === 'car_mosey' || p.car === 'car_blaze'))
         || !!p.fly,
+      // §25 silk ghost: a remote Mosey with the ability up is rendered at
+      // alpha 0 for everyone else — world-space effects that live outside
+      // the car container (dusk headlight cones) must skip him too. Kept
+      // separate from `phasing` because that also covers ramp flight, which
+      // stays visible and lit
+      silk: !!(p.ab && p.car === 'car_mosey'),
     }));
   }
 
