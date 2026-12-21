@@ -237,6 +237,10 @@ TAG_SWAP_CD = 1.5
 # §6.6 rework: the cannon burst is a compact cannon-sized pop — the server's
 # AI-traffic damage check uses this radius (mirrors BLAST_R in js/cars.js)
 CANNON_BLAST_R = 40.0
+# cannon knockback impulse on AI traffic (px/s on the decaying kx/ky field;
+# total shove ≈ CANNON_KNOCK/3.5 px). ping-b6aad4: raised 120 -> 240 to match
+# the player knock (mirrors CANNON_KNOCK in tools/sim.py + js/cars.js)
+CANNON_KNOCK = 240.0
 # Boulder spin-out (§6.6): a car struck while Boulder's CHARGE is up loses
 # steering and whips around for this long at this rate (matches the client)
 SPIN_TIME = 0.9
@@ -4795,8 +4799,8 @@ class Game:
                     ai["damage"] = min(1, ai["damage"] + 0.22)
                     ai["cruise"] = self._ai_cruise(ai)
                     if d > 1:
-                        ai["kx"] = ai["kx"] + adx / d * 120
-                        ai["ky"] = ai["ky"] + ady / d * 120
+                        ai["kx"] = ai["kx"] + adx / d * CANNON_KNOCK
+                        ai["ky"] = ai["ky"] + ady / d * CANNON_KNOCK
             elif etype == "fountain":
                 # arbitrate the mode (start race/tag, stop, restart, dance)
                 seat = event.get("seat")

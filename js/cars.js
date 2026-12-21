@@ -1259,6 +1259,10 @@ function resolveFlightLanding(scene, local, player) {
 // further out is touched.
 const SHELL_R = 20;
 const BLAST_R = 40;     // explosion radius ≈ the shell's own footprint
+// cannon knockback impulse (px/s on the decaying gk field; total shove ≈
+// CANNON_KNOCK/3.5 px). ping-b6aad4: raised 120 -> 240 so a hit actually
+// throws the car back (~34 px -> ~68 px); mirrors the server's CANNON_KNOCK
+const CANNON_KNOCK = 240;
 
 function spawnProjectile(scene, local, player, fx, fy) {
   const sx = player.container.x + fx * 20;
@@ -1437,8 +1441,8 @@ function applyBlast(scene, x, y, byId, ownerLocal) {
       // fwd/lat every frame, grip decay and the maxSpeed clamp swallow it
       let ux = 0, uy = 0;
       if (d > 1) { ux = (p.container.x - x) / d; uy = (p.container.y - y) / d; }
-      p.gkx = (p.gkx || 0) + ux * 120;
-      p.gky = (p.gky || 0) + uy * 120;
+      p.gkx = (p.gkx || 0) + ux * CANNON_KNOCK;
+      p.gky = (p.gky || 0) + uy * CANNON_KNOCK;
     }
     if (scene.crashBurst) scene.crashBurst.emitParticleAt(p.container.x, p.container.y, 6);
     scene.cameraFor(local.seat).shake(80, 0.004);
@@ -1455,8 +1459,8 @@ function applyBlast(scene, x, y, byId, ownerLocal) {
       if (d > 1) {
         const ux = (t.container.x - x) / d;
         const uy = (t.container.y - y) / d;
-        t.kx = (t.kx || 0) + ux * 120;
-        t.ky = (t.ky || 0) + uy * 120;
+        t.kx = (t.kx || 0) + ux * CANNON_KNOCK;
+        t.ky = (t.ky || 0) + uy * CANNON_KNOCK;
       }
     }
   }

@@ -96,6 +96,10 @@ RAMPS_KICK_MULT = 1.3
 RAMPS_KICK_MIN = 340.0
 SHELL_R = 20.0
 BLAST_R = 40.0
+# cannon knockback impulse (px/s on the decaying gk field; total shove ≈
+# CANNON_KNOCK/3.5 px). ping-b6aad4: raised 120 -> 240 so a hit actually
+# throws the car back (~34 px -> ~68 px); mirror in server.py + js/cars.js
+CANNON_KNOCK = 240.0
 GUST_DUR = 1.2
 GUST_REACH = 175.0
 GUST_HALF_W = 34.0
@@ -680,8 +684,8 @@ def apply_blast(scene, x, y, byId, ownerLocal):
             if d > 1.0:
                 ux = (p.x - x) / d
                 uy = (p.y - y) / d
-            p.gkx = (p.gkx or 0.0) + ux * 120.0
-            p.gky = (p.gky or 0.0) + uy * 120.0
+            p.gkx = (p.gkx or 0.0) + ux * CANNON_KNOCK
+            p.gky = (p.gky or 0.0) + uy * CANNON_KNOCK
 
 
 # ---- gust wind (cars.js §7/§26) -------------------------------------------

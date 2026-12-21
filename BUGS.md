@@ -4,6 +4,26 @@ Running list of known bugs and fix notes. Add new items at the top.
 
 ## Fixed
 
+- **"Cannon should throw them back more"** (marshal ping ping-b6aad4,
+  2026-12-18 batch, tuning request; fixed 2026-12-21): the cannon blast's
+  knockback was a 120 px/s impulse on the decaying gk field — total shove
+  ≈ 120/3.5 ≈ 35 px, a tap rather than a throw. The same 120 was mirrored on
+  every knock path: the player blast (tools/sim.py `apply_blast`, also the
+  online server's sim scene), the offline client (js/cars.js player + traffic
+  branches), and the server's AI-traffic relay (server.py). Fix: one tunable
+  constant, `CANNON_KNOCK = 240`, added to all three files and wired into all
+  four knock application sites (sim player blast; cars.js player + traffic;
+  server.py AI relay) — the low end of the 240-300 range the ping implied, so
+  a hit now throws ~69-71 px instead of ~35 px (2x) without over-tuning. The
+  gk decay (exp(-3.5·dt)) and the 40 px blast radius are unchanged. Verified
+  by loading HEAD's sim.py and the working tree side by side and running the
+  REAL `apply_blast` on each (verify-knock.py): RED (HEAD) impulse 120 px/s →
+  35.3 px shove; GREEN impulse 240 px/s → 70.5 px shove (analytic v0/3.5 =
+  68.6, the 60 Hz discrete sum lands ~70.8), direction away from the blast,
+  shooter skipped, damage +0.22 unchanged. py_compile + node --check clean, no
+  stray `* 120` knock left. Server-side files (sim.py, server.py): land on the
+  next :8000 restart; cars.js is the offline path — live after a hard refresh.
+
 - **"Random car lights here"** (marshal ping ping-632caf, 2026-12-18 batch,
   cone-pool-churn half; fixed 2026-12-21): the dusk veil's headlight cones were
   re-poured every frame into a fixed pool of DUSK_LIGHT_CAP = 10 slots, sorted
@@ -468,10 +488,10 @@ Running list of known bugs and fix notes. Add new items at the top.
 
 - **Marshal-ping triage queue** — the 2026-12-18 evening batch of 8 user-reported
   pings (local 20:41–20:51, room dust-valley, all by Dad). The ring is RAM-only,
-  so the evidence below is the surviving copy; triage from the top — four root
-  causes are now fixed (ping-20765d, ping-182a7f, ping-e2d598, ping-632caf —
-  write-ups at the top), two are tuning/layout requests, one is a feature, and
-  one is ambiguous and needs a follow-up:
+  so the evidence below is the surviving copy; triage from the top — five root
+  causes are now fixed (ping-20765d, ping-182a7f, ping-e2d598, ping-632caf,
+  ping-b6aad4 — write-ups at the top), one layout request, one feature, and
+  one ambiguous and needs a follow-up:
   - **fixed** ping-182a7f — "when another player refuels, I get the words on my
     screen" (fixed 2026-12-21 — full write-up at the top). server.py:2212 built
     the HUD prompt table as `scene.huds = [{"prompt": ""}] * self.max_players` —
@@ -512,13 +532,13 @@ Running list of known bugs and fix notes. Add new items at the top.
     destroyed); RED/GREEN verified on a private :8233 (shell outlived its row by
     234 ms before, died with it 4 ms after). Client-side: live on :8000 after a
     hard refresh.
-  - **open** ping-b6aad4 — "cannon should throw them back more" (tuning
-    request). Player blast knock is a gk-field impulse of 120 px/s
-    (tools/sim.py:683-684) applied at js/cars.js:695-700 with decay
-    exp(-3.5·dt) — total displacement ≈ 120/3.5 ≈ 34 px. AI knock mirrors it at
-    120 (server.py:4695-4696); blast radius 40 px everywhere (tools/sim.py:98,
-    server.py:199, js/cars.js:1258). Fix: raise the impulse (≈240–300) and/or
-    soften the gk decay, on both the sim (player) and relay (AI) paths.
+  - **fixed** ping-b6aad4 — "cannon should throw them back more" (tuning
+    request, fixed 2026-12-21 — full write-up at the top). The 120 px/s gk
+    impulse (~35 px shove) became a single `CANNON_KNOCK = 240` constant across
+    tools/sim.py + server.py + js/cars.js, wired into all four knock paths —
+    ~70 px shove, 2x. RED/GREEN verified by running the real `apply_blast` from
+    HEAD's and the working tree's sim.py side by side. Server-side: lands on the
+    next :8000 restart.
   - **open** ping-62e032 — "Move car 4,5,6 to the right and handle the road
     under" (layout request — he pointed at car 4 itself). Display cars 4/5/6 =
     Ridge/Sparkle/Blaze at x 1345/1405/1465, y 1584 (defaults js/world.js
