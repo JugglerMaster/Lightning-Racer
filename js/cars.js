@@ -93,8 +93,11 @@ const CAR_HALF_DEFAULT = { hw: 11, hl: 18 };
 const CAR_LEN = CAR_HALF_DEFAULT.hl * 2;
 
 // Traffic / server car keys arrive ai_*-prefixed; normalise onto car_*.
+// Traffic-scheme variants (ai_comet_soot; world.js AI_SCHEME_KEYS) resolve
+// onto their model's canonical key first.
 function carHalf(key) {
-  const k = key && key.indexOf('ai_') === 0 ? 'car_' + key.slice(3) : key;
+  let k = AI_SCHEME_VARIANT_TO_BASE[key] || key;
+  if (k && k.indexOf('ai_') === 0) k = 'car_' + k.slice(3);
   return CAR_HALF[k] || CAR_HALF_DEFAULT;
 }
 
@@ -2037,14 +2040,19 @@ function clampToWorld(scene, local, player) {
 function createTraffic(scene) {
   const list = [];
   for (const spawn of AI_SPAWN) {
+    // cars v2: roll this car's traffic scheme at traffic creation -- one roll
+    // per car per game (world.js aiSchemeKey). The rolled key drives the
+    // sprite texture, the row's footprint/fuel lookups and everything the
+    // remote render mirrors; AI_SPAWN itself keeps the canonical keys.
+    const key = aiSchemeKey(spawn.key);
     const container = scene.add.container(spawn.x, spawn.y).setDepth(5);
     const shadow = scene.add.ellipse(1, 3, 24, 34, 0x000000, 0.18);
-    const sprite = scene.add.sprite(0, 0, spawn.key).setOrigin(0.5, 0.5)
+    const sprite = scene.add.sprite(0, 0, key).setOrigin(0.5, 0.5)
       .setScale(CAR_BASE_SCALE);
     container.add([shadow, sprite]);
     list.push({
       container, sprite,
-      key: spawn.key, name: spawn.name,
+      key, name: spawn.name,
       heading: spawn.heading,
       speed: spawn.cruise * 0.8,
       vx: 0, vy: 0,
@@ -2063,7 +2071,7 @@ function createTraffic(scene) {
       // it. Every field is initialized here (and defensively re-initialized
       // in trafficBrainUpdate) so nothing downstream can touch undefined.
       fuel: 1,
-      fuelDrain: trafficFuelDrain(spawn.key),
+      fuelDrain: trafficFuelDrain(key),
       aimX: spawn.x,
       aimY: spawn.y,
       cap: 1,

@@ -120,9 +120,10 @@ export function treadTire(color = TIRE, radius = WHEEL_R, width = WHEEL_W, lugs 
 /** The four wheels as named groups at the given axle z positions; add them to the root.
  *  opts.x sets the track (wheel-centre |x|), opts.front / opts.rear set per-axle
  *  { r, w } so a car family can carry its own rubber: tall off-road tyres for
- *  the jeep, big pickup rubber for Ridge. Defaults are the original shared tyre
- *  at the shared track -- the 22 px sprite rim lands at x + w/2 = 0.99 m, flush
- *  with the crop, so the bake never squashes the body sideways. */
+ *  the jeep, big pickup rubber for Ridge. opts.tread (lug count) switches the
+ *  rubber to treadTire. Defaults are the original shared tyre at the shared
+ *  track -- the 22 px sprite rim lands at x + w/2 = 0.99 m, flush with the
+ *  crop, so the bake never squashes the body sideways. */
 export function wheels(mat, zFront, zRear, opts = {}) {
   const x = opts.x ?? WHEEL_X;
   const groups = [];
@@ -134,7 +135,8 @@ export function wheels(mat, zFront, zRear, opts = {}) {
   ]) {
     const group = new THREE.Group();
     group.name = name;
-    const geo = tire(TIRE, o.r ?? WHEEL_R, o.w ?? WHEEL_W);
+    const r = o.r ?? WHEEL_R, w = o.w ?? WHEEL_W;
+    const geo = o.tread ? treadTire(TIRE, r, w, o.tread) : tire(TIRE, r, w);
     geo.computeBoundingBox();
     group.position.set(x0, -geo.boundingBox.min.y, z); // the tyre's flat bottom rests on y = 0
     const m = new THREE.Mesh(geo, mat);
@@ -210,6 +212,108 @@ export function glyph(ch, x0, zTop, y, color) {
   }
   return parts;
 }
+
+// --------------------------------------------------------------------------
+// depth + multi-tone helpers (cars v2, review verdict 2026-12-19) -- body
+// shading, panel seams and the detail props the six v2 models are built from
+// --------------------------------------------------------------------------
+
+/** Mix a hex toward white (amt > 0) or black (amt < 0) in sRGB space: the
+ *  paint-step generator for crown/shade strips derived from a scheme body. */
+export function tint(hex, amt) {
+  const n = parseInt(hex.slice(1), 16);
+  const t = amt >= 0 ? 255 : 0, a = Math.abs(amt);
+  const ch = (v) => Math.round(v + (t - v) * a);
+  const r = ch((n >> 16) & 255), g = ch((n >> 8) & 255), b = ch(n & 255);
+  return '#' + ((1 << 24) | (r << 16) | (g << 8) | b).toString(16).slice(1);
+}
+
+/** Cross-section shading on a flat body top: dark strips along both outer
+ *  rims (and optionally a lighter spine down the centre), so the top reads
+ *  as curvature instead of one flat colour (the top-down "depth of field"
+ *  ask). Rim-only by default: a centre spine collides with the stripe/glyph
+ *  zone most cars paint there. */
+export function crown(parts, x0, x1, z0, z1, y, body, opts = {}) {
+  const rim = opts.rim ?? 0.09;
+  const spine = opts.spine ?? 0;
+  const dark = opts.dark ?? 0.2;
+  const light = opts.light ?? 0.13;
+  const yy = y + 0.004;
+  parts.push(slab(x0, x0 + rim, z0, z1, yy, yy + 0.01, tint(body, -dark)));
+  parts.push(slab(x1 - rim, x1, z0, z1, yy, yy + 0.01, tint(body, -dark)));
+  parts.push(slab(-spine / 2, spine / 2, z0, z1, yy, yy + 0.01, tint(body, light)));
+}
+
+/** A panel-gap line: a thin dark strip ON the top face. From a pure top-down
+ *  view a raised dark line reads the same as a recessed seam, and it can never
+ *  z-fight with the body under it. */
+export function gap(parts, x0, x1, z, y, color = '#141414') {
+  parts.push(slab(x0, x1, z - 0.022, z + 0.022, y, y + 0.008, color));
+}
+
+/** Fender flares: a trim-colour lip hugging each wheel opening, inboard of
+ *  the sprite rim so the bake crop never squashes the car. */
+export function flares(parts, opts = {}) {
+  const x = opts.x ?? WHEEL_X;
+  const inb = opts.inb ?? 0.72;
+  const outb = opts.outb ?? 0.985;
+  const y = opts.y ?? 0.5;
+  const half = opts.half ?? 0.34;
+  const color = opts.color;
+  const rim = opts.rim ?? OUTLINE;
+  for (const z of [opts.zFront, opts.zRear]) {
+    for (const s of [-1, 1]) {
+      parts.push(slab(s * inb, s * outb, z - half, z + half, y - 0.1, y, color));
+      parts.push(slab(s * (outb - 0.03), s * outb, z - half, z + half, y, y + 0.014, rim));
+    }
+  }
+}
+
+/** A flat spare tyre lying disc-up (vertical axis): from above it reads as a
+ *  wheel -- concentric tread rings plus a hub -- unlike Ridge's tailgate spare. */
+export function spareFlat(parts, x, z, y, opts = {}) {
+  const r = opts.r ?? 0.3;
+  const hub = opts.hub ?? '#5a5a5a';
+  const strap = opts.strap ?? OUTLINE;
+  const disc = (rad, hex, dy, h = 0.09) => parts.push(paint(
+    new THREE.CylinderGeometry(rad, rad, h, 18).translate(x, y + dy, z), hex));
+  disc(r, TIRE, 0.045);
+  disc(r - 0.05, '#171717', 0.052, 0.09);
+  disc(r - 0.13, '#454545', 0.059, 0.09);
+  disc(r - 0.17, hub, 0.066, 0.09);
+  // two strap bars across the tyre
+  parts.push(slab(x - r, x + r, z - 0.03, z + 0.03, y + 0.09, y + 0.104, strap));
+  parts.push(slab(x - 0.03, x + 0.03, z - r, z + r, y + 0.09, y + 0.104, strap));
+}
+
+/** A roll bar across the roof: crossbar plus two upright end caps. */
+export function rollBar(parts, z, y, half, color = OUTLINE) {
+  parts.push(slab(-half, half, z - 0.05, z + 0.05, y, y + 0.07, color));
+  parts.push(slab(-half - 0.07, -half + 0.02, z - 0.1, z + 0.1, y - 0.12, y + 0.02, color));
+  parts.push(slab(half - 0.02, half + 0.07, z - 0.1, z + 0.1, y - 0.12, y + 0.02, color));
+}
+
+/** A row of headlight dots (light bar). */
+export function lightBar(parts, x0, x1, z, y, color = HEADLIGHT, n = 5) {
+  const w = (x1 - x0) / n;
+  for (let i = 0; i < n; i++) {
+    parts.push(slab(x0 + i * w + w * 0.18, x0 + i * w + w * 0.82, z - 0.05, z + 0.05, y, y + 0.03, color));
+  }
+}
+
+/** Side exhaust pipe: an accent line hugging the flank with a brighter tip. */
+export function exhaust(parts, x, z0, z1, y, color, tip) {
+  for (const s of [-1, 1]) {
+    parts.push(slab(s * x - 0.022, s * x + 0.022, z1, z0, y, y + 0.05, color));
+    parts.push(slab(s * x - 0.03, s * x + 0.03, z0 - 0.07, z0, y, y + 0.06, tip));
+  }
+}
+
+/** A bright glint strip inside a glass panel (offset to one side). */
+export function glint(parts, x0, x1, z0, z1, y, color = '#6a6a6a') {
+  parts.push(slab(x0, x0 + (x1 - x0) * 0.22, z0, z1, y, y + 0.012, color));
+}
+
 // --------------------------------------------------------------------------
 // surface maps -- procedural grunge (promoted from review/cars-v2 after the
 // 2026-12-19 review verdict; the review copy carries the same code)

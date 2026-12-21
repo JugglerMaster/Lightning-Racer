@@ -980,7 +980,10 @@ function drawCarSprite(game, key, palette) {
   const [w, h] = [half.hw * 2, half.hl * 2];
   const baked = bakedCarCanvas(key, w, h);
   if (baked) return game.textures.addCanvas(key, baked);
-  const base = key.startsWith('ai_') ? 'car_' + key.slice(3) : key;
+  // Procedural fallback: traffic-scheme variants (ai_comet_soot; world.js
+  // AI_SCHEME_KEYS) draw their model's shape
+  const raw = AI_SCHEME_VARIANT_TO_BASE[key] || key;
+  const base = raw.startsWith('ai_') ? 'car_' + raw.slice(3) : raw;
   const shape = base === 'car_comet' ? 'racer'
     : base === 'car_boulder' ? 'pickup'
     : base === 'car_ridge' ? 'jeep'
@@ -1143,36 +1146,71 @@ function generateTextures(game) {
     headlight: '#e8e2d4',
   });
 
-  // AI variants — same 4 models with color-variant palettes (no ai_sparkle:
-  // Sparkle traffic is an optional phase, PLAN.md §7)
+  // AI traffic palettes (cars v2, review verdict 2026-12-19) — the four
+  // models, scheme A on the canonical key and scheme B on the _<label>
+  // variant (world.js AI_SCHEME_KEYS; the bake carries the same colours).
+  // The baked canvas wins; these palettes only draw when a bake is missing
+  // (no ai_sparkle: Sparkle traffic is an optional phase, PLAN.md §7)
   drawCarSprite(game, 'ai_comet', {
     outline: '#1a1a1a',
-    body: '#2b4a6b',
-    stripe: '#e8e2d4',
+    body: '#55524c',
+    stripe: '#d8d8d8',
+    window: '#3d3d3d',
+    tire: '#2b2b2b',
+    headlight: '#e8e2d4',
+  });
+  drawCarSprite(game, 'ai_comet_soot', {
+    outline: '#1a1a1a',
+    body: '#2a2a2c',
+    stripe: '#8a8a8a',
     window: '#3d3d3d',
     tire: '#2b2b2b',
     headlight: '#e8e2d4',
   });
   drawCarSprite(game, 'ai_boulder', {
     outline: '#1a1a1a',
-    body: '#d4c4a4',
-    stripe: '#5d4030',
+    body: '#8a4a2a',
+    stripe: '#3d2a1e',
+    window: '#3d3d3d',
+    tire: '#2b2b2b',
+    headlight: '#e8e2d4',
+  });
+  drawCarSprite(game, 'ai_boulder_dust', {
+    outline: '#1a1a1a',
+    body: '#b8a888',
+    stripe: '#6b5a44',
     window: '#3d3d3d',
     tire: '#2b2b2b',
     headlight: '#e8e2d4',
   });
   drawCarSprite(game, 'ai_mosey', {
     outline: '#1a1a1a',
-    body: '#6b8a9a',
-    stripe: '#e8e2d4',
+    body: '#72706a',
+    stripe: '#d8d8d8',
+    window: '#3d3d3d',
+    tire: '#2b2b2b',
+    headlight: '#e8e2d4',
+  });
+  drawCarSprite(game, 'ai_mosey_moss', {
+    outline: '#1a1a1a',
+    body: '#5d6b4a',
+    stripe: '#c8c0a8',
     window: '#3d3d3d',
     tire: '#2b2b2b',
     headlight: '#e8e2d4',
   });
   drawCarSprite(game, 'ai_ridge', {
     outline: '#1a1a1a',
-    body: '#4a6b3d',
+    body: '#2a4a30',
     stripe: '#5d4030',
+    window: '#3d3d3d',
+    tire: '#2b2b2b',
+    headlight: '#e8e2d4',
+  });
+  drawCarSprite(game, 'ai_ridge_scout', {
+    outline: '#1a1a1a',
+    body: '#6b6250',
+    stripe: '#4a3a2a',
     window: '#3d3d3d',
     tire: '#2b2b2b',
     headlight: '#e8e2d4',

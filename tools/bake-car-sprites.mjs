@@ -44,9 +44,9 @@ const SCALE = process.argv.includes('--scale')
   ? Math.max(1, parseInt(process.argv[process.argv.indexOf('--scale') + 1], 10) || 1)
   : 4;
 
-// key, asset source, optional body/set param overrides (AI traffic colours,
-// parked greys + number suppression) and an optional [w, h] output grid
-// (default 22 x 36, the car sprite; the gust cloud is wider and longer)
+// key, asset source, optional body/trim/accent param overrides (AI traffic
+// colours, parked greys + number suppression) and an optional [w, h] output
+// grid (default 22 x 36, the car sprite; the gust cloud is wider and longer)
 const SPRITES = [
   { key: 'car_comet', asset: 'comet' },
   { key: 'car_boulder', asset: 'boulder' },
@@ -57,10 +57,20 @@ const SPRITES = [
   // family's 22, so it bakes on its own grid — otherwise the shared 22 x 36
   // crop-to-grid stretch would widen the narrow model straight back out.
   { key: 'car_blaze', asset: 'blaze', grid: [11, 36] },
-  { key: 'ai_comet', asset: 'comet', body: '#2b4a6b' },
-  { key: 'ai_boulder', asset: 'boulder', body: '#d4c4a4' },
-  { key: 'ai_mosey', asset: 'mosey', body: '#6b8a9a' },
-  { key: 'ai_ridge', asset: 'ridge', body: '#4a6b3d' },
+  // AI traffic colourways (review verdict 2026-12-19): each model bakes its
+  // two approved schemes from review/cars-v2/tools/review-sheet.py SCHEMES --
+  // the canonical key carries scheme A, the _<label> key scheme B. A room
+  // picks one at random per car at room start (server.py _AI_SCHEME_KEYS);
+  // offline traffic picks at boot (js/world.js aiSchemeKey). The scheme hexes
+  // stay out of the bake's backdrop key family (review README palette rules).
+  { key: 'ai_comet', asset: 'comet', body: '#55524c', trim: '#d8d8d8', accent: '#b8b4ac' },
+  { key: 'ai_comet_soot', asset: 'comet', body: '#2a2a2c', trim: '#8a8a8a', accent: '#6b6259' },
+  { key: 'ai_boulder', asset: 'boulder', body: '#8a4a2a', trim: '#3d2a1e', accent: '#b8b0a4' },
+  { key: 'ai_boulder_dust', asset: 'boulder', body: '#b8a888', trim: '#6b5a44', accent: '#8a8a8a' },
+  { key: 'ai_mosey', asset: 'mosey', body: '#72706a', trim: '#d8d8d8', accent: '#a29e96' },
+  { key: 'ai_mosey_moss', asset: 'mosey', body: '#5d6b4a', trim: '#c8c0a8', accent: '#8a7a5a' },
+  { key: 'ai_ridge', asset: 'ridge', body: '#2a4a30', trim: '#5d4030', accent: '#8a8a8a' },
+  { key: 'ai_ridge_scout', asset: 'ridge', body: '#6b6250', trim: '#4a3a2a', accent: '#b0a894' },
   // Grey Mosey re-render with the #21 suppressed: a generic prop, not a
   // roster car (PLAN.md §8 -- the parked car stays plain).
   { key: 'parked_car', asset: 'mosey', body: '#9a9a9a', set: { number: 'false' } },
@@ -217,6 +227,8 @@ function bake(spec, tmpDir) {
   const png = join(tmpDir, `${spec.key}.png`);
   let cmd = `skap render assets/cars/${spec.asset}.asset.js --views top --size ${RENDER_SIZE} --out "${png}"`;
   if (spec.body) cmd += ` --set body=${spec.body}`;
+  if (spec.trim) cmd += ` --set trim=${spec.trim}`;
+  if (spec.accent) cmd += ` --set accent=${spec.accent}`;
   for (const [name, value] of Object.entries(spec.set || {})) cmd += ` --set ${name}=${value}`;
   execSync(cmd, { cwd: ROOT, stdio: 'pipe' });
 
@@ -302,7 +314,7 @@ const header = `// js/car-sprites.js
 // CAR_SPRITE_SCALE x the world grid; sprites scale back down by 1/scale
 // (js/textures.js CAR_BASE_SCALE) so world footprints stay 22 x 36 etc.
 // Re-run the tool after editing any assets/cars/*.asset.js, the SCALE below,
-// or the AI/parked body colours.
+// or the AI/parked colour overrides in the SPRITES table.
 const CAR_SPRITE_SCALE = ${SCALE};
 const CAR_SPRITE_PIXELS = {
 `;

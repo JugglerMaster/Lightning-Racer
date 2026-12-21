@@ -109,11 +109,33 @@ for _c in _ROSTER_MANIFEST:
 CAR_REACH = max((math.hypot(hw, hl) for hw, hl in CAR_HALF_BY_KEY.values()),
                 default=math.hypot(CAR_HW_DEFAULT, CAR_HL_DEFAULT))  # worst-case corner reach
 
+# AI traffic colourways (cars v2, review verdict 2026-12-19): each AI model
+# has two approved schemes, baked as sprites by tools/bake-car-sprites.mjs --
+# the canonical key carries scheme A, the _<label> key scheme B (the hexes are
+# review/cars-v2/tools/review-sheet.py SCHEMES). A room rolls one at random
+# per car at room start (Game.__init__); the rolled key rides the snapshot
+# (ai_public) and the client renders it verbatim. Physics extents and fuel
+# drain resolve variant keys back through _AI_VARIANT_TO_BASE. Mirror of
+# js/world.js aiSchemeKey() for offline traffic.
+_AI_SCHEMES = {
+    "ai_comet": ["ai_comet", "ai_comet_soot"],
+    "ai_boulder": ["ai_boulder", "ai_boulder_dust"],
+    "ai_mosey": ["ai_mosey", "ai_mosey_moss"],
+    "ai_ridge": ["ai_ridge", "ai_ridge_scout"],
+}
+_AI_VARIANT_TO_BASE = {
+    v: base for base, variants in _AI_SCHEMES.items() for v in variants
+}
+
 
 def _car_half(key):
     """(half-width, half-length) of a car key — player cars arrive car_*,
-    AI traffic ai_*; unknown keys get the default 22 x 36 footprint."""
-    return CAR_HALF_BY_KEY.get(str(key or ""), (CAR_HW_DEFAULT, CAR_HL_DEFAULT))
+    AI traffic ai_* (scheme variants like ai_comet_soot resolve through
+    their model's canonical key, _AI_VARIANT_TO_BASE); unknown keys get the
+    default 22 x 36 footprint."""
+    k = str(key or "")
+    k = _AI_VARIANT_TO_BASE.get(k, k)
+    return CAR_HALF_BY_KEY.get(k, (CAR_HW_DEFAULT, CAR_HL_DEFAULT))
 
 
 def car_hw(key) -> float:
@@ -915,6 +937,15 @@ AI_FUEL_DRAIN = {
     "ai_" + _c["key"][len("car_"):]: _c["fuelDrain"] for _c in _ROSTER_MANIFEST
 }
 AI_FUEL_DRAIN_DEFAULT = 0.006
+
+
+def _ai_fuel_drain(key) -> float:
+    """Per-second fuel burn for an AI key. AI_FUEL_DRAIN is keyed by the
+    canonical ai_* form, so scheme variants (ai_comet_soot) resolve through
+    their model's canonical key (_AI_VARIANT_TO_BASE) before the lookup."""
+    k = str(key or "")
+    k = _AI_VARIANT_TO_BASE.get(k, k)
+    return AI_FUEL_DRAIN.get(k, AI_FUEL_DRAIN_DEFAULT)
 
 
 def _service_geometry(course, goal: str):
@@ -2037,6 +2068,13 @@ class Game:
                                 default=0.0)
         for definition in course.ai_defs:
             ai = dict(definition)
+            # cars v2: roll this car's traffic scheme at room start — the
+            # canonical key bakes scheme A, the _<label> key scheme B (see
+            # _AI_SCHEMES). The rolled key rides ai_public() so the client
+            # renders that scheme's sprite; physics/fuel resolve it back.
+            _schemes = _AI_SCHEMES.get(ai["key"])
+            if _schemes:
+                ai["key"] = random.choice(_schemes)
             # Lane-indexed following (Phase A): the spawn's lane width follows
             # the ring band it sits on — a service-road spawn gets the
             # proportionate lane, not the main-road 26 px (update_ai keeps it
@@ -3488,8 +3526,7 @@ class Game:
             # so fuel <= 0 only happens on a map without a refuel node.
             if svc is None or svc["phase"] != "dwell":
                 ai["fuel"] = max(0.0, ai["fuel"]
-                                 - AI_FUEL_DRAIN.get(ai["key"],
-                                                     AI_FUEL_DRAIN_DEFAULT) * dt)
+                                 - _ai_fuel_drain(ai["key"]) * dt)
             # ---- service errand (refuel / repair). Phases: to_mech (graph
             # route to the driveway mouth) -> to_bay (creep in) -> dwell
             # (refuel / heal in place) -> exit (crawl out over the graph's

@@ -150,7 +150,11 @@ const DustAudio = (() => {
   const clamp = (value, low, high) => (value < low ? low : value > high ? high : value);
 
   function normalizeKey(key) {
-    if (typeof key === 'string' && key.startsWith('ai_')) return 'car_' + key.slice(3);
+    if (typeof key === 'string' && key.startsWith('ai_')) {
+      // traffic-scheme variants (ai_comet_soot; world.js AI_SCHEME_KEYS)
+      // resolve onto the model's canonical key before the car_ mapping
+      return 'car_' + (AI_SCHEME_VARIANT_TO_BASE[key] || key).slice(3);
+    }
     return key;
   }
 

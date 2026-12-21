@@ -56,9 +56,11 @@ function trafficBrainFresh() {
   };
 }
 
-// fuel burn per second, mirroring the drivable roster (ai_comet -> car_comet)
+// fuel burn per second, mirroring the drivable roster (ai_comet -> car_comet;
+// traffic-scheme variants resolve onto their model's canonical key first)
 function trafficFuelDrain(key) {
-  const entry = ROSTER.find((r) => r.key === 'car_' + String(key).slice(3));
+  const k = AI_SCHEME_VARIANT_TO_BASE[key] || String(key);
+  const entry = ROSTER.find((r) => r.key === 'car_' + k.slice(3));
   return entry ? entry.fuelDrain : 0.006;
 }
 

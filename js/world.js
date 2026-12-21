@@ -369,6 +369,33 @@ const ROAD_GRAPH_DEFAULT = {
 let AI_GRAPH = RoadGraph.compile(ROAD_GRAPH_DEFAULT);
 let AI_WAYPOINTS = AI_GRAPH.nodes.map((n) => ({ x: n.x, y: n.y }));
 
+// AI traffic colourways (cars v2, review verdict 2026-12-19): each AI model
+// has two approved schemes, baked as sprites by tools/bake-car-sprites.mjs --
+// the canonical key carries scheme A, the _<label> key scheme B (the hexes are
+// review/cars-v2/tools/review-sheet.py SCHEMES). Each game rolls one scheme
+// per car: offline traffic rolls at creation (cars.js createTraffic), rooms
+// roll per car at room start (server.py _AI_SCHEMES, the rolled key rides the
+// snapshot). AI_SPAWN itself keeps the canonical keys so the course-file
+// mirror (and check:course parity) stays exact. Variants resolve back onto
+// the model's canonical key for footprints (cars.js carHalf), fuel drain
+// (trafficbrain.js), sprite shapes (textures.js) and car audio (audio.js).
+const AI_SCHEME_KEYS = {
+  ai_comet: ['ai_comet', 'ai_comet_soot'],
+  ai_boulder: ['ai_boulder', 'ai_boulder_dust'],
+  ai_mosey: ['ai_mosey', 'ai_mosey_moss'],
+  ai_ridge: ['ai_ridge', 'ai_ridge_scout'],
+};
+const AI_SCHEME_VARIANT_TO_BASE = {};
+for (const [base, keys] of Object.entries(AI_SCHEME_KEYS)) {
+  for (const k of keys) AI_SCHEME_VARIANT_TO_BASE[k] = base;
+}
+
+function aiSchemeKey(key) {
+  // Roll one of the model's two schemes; unknown keys pass through unchanged.
+  const pair = AI_SCHEME_KEYS[key];
+  return pair ? pair[Math.floor(Math.random() * pair.length)] : key;
+}
+
 let AI_SPAWN = [
   // wp = index into the derived patrol loop, chosen as the loop node nearest
   // the spawn point so the four cars start spread around the loop
