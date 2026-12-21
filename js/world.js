@@ -393,6 +393,27 @@ for (const [base, keys] of Object.entries(AI_SCHEME_KEYS)) {
   for (const k of keys) AI_SCHEME_VARIANT_TO_BASE[k] = base;
 }
 
+// §58 car schemes: the drivable paintways — each roster car's two baked AI
+// colourways (canonical key = scheme A, the _<label> key = scheme B; the same
+// eight keys AI_SCHEME_KEYS carries). Sparkle and Blaze have review schemes
+// but no baked AI variants: an empty pair makes the scheme button refuse them.
+const CAR_SCHEME_KEYS = {
+  car_comet: ['ai_comet', 'ai_comet_soot'],
+  car_boulder: ['ai_boulder', 'ai_boulder_dust'],
+  car_mosey: ['ai_mosey', 'ai_mosey_moss'],
+  car_ridge: ['ai_ridge', 'ai_ridge_scout'],
+  car_sparkle: [],
+  car_blaze: [],
+};
+// readout labels for the touch SCHEME button (review/cars-v2/tools/
+// review-sheet.py SCHEMES — the canonical key carries scheme A's name)
+const CAR_SCHEME_NAMES = {
+  ai_comet: 'GUNMETAL', ai_comet_soot: 'SOOT',
+  ai_boulder: 'RUST', ai_boulder_dust: 'DUST',
+  ai_mosey: 'STEEL', ai_mosey_moss: 'MOSS',
+  ai_ridge: 'PINE', ai_ridge_scout: 'SCOUT',
+};
+
 function aiSchemeKey(key) {
   // Roll one of the model's two schemes; unknown keys pass through unchanged.
   const pair = AI_SCHEME_KEYS[key];

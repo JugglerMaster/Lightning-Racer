@@ -505,7 +505,11 @@ const DustTouch = (() => {
       return;
     }
     if (!window.switchCar || !switchCar(s, local, next)) return;
-    if (local.net) local.net.setCar(local.roster[next].key);
+    if (local.net) {
+      local.net.setCar(local.roster[next].key);
+      // §58: a swap lands the car on STOCK paint — the cookie follows
+      local.net.setScheme(null);
+    }
     if (s.showPopup) s.showPopup('NOW DRIVING ' + local.roster[next].name.toUpperCase(), seat);
     syncCycleLabel();
   }
@@ -548,6 +552,98 @@ const DustTouch = (() => {
     el.addEventListener('pointerup', release);
     el.addEventListener('pointercancel', cancel);
     // capture lost without an up (browser took the pointer back): no tap
+    el.addEventListener('lostpointercapture', cancel);
+  }
+
+  // ---- SCHEME (§58): the paintway cycle — each tap advances this seat's car
+  // through its baked AI colourways (STOCK → scheme A → scheme B → STOCK)
+  // through the same shop gate as the car swap (parked at the mechanic,
+  // speed <= 45). The label reads out the active paintway, so the tap target
+  // doubles as the scheme readout. §50 online: the server's sim owns the
+  // cycle — the tap queues the scheme press instead of switching locally. ----
+
+  function schemeTap(seat) {
+    const s = scene();
+    if (!s || !s.locals || joinVisible()) return;
+    const local = s.locals[seat || 0];
+    if (!local || !local.roster || !local.roster.length || !local.player) return;
+    const player = local.player;
+    const speed = player.speed || 0;
+    const mech = typeof INTERACT !== 'undefined' && INTERACT.mechanic;
+    const nearMech = !!mech
+      && Math.hypot(player.container.x - mech.x, player.container.y - mech.y) < mech.r;
+    if (!nearMech || speed > 45) {
+      // same refusal the keyboard path gives: the shop gate is the shop gate
+      hint(nearMech ? 'STOP AT THE SHOP' : 'SCHEME AT THE SHOP', seat);
+      return;
+    }
+    const car = local.roster[local.current];
+    const pair = typeof CAR_SCHEME_KEYS !== 'undefined' && CAR_SCHEME_KEYS[car.key];
+    if (!pair || !pair.length) {
+      // Sparkle/Blaze: review schemes, but no baked AI variants to drive as
+      hint('NO SCHEME FOR ' + car.name.toUpperCase(), seat);
+      return;
+    }
+    if (local.net && local.net.joined) {
+      // queue the press the keyboard path sends — the sim gates + cycles,
+      // and the row's sc field syncs the texture back through remote.js
+      const queue = window.DustKeys && DustKeys.pressQueues
+        && DustKeys.pressQueues[local.seat];
+      if (queue) queue.add('scheme');
+      return;
+    }
+    const key = cycleScheme(s, local);
+    // keep the persistence cookie in step (the same place offline car swaps
+    // write dv_car — join re-sends the value)
+    if (local.net) local.net.setScheme(key);
+    if (s.showPopup) {
+      s.showPopup(key ? 'PAINTWAY ' + schemeLabel(key) : 'STOCK PAINT', seat);
+    }
+    syncSchemeLabel();
+  }
+
+  // the scheme readout: every seat's SCHEME button names the paintway its
+  // seat drives (STOCK when the overlay is off)
+  function schemeLabel(key) {
+    const names = typeof CAR_SCHEME_NAMES !== 'undefined' ? CAR_SCHEME_NAMES : null;
+    return key && names && names[key] ? names[key] : 'STOCK';
+  }
+
+  function syncSchemeLabel() {
+    const ui = uiEl();
+    if (!ui) return;
+    const s = scene();
+    for (const btn of ui.querySelectorAll('[data-touch="scheme"]')) {
+      const local = s && s.locals ? s.locals[seatOf(btn)] : null;
+      btn.textContent = local ? schemeLabel(local.scheme) : 'STOCK';
+    }
+  }
+
+  function bindScheme(el) {
+    let downId = null;
+    el.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      if (editing) { startDrag(el, e); return; }
+      try { el.setPointerCapture(e.pointerId); } catch (err) { /* synthetic events */ }
+      downId = e.pointerId;
+      el.classList.add('on');
+    });
+    const release = (e) => {
+      if (drag && drag.el === el) { endDrag(e); return; }
+      el.classList.remove('on');
+      if (e.pointerId !== downId) return;
+      downId = null;
+      // fires on press-and-release over the button, not on landing (the
+      // CYCLE rule): a stray thumb sliding across the row shouldn't repaint
+      schemeTap(seatOf(el));
+    };
+    const cancel = (e) => {
+      if (drag && drag.el === el) { endDrag(e); return; }
+      el.classList.remove('on');
+      downId = null;
+    };
+    el.addEventListener('pointerup', release);
+    el.addEventListener('pointercancel', cancel);
     el.addEventListener('lostpointercapture', cancel);
   }
 
@@ -647,8 +743,10 @@ const DustTouch = (() => {
     reclampLayout();
     scheduleHeal();
     // the CYCLE readout follows the seat's current car (§18) — re-sync when
-    // the controls appear (join / rejoin can change the roster pick)
+    // the controls appear (join / rejoin can change the roster pick); §58's
+    // SCHEME readout follows the seat's paintway overlay the same way
     syncCycleLabel();
+    syncSchemeLabel();
     // iOS settles toolbar / zoom state a beat after the join panel hides —
     // re-check once more on a delay
     setTimeout(scheduleHeal, 400);
@@ -673,6 +771,7 @@ const DustTouch = (() => {
       if (action === 'stick') bindStick(el);
       else if (action === 'pause' || action === 'service') bindTap(el, action);
       else if (action === 'cycle') bindCycle(el);
+      else if (action === 'scheme') bindScheme(el);
       else if (action === 'move') bindMove(el);
       else if (action === 'reset') bindReset(el);
       else bindHold(el, action);
@@ -728,6 +827,7 @@ const DustTouch = (() => {
 
   return {
     enabled, refresh, clearAll, syncCycleLabel, syncServiceState,
+    syncSchemeLabel,
     isEditing: () => editing,
     layout: () => layout,
     // gamepad.js's RB cycle path (§29): shop gating + refusal hint live here

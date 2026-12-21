@@ -212,6 +212,10 @@ function createLocal(scene, seat) {
       fuel: 1.0, damage: 0,
     })),
     current: 0,
+    // §58 car schemes: the seat's paintway overlay — a baked ai_* texture key
+    // or null (STOCK, the roster paint). Cosmetic only: the roster entry, its
+    // gauges and all ability state are untouched by a scheme change
+    scheme: null,
     netJoinedOnce: false,
     lastLocation: null,
     garageHintShown: false,
@@ -323,6 +327,11 @@ function drawScoop(g) {
 function switchCar(scene, local, index) {
   if (index === local.current || index < 0 || index >= local.roster.length) return false;
   local.current = index;
+  // §58: a scheme belongs to a model — the new car lands on STOCK paint.
+  // The cookie/persistence sync lives at the call sites (the offline swap
+  // paths and the online snapshot mirror), not here: onNetWelcome runs
+  // switchCar too, and must not wipe the scheme the server just sent
+  local.scheme = null;
   const car = local.roster[index];
   const player = local.player;
   player.sprite.setTexture(car.key);
@@ -342,6 +351,22 @@ function switchCar(scene, local, index) {
   player.chargeGrace = 0;
   if (window.DustAudio) DustAudio.setCar(car.key, local.seat);
   return true;
+}
+
+// §58: advance this seat's paintway overlay — STOCK → scheme A → scheme B →
+// STOCK (CAR_SCHEME_KEYS pair order). Purely cosmetic: the roster entry, its
+// gauges and all ability state stay the same car, so unlike switchCar nothing
+// resets here. Returns the new scheme key (null = STOCK paint); a car without
+// baked AI variants (Sparkle/Blaze) has an empty pair and refuses.
+function cycleScheme(scene, local) {
+  const car = local.roster[local.current];
+  const pair = typeof CAR_SCHEME_KEYS !== 'undefined' ? CAR_SCHEME_KEYS[car.key] : null;
+  if (!pair || !pair.length) return null;
+  const at = local.scheme ? pair.indexOf(local.scheme) : -1;
+  local.scheme = at + 1 < pair.length ? pair[at + 1] : null;
+  const sprite = local.player && local.player.sprite;
+  if (sprite) sprite.setTexture(local.scheme || car.key);
+  return local.scheme;
 }
 
 // Hidden-geometry clip test (ping-77c705, mirror of tools/sim.py's

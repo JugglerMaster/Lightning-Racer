@@ -145,6 +145,25 @@ _AI_VARIANT_TO_BASE = {
     v: base for base, variants in _AI_SCHEMES.items() for v in variants
 }
 
+# §58 drivable paintways: the AI colourways keyed by the player car model
+# (mirrors js/world.js CAR_SCHEME_KEYS and tools/sim.py _CAR_SCHEMES). A seat
+# at the mechanic shop cycles its own car through its model's baked variants;
+# the join validates the requested scheme against the pair (Sparkle and Blaze
+# carry no baked variants — empty/missing pair means STOCK only).
+_SCHEMES_BY_CAR = {
+    "car_" + base[3:]: list(variants) for base, variants in _AI_SCHEMES.items()
+}
+
+
+def _valid_scheme(car: str, scheme):
+    """§58: the seat's paintway — one of the car's baked AI colourways, or
+    None (STOCK paint). Anything else (unknown key, off-model key, a car with
+    no baked variants) falls back to STOCK."""
+    pair = _SCHEMES_BY_CAR.get(car)
+    if not pair or not isinstance(scheme, str):
+        return None
+    return scheme if scheme in pair else None
+
 
 def _car_half(key):
     """(half-width, half-length) of a car key — player cars arrive car_*,
@@ -2055,13 +2074,19 @@ class Player:
         # panel opens from fm/fm_hint; the ability dial drains ac; boost
         # flames trail while ba is up)
         "speed", "terrain", "fm", "fm_hint", "ability_cd", "boost_active",
+        # §58 car scheme: the seat's paintway overlay — a baked ai_* texture
+        # key or None (STOCK). The sim cycles it from scheme presses at the
+        # shop; the mirror copies it back for the snapshot's sc field
+        "scheme",
     )
 
     def __init__(self, player_id: str, name: str, car: str, slot: int, ws,
-                 course: Course):
+                 course: Course, scheme=None):
         self.id = player_id
         self.name = name
         self.car = car
+        # §58: the seat's paintway overlay (a baked ai_* key or None = STOCK)
+        self.scheme = scheme
         self.slot = slot
         self.ws = ws
         self.x, self.y, self.heading = course.spawns[slot]
@@ -2164,6 +2189,9 @@ class Player:
             "fm_hint": self.fm_hint,
             "ac": round(self.ability_cd, 2),
             "ba": 1 if self.boost_active else 0,
+            # §58: the seat's paintway overlay (null = STOCK) — the client
+            # renders it as the car's sprite texture (own seat + proxies)
+            "sc": self.scheme,
         }
 
 
@@ -2439,6 +2467,9 @@ class Game:
             loc = self.simmod.Local(player.slot, self.sim_scene.roster)
             self.sim_locals[player.slot] = loc
             self.sim_scene.locals.append(loc)
+        # §58: the join's validated paintway seeds the sim Local — the sim
+        # owns it from here (scheme presses cycle it, switch_car clears it)
+        loc.scheme = player.scheme
         loc.player.x = player.x
         loc.player.y = player.y
         loc.player.heading = player.heading
@@ -2545,7 +2576,7 @@ class Game:
 
     # ------------------------------------------------------------- roster
 
-    def add_player(self, ws, raw_name, car: str):
+    def add_player(self, ws, raw_name, car: str, scheme=None):
         if len(self.players) >= self.max_players:
             return None
         used = {p.name.lower() for p in self.players.values()}
@@ -2553,7 +2584,7 @@ class Game:
         slot = next(i for i in range(self.max_players) if i not in self.used_slots)
         player_id = f"p{self.next_id}"
         self.next_id += 1
-        player = Player(player_id, name, car, slot, ws, self.course)
+        player = Player(player_id, name, car, slot, ws, self.course, scheme)
         self.players[player_id] = player
         self.used_slots.add(slot)
         # debug surface: join time seeds the no_input bookkeeping
@@ -2617,6 +2648,9 @@ class Game:
             "id": player.id,
             "name": player.name,
             "car": player.car,
+            # §58: the validated paintway the join carried (null = STOCK) —
+            # the client restores it onto its seat before the first snapshot
+            "scheme": player.scheme,
             "slot": player.slot,
             "course": self.course.id,
             "online": online,
@@ -4914,6 +4948,10 @@ class Game:
             player.boost = loc.player.boost
             # mirror car key / ability / flying
             player.car = sim_car.key
+            # §58: the sim owns the paintway overlay (scheme presses at the
+            # shop cycle it, switch_car clears it) — mirror it for the
+            # snapshot's sc field; the client textures own seat + proxies
+            player.scheme = loc.scheme
             player.ab = loc.player.abilityActive > 0
             player.fly = loc.player.flying or loc.player.rampFly
             # drift flag for the remote cars' skid particles (was relayed by
@@ -5795,7 +5833,11 @@ async def websocket_handler(request):
         car = join.get("car")
         if car not in VALID_CARS:
             car = "car_comet"
-        player = game.add_player(ws, join.get("name"), car)
+        # §58: the join's paintway — validated against the seat's car (an
+        # unknown or off-model key, or a car with no baked variants, lands on
+        # STOCK); the welcome echoes the effective value back
+        scheme = _valid_scheme(car, join.get("scheme"))
+        player = game.add_player(ws, join.get("name"), car, scheme)
         if player is None:
             await game.send(ws, {"t": "full", "max": game.max_players})
             return ws

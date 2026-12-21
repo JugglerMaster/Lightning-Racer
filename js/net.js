@@ -67,6 +67,16 @@ const DustNet = (() => {
     return VALID_CARS.has(key) ? key : 'car_comet';
   }
 
+  // §58: a paintway is one of the car's baked AI colourways (CAR_SCHEME_KEYS
+  // in js/world.js); anything else — null included — means STOCK paint. The
+  // server validates join the same way (server.py _SCHEMES_BY_CAR).
+  function validScheme(car, key) {
+    const pairs = typeof CAR_SCHEME_KEYS !== 'undefined' ? CAR_SCHEME_KEYS : null;
+    const pair = pairs && pairs[car];
+    if (!pair || !pair.length) return null;
+    return pair.indexOf(key) >= 0 ? key : null;
+  }
+
   function socketUrl() {
     const protocol = location.protocol === 'https:' ? 'wss://' : 'ws://';
     return protocol + location.host + '/ws';
@@ -76,6 +86,8 @@ const DustNet = (() => {
   function createClient(seat) {
     const nameCookie = seat === 0 ? 'dv_name' : 'dv_name2';
     const carCookie = seat === 0 ? 'dv_car' : 'dv_car2';
+    // §58: the seat's paintway persists like its car (empty value = STOCK)
+    const schemeCookie = seat === 0 ? 'dv_scheme' : 'dv_scheme2';
     const listeners = new Map();
 
     const net = {
@@ -88,12 +100,17 @@ const DustNet = (() => {
       max: 10,
       name: 'Driver',
       car: 'car_comet',
+      // §58: the seat's paintway overlay (a baked ai_* key or null = STOCK).
+      // desiredScheme rides the join and the cookie; the sim owns the live
+      // value online and the snapshot's sc field syncs it back.
+      scheme: null,
       // Course to join (§15 Phase 1). boot() sets it from the map list's
       // saved choice; the join message carries it and the server refuses
       // ids it does not know.
       course: 'dust-valley',
       desiredName: 'Driver',
       desiredCar: 'car_comet',
+      desiredScheme: null,
       lastWelcome: null,
       _reconnectTimer: null,
       _full: false,
@@ -147,7 +164,7 @@ const DustNet = (() => {
 
       ws.addEventListener('open', () => {
         if (net.ws !== ws) return;
-        ws.send(JSON.stringify({ t: 'join', name: net.desiredName, car: net.desiredCar, course: net.course }));
+        ws.send(JSON.stringify({ t: 'join', name: net.desiredName, car: net.desiredCar, scheme: net.desiredScheme, course: net.course }));
       });
 
       ws.addEventListener('message', (event) => {
@@ -184,6 +201,11 @@ const DustNet = (() => {
           net.car = validCar(msg.car);
           net.desiredName = net.name;
           net.desiredCar = net.car;
+          // §58: the server's validated paintway (null = STOCK) — an unknown
+          // or off-model key arrives as null and lands the car on STOCK
+          net.scheme = validScheme(net.car, msg.scheme);
+          net.desiredScheme = net.scheme;
+          writeCookie(schemeCookie, net.scheme || '');
           net.online = Number(msg.online) || 1;
           net.max = Number(msg.max) || 10;
           // server-confirmed echo of the course we joined
@@ -360,14 +382,16 @@ const DustNet = (() => {
       }
     }
 
-    function connect(name, car) {
+    function connect(name, car, scheme) {
       cancelReconnect();
       net.desiredName = cleanName(name);
       net.desiredCar = validCar(car);
+      net.desiredScheme = validScheme(net.desiredCar, scheme);
       net._full = false;
       net._kicked = false;
       writeCookie(nameCookie, net.desiredName);
       writeCookie(carCookie, net.desiredCar);
+      writeCookie(schemeCookie, net.desiredScheme || '');
       open();
     }
 
@@ -393,6 +417,20 @@ const DustNet = (() => {
       net.car = key;
       net.desiredCar = key;
       writeCookie(carCookie, key);
+    }
+
+    // §58: track the seat's paintway for the next join — cookie + desired
+    // value only, no wire message. The live scheme belongs to the sim: online
+    // it cycles from scheme presses and the snapshot's sc field syncs it back
+    // through remote.js. The optional car argument overrides net.car for the
+    // validation — net.car can lag a server-driven swap (the online mirror
+    // never calls setCar), and the caller's car is the authoritative one.
+    function setScheme(key, car) {
+      key = validScheme(car || net.car, key);
+      if (key === net.scheme && key === net.desiredScheme) return;
+      net.scheme = key;
+      net.desiredScheme = key;
+      writeCookie(schemeCookie, key || '');
     }
 
     // course choice for the next join (§15 Phase 1); the map list calls this
@@ -532,6 +570,7 @@ const DustNet = (() => {
       sendMode,
       sendRaw,
       setCar,
+      setScheme,
       setCourse,
       emitOfflineMode,
       get joined() { return net.joined; },
@@ -541,6 +580,7 @@ const DustNet = (() => {
       get max() { return net.max; },
       get name() { return net.name; },
       get car() { return net.car; },
+      get scheme() { return net.scheme; },
       get course() { return net.course; },
     };
   }
@@ -731,12 +771,18 @@ const DustNet = (() => {
     if (savedCar && VALID_CARS.has(savedCar)) {
       clients[0].desiredCar = savedCar;
     }
+    // §58: the paintway restores with the car it belongs to (validated
+    // against the seat's car — an off-model cookie key lands on STOCK)
+    const savedScheme = readCookie('dv_scheme');
+    if (savedScheme) clients[0].desiredScheme = validScheme(clients[0].desiredCar, savedScheme);
     const savedName2 = readCookie('dv_name2');
     const savedCar2 = readCookie('dv_car2');
     if (savedName2 && input2) input2.value = savedName2;
     if (savedCar2 && VALID_CARS.has(savedCar2)) {
       clients[1].desiredCar = savedCar2;
     }
+    const savedScheme2 = readCookie('dv_scheme2');
+    if (savedScheme2) clients[1].desiredScheme = validScheme(clients[1].desiredCar, savedScheme2);
     renderPlayersToggle();
     renderDeviceToggles();
     wireDeviceToggle(deviceBtn, 0);
@@ -758,9 +804,9 @@ const DustNet = (() => {
       showOverlay();
       setBusy(true);
       setStatus('CONNECTING TO DUST VALLEY…');
-      clients[0].connect(input ? input.value : 'Driver', clients[0].desiredCar);
+      clients[0].connect(input ? input.value : 'Driver', clients[0].desiredCar, clients[0].desiredScheme);
       if (count === 2) {
-        clients[1].connect(input2 ? input2.value : 'Driver 2', clients[1].desiredCar);
+        clients[1].connect(input2 ? input2.value : 'Driver 2', clients[1].desiredCar, clients[1].desiredScheme);
       }
     });
 

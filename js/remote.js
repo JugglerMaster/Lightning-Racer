@@ -61,6 +61,9 @@ function createRemoteManager(scene) {
       tx: info.x, ty: info.y, th: info.heading || 0,
       name: info.name || 'DRIVER',
       car: info.car || 'car_comet',
+      // §58 paintway overlay (a baked ai_* key or null = STOCK) — the row's
+      // sc field; rendered as the sprite texture below the car key
+      scheme: null,
       // network particles (§5 of PLAN.md): relayed cosmetic state + emission
       // timers; snapTimer suppresses effects right after a respawn teleport
       sk: false, dmg: 0, ab: false,
@@ -228,6 +231,25 @@ function createRemoteManager(scene) {
         // keep it honest when the swap came from the server, not a local key
         if (window.DustTouch && DustTouch.syncCycleLabel) DustTouch.syncCycleLabel();
       }
+    }
+
+    // §58 paintway mirror: the row's sc field names this seat's active
+    // paintway overlay (the sim cycles it from scheme presses at the shop,
+    // a car swap lands the car on STOCK) — retexture the seat's own car.
+    // Texture only: switchCar would wipe the ability state a repaint must
+    // not touch. The persistence cookie follows the sim's value so a reload
+    // restores the paintway the seat last wore (the explicit car argument
+    // keeps the validation honest — net.car can lag a server-driven swap)
+    const sc = info.sc || null;
+    if (local.scheme !== sc) {
+      local.scheme = sc;
+      const cur = local.roster[local.current];
+      if (p.sprite) p.sprite.setTexture(sc || (cur ? cur.key : 'car_comet'));
+      if (window.DustTouch && DustTouch.syncSchemeLabel) DustTouch.syncSchemeLabel();
+    }
+    if (local.net && local.net.setScheme && local.net.scheme !== sc) {
+      const curCar = local.roster[local.current];
+      local.net.setScheme(sc, curCar ? curCar.key : null);
     }
 
     // HUD prompt (§17): the sim owns the prompt string now (it names this
@@ -470,6 +492,15 @@ function createRemoteManager(scene) {
     if (car && car !== entity.car) {
       entity.car = car;
       entity.sprite.setTexture(car);
+    }
+    // §58 paintway: the row's sc field names the seat's active paintway
+    // overlay (a baked ai_* key; null = STOCK) — the proxy sprite renders it
+    // verbatim. A car swap lands the proxy on STOCK too: the sim's switch_car
+    // cleared the scheme, so sc arrives null alongside the new car key
+    const sc = info.sc || null;
+    if (sc !== entity.scheme) {
+      entity.scheme = sc;
+      entity.sprite.setTexture(sc || entity.car);
     }
 
     // a huge jump means a respawn/reconnect: snap instead of sliding

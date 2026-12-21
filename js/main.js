@@ -1042,11 +1042,13 @@ function updateFountainMenu(scene, local, dt, hud) {
   // at the plaza in every mode): the press is the selection and the
   // activation. Every press is drained even after one fired — a second key in
   // the same frame must not leak its press into the queue and fire when the
-  // menu next opens
+  // menu next opens. §58: the scheme press drains here too — the plaza is a
+  // menu, not a paint shop
   for (let i = 0; i < 6; i++) {
     const p = inp.pressed('car' + (i + 1));
     if (p && local.fmOpen) fireFountainItem(scene, local, i, hud);
   }
+  inp.pressed('scheme');
   if (!local.fmOpen) return;
 
   renderFountainStrip(scene, local, hud);
@@ -1117,7 +1119,10 @@ function handleInteractions(scene, local, dt) {
   const canSwitch = nearMech && speed <= 45;
   if (!canSwitch) {
     // drain presses so arriving at the shop never auto-switches a car
+    // (§58: the scheme press drains the same way — the shop gate is the shop
+    // gate, and a queued repaint must not fire the moment you park)
     for (const name of carKeys) inp.pressed(name);
+    inp.pressed('scheme');
   }
 
   if (nearGas) {
@@ -1177,6 +1182,8 @@ function handleInteractions(scene, local, dt) {
       if (inp.pressed(carKeys[i])) {
         if (switchCar(scene, local, i)) {
           if (local.net) local.net.setCar(local.roster[i].key);
+          // §58: a swap lands the car on STOCK paint — the cookie follows
+          if (local.net && local.net.setScheme) local.net.setScheme(null);
           if (scene.showPopup) {
             scene.showPopup('NOW DRIVING ' + local.roster[i].name.toUpperCase(), local.seat);
           }
@@ -1184,6 +1191,31 @@ function handleInteractions(scene, local, dt) {
           // the car (§18: the button shows the car this seat is driving)
           if (window.DustTouch && DustTouch.syncCycleLabel) DustTouch.syncCycleLabel();
         }
+      }
+    }
+
+    // §58 repaint: X (or the SCHEME touch button's press twin) cycles this
+    // seat's paintway overlay over the car's baked AI colourways — same shop
+    // gate as the car swap, but the car itself never changes: roster entry,
+    // gauges and ability state all survive. Sparkle and Blaze carry review
+    // schemes but no baked AI variants, so they refuse with a hint.
+    if (inp.pressed('scheme')) {
+      const pair = typeof CAR_SCHEME_KEYS !== 'undefined' ? CAR_SCHEME_KEYS[car.key] : null;
+      if (!pair || !pair.length) {
+        if (scene.showPopup) {
+          scene.showPopup('NO SCHEME FOR ' + car.name.toUpperCase(), local.seat);
+        }
+      } else {
+        const key = cycleScheme(scene, local);
+        // keep the persistence cookie in step (the same place offline car
+        // swaps write dv_car — join re-sends the value)
+        if (local.net && local.net.setScheme) local.net.setScheme(key);
+        if (scene.showPopup) {
+          const nm = typeof CAR_SCHEME_NAMES !== 'undefined' && CAR_SCHEME_NAMES[key];
+          scene.showPopup(key ? 'PAINTWAY ' + nm : 'STOCK PAINT', local.seat);
+        }
+        // keep the touch SCHEME readout honest for a keyboard repaint (§58)
+        if (window.DustTouch && DustTouch.syncSchemeLabel) DustTouch.syncSchemeLabel();
       }
     }
 

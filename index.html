@@ -156,11 +156,14 @@
     /* §18: the CYCLE button doubles as the current-car readout, so it's wider
        than the icon buttons — long names clip with an ellipsis, never wrap.
        §54: SERVICE gets the same auto-width treatment (the word is long, and
-       it must never wrap onto a second line) */
+       it must never wrap onto a second line). §58: SCHEME reads out the
+       active paintway (STOCK/GUNMETAL/…) — same treatment */
     #tcTop button[data-touch="cycle"],
     #tcTop2 button[data-touch="cycle"],
     #tcTop button[data-touch="service"],
-    #tcTop2 button[data-touch="service"] {
+    #tcTop2 button[data-touch="service"],
+    #tcTop button[data-touch="scheme"],
+    #tcTop2 button[data-touch="scheme"] {
       width: auto; min-width: 76px; max-width: 120px; padding: 0 10px;
       overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
     }
@@ -243,7 +246,9 @@
       #tcTop2 button[data-touch="handbrake"] { width: 48px; }
       #tcTop button[data-touch="move"] { width: 40px; }
       #tcTop button[data-touch="cycle"],
-      #tcTop2 button[data-touch="cycle"] { min-width: 64px; max-width: 96px; }
+      #tcTop2 button[data-touch="cycle"],
+      #tcTop button[data-touch="scheme"],
+      #tcTop2 button[data-touch="scheme"] { min-width: 64px; max-width: 96px; }
       #tcReset { width: 48px; }
       #tcStick, #tcStick2 {
         width: 96px; height: 96px;
@@ -1148,6 +1153,12 @@
              this seat is driving (js/touch.js syncCycleLabel). data-seat on
              the containers routes every control to its seat's virtual input -->
         <button type="button" data-touch="cycle" id="tcCycle">CYCLE</button>
+        <!-- §58: SCHEME — each tap cycles this seat's paintway overlay over
+             the baked AI colourways (STOCK → A → B → STOCK); the label reads
+             out the active paintway (js/touch.js syncSchemeLabel). Same shop
+             gate as the car swap. data-seat on the containers routes every
+             control to its seat's virtual input -->
+        <button type="button" data-touch="scheme" id="tcScheme">STOCK</button>
         <!-- §54: SERVICE — one tap sends this seat's car to the shop on its
              own (mech first when damaged, then gas); js/autopilot.js owns the
              errand, js/touch.js syncServiceState dims this button while it
@@ -1167,6 +1178,8 @@
     <div id="tcTop2" data-seat="1">
       <div class="tcRow">
         <button type="button" data-touch="cycle" id="tcCycle2">CYCLE</button>
+        <!-- §58: seat 1's SCHEME tap (same paintway cycle as seat 0's) -->
+        <button type="button" data-touch="scheme" id="tcScheme2">STOCK</button>
         <!-- §54: seat 1's SERVICE tap (same errand as seat 0's) -->
         <button type="button" data-touch="service" id="tcService2">SERVICE</button>
         <button type="button" data-touch="interact">E</button>

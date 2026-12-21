@@ -114,6 +114,21 @@ CRASH_DMG_MIN = 0.005
 CAR_HALF = {'car_blaze': (5.5, 18.0)}
 CAR_HALF_DEFAULT = (11.0, 18.0)
 
+# §58 car schemes: the drivable paintways — each roster car's two baked AI
+# colourways (canonical key = scheme A, the _<label> key = scheme B; the hexes
+# live in review/cars-v2/tools/review-sheet.py SCHEMES). Mirrors js/world.js
+# CAR_SCHEME_KEYS and server.py _SCHEMES_BY_CAR. Sparkle and Blaze carry
+# review schemes but no baked AI variants: an empty pair makes the scheme
+# press refuse with a hint.
+_CAR_SCHEMES = {
+    'car_comet': ('ai_comet', 'ai_comet_soot'),
+    'car_boulder': ('ai_boulder', 'ai_boulder_dust'),
+    'car_mosey': ('ai_mosey', 'ai_mosey_moss'),
+    'car_ridge': ('ai_ridge', 'ai_ridge_scout'),
+    'car_sparkle': (),
+    'car_blaze': (),
+}
+
 
 def clamp(v, lo, hi):
     # Phaser.Math.Clamp
@@ -314,6 +329,15 @@ class Local:
         self.seat = seat
         self.roster = [Car(s) for s in rosterSpecs]
         self.current = 0
+        # §58 car schemes: the seat's paintway overlay — a baked ai_* texture
+        # key or None (STOCK, the roster paint). Cosmetic only: the roster
+        # entry, its gauges and all ability state are untouched by a scheme
+        # change. schemeHint/schemeHintT hold a refused-press hint on the
+        # prompt line for a beat (the shop's own prompt would otherwise
+        # overwrite it the frame after)
+        self.scheme = None
+        self.schemeHint = ''
+        self.schemeHintT = 0.0
         self.player = Player(seat)
         self.keys = Keys()
         self.fmOpen = False
@@ -990,6 +1014,10 @@ def switch_car(scene, local, index):
     if index == local.current or index < 0 or index >= len(local.roster):
         return False
     local.current = index
+    # §58: a scheme belongs to a model — the new car lands on STOCK paint
+    # (the server mirrors loc.scheme back onto the Player row, so the client
+    # texture + cookie follow from there)
+    local.scheme = None
     player = local.player
     # ability state is per-car: wipe the old car's window so nothing leaks
     player.outOfFuelShown = False
@@ -1000,6 +1028,23 @@ def switch_car(scene, local, index):
     player.flying = False
     player.chargeGrace = 0.0
     return True
+
+
+def cycle_scheme(scene, local):
+    """§58: advance this seat's paintway overlay — STOCK -> scheme A ->
+    scheme B -> STOCK (_CAR_SCHEMES pair order). Purely cosmetic: the roster
+    entry, its gauges and all ability state stay the same car, so unlike
+    switch_car nothing resets here. Returns the new scheme key (None = STOCK
+    paint); a car without baked AI variants (Sparkle/Blaze) has an empty pair
+    and refuses (None). The client owns the texture; the server mirrors the
+    key onto the Player row (sc) and back through the snapshot."""
+    car = local.roster[local.current]
+    pair = _CAR_SCHEMES.get(car.key) or ()
+    if not pair:
+        return None
+    at = pair.index(local.scheme) if local.scheme in pair else -1
+    local.scheme = pair[at + 1] if at + 1 < len(pair) else None
+    return local.scheme
 
 
 def ramp_hidden(clips, x, y):
@@ -1415,11 +1460,13 @@ def update_fountain_menu(scene, local, dt, speed):
     # autopilot hook: aiCmd is null in the port
 
     # keys 1-6 fire items directly (§17, §59); every press is drained even
-    # after one fired
+    # after one fired. §58: the scheme press drains here too — the plaza is
+    # a menu, not a paint shop
     for i in range(6):
         p = inp.consume_press('car%d' % (i + 1))
         if p and local.fmOpen:
             fire_fountain_item(scene, local, i)
+    inp.consume_press('scheme')
     if not local.fmOpen:
         return
     # the service strip render is HUD-only
@@ -1480,8 +1527,11 @@ def handle_interactions(scene, local, dt):
     canSwitch = nearMech and speed <= 45
     if not canSwitch:
         # drain presses so arriving at a shop never auto-switches a car
+        # (§58: the scheme press drains the same way — a queued repaint must
+        # not fire the moment you park)
         for name in carKeys:
             inp.consume_press(name)
+        inp.consume_press('scheme')
 
     if nearGas:
         if speed > 45:
@@ -1536,7 +1586,27 @@ def handle_interactions(scene, local, dt):
             if inp.consume_press('car%d' % (i + 1)):
                 switch_car(scene, local, i)
 
-        if not repairing:
+        # §58 repaint: the scheme press cycles this seat's paintway overlay
+        # over the car's baked AI colourways — same shop gate as the car
+        # swap, but the car itself never changes: roster entry, gauges and
+        # ability state all survive. Sparkle and Blaze carry review schemes
+        # but no baked AI variants, so they refuse with a hint held on the
+        # prompt line for a beat (the shop's own prompt would otherwise
+        # overwrite it the frame after)
+        if inp.consume_press('scheme'):
+            pair = _CAR_SCHEMES.get(car.key) or ()
+            if not pair:
+                local.schemeHint = 'NO SCHEME FOR ' + car.name.upper()
+                local.schemeHintT = 1.6
+            else:
+                cycle_scheme(scene, local)
+                local.schemeHint = ''
+                local.schemeHintT = 0.0
+
+        if local.schemeHintT > 0.0:
+            local.schemeHintT -= dt
+            prompt = local.schemeHint
+        elif not repairing:
             # one line: the car list moved onto the showroom floor. Touch
             # swaps with the CYCLE button instead of 1-6 — the prompt names
             # it (local.touchMode), and the button itself reads out the car
