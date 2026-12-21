@@ -1774,6 +1774,11 @@ RECORDS_FILE = COURSES_DIR / "records.json"
 # COURSES_DIR gets its own clean slate.
 LAPS_FILE = COURSES_DIR / "laps.json"
 
+# §56 time attack: the per-course top-4 boards — {"<course id>": {"board":
+# [{"ms", "name", "splits"?}, ...]}}. Same clean-slate rule: it lives beside
+# the manifest so a probe server's private COURSES_DIR gets its own.
+TIMEATTACKS_FILE = COURSES_DIR / "timeattacks.json"
+
 BUILTIN_COURSES = [{"id": "dust-valley", "name": "Dust Valley",
                     "author": "Lightning Racer", "file": "dust-valley.ldtk",
                     "preview": "#d4a56a", "max": MAX_PLAYERS}]
@@ -1851,6 +1856,62 @@ def _save_bestlaps():
 
 
 BESTLAPS: dict[str, dict] = _load_bestlaps()
+
+
+# ---- time-attack boards (§56) ----
+
+def _load_timeattacks() -> dict:
+    """timeattacks.json -> {course id: {"board": [{ms, name, splits?}, ...]}}.
+    A missing/unreadable/corrupt file simply means no records yet (first run),
+    never a dead server. Entries with a missing/non-positive ms are dropped,
+    boards sort fastest-first and trim to the 4-cap, and splits survive on #1
+    only — the one place the delta reference is ever read from."""
+    try:
+        raw = json.loads(TIMEATTACKS_FILE.read_text("utf-8"))
+    except (OSError, ValueError):
+        return {}
+    out = {}
+    if isinstance(raw, dict):
+        for key, val in raw.items():
+            if not isinstance(key, str) or not isinstance(val, dict):
+                continue
+            board = []
+            for entry in val.get("board") or []:
+                if (not isinstance(entry, dict)
+                        or not isinstance(entry.get("ms"), (int, float))
+                        or isinstance(entry.get("ms"), bool)
+                        or entry["ms"] <= 0):
+                    continue
+                row = {"ms": int(entry["ms"]),
+                       "name": str(entry.get("name") or "")}
+                splits = entry.get("splits")
+                if (isinstance(splits, list) and splits
+                        and all(isinstance(s, (int, float))
+                                and not isinstance(s, bool) and s > 0
+                                for s in splits)):
+                    row["splits"] = [int(s) for s in splits]
+                board.append(row)
+            board.sort(key=lambda r: r["ms"])
+            del board[4:]
+            for i, row in enumerate(board):
+                if i > 0:
+                    row.pop("splits", None)
+            if board:
+                out[key] = {"board": board}
+    return out
+
+
+def _save_timeattacks():
+    """Atomic rewrite, same temp-and-rename contract as records.json."""
+    tmp = TIMEATTACKS_FILE.with_suffix(".tmp")
+    try:
+        tmp.write_text(json.dumps(TIMEATTACKS, indent=2) + "\n", "utf-8")
+        tmp.replace(TIMEATTACKS_FILE)
+    except OSError as exc:
+        print(f"[timeattack] board file not saved: {exc}", flush=True)
+
+
+TIMEATTACKS: dict[str, dict] = _load_timeattacks()
 
 
 # ---- race laps (§59) ----
@@ -1978,6 +2039,9 @@ class Player:
         "tp_pending",
         # §19 best laps: lap clock origin, per-race lap times (ms), PB flag
         "lap_at", "laps", "pb",
+        # §56 time attack: run start (0.0 = no run), cumulative checkpoint ms
+        # this run, and the armed flag for the gate-0 line start
+        "ta_start", "ta_splits", "ta_awaiting_line",
         # server admin (§16): the connection is marked admin by a correct
         # admin_login; strikes count wrong passwords toward the rate limit
         "admin", "admin_strikes",
@@ -2048,6 +2112,13 @@ class Player:
         self.lap_at = 0.0
         self.laps = []
         self.pb = False
+        # §56 time attack: GO arms ta_awaiting_line; the first gate-0 crossing
+        # (seconds after GO — the grid sits behind the line) sets ta_start and
+        # starts run 1. Later laps: the finish-line crossing ends the live run
+        # and starts the next one. ta_start 0.0 = no run.
+        self.ta_start = 0.0
+        self.ta_splits = []
+        self.ta_awaiting_line = False
         # last relayed position: _tick_race credits a gate only when the
         # (px, py) -> (x, y) segment crosses the gate line from behind —
         # the gate interior, not a radius around the gate point
@@ -2724,6 +2795,11 @@ class Game:
         p.lap_at = 0.0
         p.laps = []
         p.pb = False
+        # §56: no time-attack run yet — GO arms the line start, the first
+        # gate-0 crossing begins the run
+        p.ta_start = 0.0
+        p.ta_splits = []
+        p.ta_awaiting_line = False
         # the crossing test measures from the last relayed position: start
         # the segment at wherever the car is now, not from a stale spot
         p.px, p.py = p.x, p.y
@@ -2745,6 +2821,51 @@ class Game:
             "t": "bestlap", "course": self.course.id, "car": p.car,
             "ms": lap_ms, "name": p.name,
         })
+
+    def ta_info_payload(self):
+        """§56: the course's board + the #1 run's splits — the time-attack
+        widget's target. Sent on join (right after the welcome) and at every
+        race start, so the board is readable before GO."""
+        board = TIMEATTACKS.get(self.course.id, {}).get("board", [])
+        splits = board[0].get("splits") if board else None
+        return {"t": "ta_info", "board": board, "splits": splits}
+
+    async def _ta_finalize(self, p: Player, now: float):
+        """§56: fold the live run into the course's top-4 board. The run's
+        splits are cumulative ms from the line crossing; the last one (this
+        gate-0 crossing) IS the total. A run faster than the standing #4 — or
+        any run on an empty board — inserts fastest-first and takes #1's
+        splits; the 4-cap trims; splits live on #1 only. The finisher hears
+        everything (total, delta vs the PRE-INSERTION best, the board, the
+        splits); a ta_board broadcast follows when the board actually moved."""
+        store = TIMEATTACKS.setdefault(self.course.id, {"board": []})
+        board = store["board"]
+        total = int(round((now - p.ta_start) * 1000))
+        splits = list(p.ta_splits) + [total]
+        best = board[0] if board else None
+        delta = (total - best["ms"]) if best else None
+        p.ta_start = 0.0
+        p.ta_splits = []
+        moved = False
+        if not board or total < board[-1]["ms"]:
+            idx = len(board)
+            for i, row in enumerate(board):
+                if row["ms"] > total:
+                    idx = i
+                    break
+            board.insert(idx, {"ms": total, "name": p.name, "splits": splits})
+            del board[4:]
+            for i, row in enumerate(board):
+                if i > 0:
+                    row.pop("splits", None)
+            _save_timeattacks()
+            moved = True
+        await self.send(p.ws, {
+            "t": "ta_finish", "ms": total, "delta": delta,
+            "board": board, "splits": splits,
+        })
+        if moved:
+            await self.broadcast_msg({"t": "ta_board", "board": board})
 
     async def _start_race(self, now: float):
         racers = self.joined_players()
@@ -2772,6 +2893,9 @@ class Game:
             loc.player.startGrace = STAGE_PHASE_GRACE
         await self.broadcast_msg({"t": "mode", "mode": "race", "phase": "stage",
                                   "laps": self.race_laps})
+        # §56: hand every racer the board + the #1 splits up front — the
+        # widget shows the target through stage/countdown/racing
+        await self.broadcast_msg(self.ta_info_payload())
         await self.broadcast_msg({"t": "stage", "slots": self.stage_slot_payload()})
 
     async def _start_tag(self, now: float):
@@ -2823,6 +2947,10 @@ class Game:
             p.lap_at = 0.0
             p.laps = []
             p.pb = False
+            # §56: the race is over — every run dies with it
+            p.ta_start = 0.0
+            p.ta_splits = []
+            p.ta_awaiting_line = False
         # §38 static mirror: STOP during stage/countdown leaves the cars solid
         # — zero the armed STAGE_PHASE_GRACE on every sim Local (the mirror of
         # onNetModeEnd's zeroing on the client). GO re-arms the short grace.
@@ -3392,6 +3520,10 @@ class Game:
                 # §19: lap 1 starts now — every lap after this is measured
                 # from its own gate-0 crossing
                 p.lap_at = now
+                # §56: arm the time-attack line start — the grid sits behind
+                # the finish line, so the next gate-0 crossing (seconds after
+                # GO) begins run 1
+                p.ta_awaiting_line = True
             # §50: race-start grace on the sim players — mirrors the client's
             # START_GRACE phase-through window. resolve_contacts already
             # skips dynamic contacts for the same span (go_at); the sim's
@@ -3418,6 +3550,18 @@ class Game:
             # stopping short of the road, passes nothing
             line = self.course.gate_lines[p.gate % len(self.course.gates)]
             if not _crossed_gate(line, p.px, p.py, p.x, p.y):
+                # §56: right after GO the grid sits BEHIND the finish line, so
+                # the car's first motion crosses gate 0's line — not its
+                # current gate's. While the line start is armed, test that line
+                # too: a crossing begins the run (ta_start + ta_run on the
+                # driver's own connection) and never touches the race's
+                # gate/lap bookkeeping or last_gate_at.
+                if p.ta_awaiting_line and _crossed_gate(
+                        self.course.gate_lines[0], p.px, p.py, p.x, p.y):
+                    p.ta_awaiting_line = False
+                    p.ta_start = now
+                    p.ta_splits = []
+                    await self.send(p.ws, {"t": "ta_run"})
                 continue
             p.last_gate_at = now
             if p.gate == 0:
@@ -3434,8 +3578,39 @@ class Game:
                     p.ft = now - self.go_at
                 else:
                     p.gate = 1
+                # §56: this same crossing ends the live run — fold it into the
+                # board — and, when the race continues, starts the next one on
+                # the spot. A 1-lap race gets ONE run (two gate-0 crossings:
+                # the start behind the line and the finish); N laps get N.
+                if p.ta_start > 0:
+                    await self._ta_finalize(p, now)
+                elif p.ta_awaiting_line:
+                    # rare: the line was crossed inside the GATE_MIN_GAP window
+                    # after GO, so no run ever started — stop waiting for one
+                    p.ta_awaiting_line = False
+                if p.fin:
+                    p.ta_start = 0.0
+                    p.ta_splits = []
+                else:
+                    p.ta_start = now
+                    p.ta_splits = []
+                    await self.send(p.ws, {"t": "ta_run"})
             else:
                 p.gate = (p.gate + 1) % len(self.course.gates)
+                # §56: a checkpoint crossed during a live run feeds the run's
+                # cumulative splits; the delta compares against the board's #1
+                # splits AT THIS MOMENT (another run may have taken #1 since
+                # the run started), null when the board is empty or short
+                if p.ta_start > 0:
+                    ms = int(round((now - p.ta_start) * 1000))
+                    p.ta_splits.append(ms)
+                    i = len(p.ta_splits) - 1
+                    board = TIMEATTACKS.get(self.course.id, {}).get("board", [])
+                    best = board[0].get("splits") if board else None
+                    delta = (ms - best[i]) if best and i < len(best) else None
+                    await self.send(p.ws, {
+                        "t": "ta_split", "i": i, "ms": ms, "delta": delta,
+                    })
 
         # §37: the race closes once enough drivers have finished — three in a
         # full room, or every driver but one when four or fewer are racing (a
@@ -5626,6 +5801,9 @@ async def websocket_handler(request):
             return ws
 
         await game.send(ws, game.welcome(player))
+        # §56: the time-attack board rides right behind the welcome — the
+        # widget's target is readable from the first frame in the room
+        await game.send(ws, game.ta_info_payload())
         player.joined = True
         print(f"[join]  {player.name} ({player.id}) course {course_id} — "
               f"{len(game.players)}/{game.max_players}", flush=True)

@@ -4491,7 +4491,8 @@ something to compare against. No per-player checkpoint history.
     computed there. Insert into the board if it beats the 4th (or the board
     isn't full yet); a new #1 stores its splits; save + broadcast.
   - **Protocol:** `{t:'ta_info', board, splits}` on join (alongside
-    `bestlaps`) and on mode start/restart; `{t:'ta_split', i, ms, delta}` to
+    `bestlaps`) and on mode start/restart; `{t:'ta_run'}` to the driver on
+    the crossing that starts a run; `{t:'ta_split', i, ms, delta}` to
     the crossing driver only (checkpoint index, cumulative ms, delta vs
     `best_splits[i]` — null when there is no best yet); `{t:'ta_finish', ms,
     delta, board, splits}` to the finisher (total + delta vs the best total),
@@ -4505,6 +4506,28 @@ something to compare against. No per-player checkpoint history.
   top-4 board. Per-seat HUD dicts (`scene.huds`, the ping-182a7f pattern), so
   split-screen seats each see their own run. Phase 1 is the times + colored
   ±delta numbers; the reference image's route map is a phase-2 stretch.
+
+  **Resolutions (2026-12-21, locked before building):**
+
+  - **Run-start signal — `{t:'ta_run'}`.** The client cannot infer the run
+    start on its own: it lands 2–4 s after GO (§30/§19 windows), and
+    inferring it from the first `ta_split` would leave the live clock blank
+    between the line crossing and the first checkpoint — seconds of dead
+    air every run. So the server signals the crossing that starts a run
+    (the first one after GO and each later lap's) and the client starts a
+    local display clock on arrival — the §19 `goAtMs` precedent, display
+    only; the server's monotonic clock stays the sole authority for every
+    recorded time.
+  - **Widget spot — top-centre, under the mode strip, per-seat.** The
+    stack (live time → ±delta flash → BEST + holder → top-4 board) sits
+    directly below the §19 lap line: top-left belongs to the standings
+    (§37) and seat-0's online indicators, top-right to the minimap / seat
+    tag, centre-bottom to the countdown — the band under the mode strip is
+    the only free column in every layout (1P, 2P compact, touch). Shown
+    for the whole race mode (stage → results, so the target board is
+    readable before GO); the live clock only while a run is active in the
+    racing phase. Split-screen seats each watch their own driver: the
+    ta_run/ta_split/ta_finish stream rides each seat's own connection.
 
 ### Edge cases / decisions
 
@@ -4523,11 +4546,13 @@ something to compare against. No per-player checkpoint history.
 
 ### Test plan
 
-- **Dedicated :8233 probe only** (never :8000 while the user is driving): join
-  solo → race → warp the car through the gates → assert the run starts on the
-  line crossing, `ta_split` deltas arrive per checkpoint with the right sign,
-  and a completed lap lands on the board (RED before implementation, GREEN
-  after).
+- **Dedicated :8266 probe only** (never :8000 while the user is driving):
+  `tests/time-attack-probe.spec.js` — private COURSES_DIR with a SEEDED
+  4-entry board, join → race → paced gate hops; asserts ta_info on join,
+  ta_run on the line crossing without gate/lap movement, ta_split deltas
+  exact vs the seeded #1, ta_finish totals/delta/board/splits, the 4-cap
+  ordering + demotion strip, a slow run refused with the file untouched, and
+  the run clock zeroed at modeEnd (RED before implementation, GREEN after).
 - **Board insertion checks:** 4-entry cap, fastest-first ordering, splits on
   #1 only, #1 replacement carries new splits.
 - **Gates:** `node --check` on changed js, `ast.parse` on server.py; the
@@ -4675,11 +4700,11 @@ models.
 
 ### Test plan
 
-- **Dedicated-port probe (:8254 scheme-probe):** offline — at the shop the
+- **Dedicated-port probe (:8267 scheme-probe):** offline — at the shop the
   key/tap cycles STOCK→GUNMETAL→SOOT→STOCK on Comet (texture-key assertion);
   Sparkle refuses with the hint; an ability cooldown survives a scheme
   change; a 1-6 car switch resets to STOCK; away from the shop it refuses.
-  Online :8233 two-tab — seat 0 cycles at the shop, seat 1's proxy
+  Online :8268 two-tab — seat 0 cycles at the shop, seat 1's proxy
   retextures; a junk/invalid scheme (e.g. `ai_comet_soot` on Sparkle) falls
   back to STOCK; reload restores the scheme from the cookie.
 - **RED/GREEN:** the button is a no-op before the fix, cycles after.

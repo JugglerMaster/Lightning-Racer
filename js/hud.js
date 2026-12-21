@@ -265,6 +265,19 @@ function createHud(scene, seat, twoPlayer) {
   }).setOrigin(0.5).setScrollFactor(0).setDepth(110).setScale(US).setVisible(false);
   hud.objects.push(hud.raceText, hud.lapText, hud.stageText, hud.tagText, hud.countText);
 
+  // §56 time-attack widget: top-centre, directly under the §19 lap line —
+  // the live run clock, the ±delta flash and the course's top-4 board. Race
+  // mode only (the mode block hides them everywhere else). Every recorded
+  // number is the server's; the live clock is display only (taRun[seat]).
+  const taY = touch ? 36 : 32;
+  hud.taTimeText = text(modeX, taY, (touch ? 11 : 8) * UI, '#e8d0a0')
+    .setOrigin(0.5, 0).setVisible(false);
+  hud.taFlashText = text(modeX, taY + 10, (touch ? 10 : 7) * UI, '#6fbf5a')
+    .setOrigin(0.5, 0).setVisible(false);
+  hud.taBoardText = text(modeX, taY + 20, (touch ? 9 : 6) * UI, '#c8b48a')
+    .setOrigin(0.5, 0).setVisible(false);
+  hud.objects.push(hud.taTimeText, hud.taFlashText, hud.taBoardText);
+
   // ---- top-left live standings (§37): one line per racer during a race ----
   // pool of Texts, grown on demand; updateHud paints them from the snapshot
   // rows (pos/lap/fin), leader in gold, this seat in cyan. Touch mode skips
@@ -463,6 +476,9 @@ function updateHud(hud, local, traffic, dt, remotes, netInfo) {
     hud.stageText.setVisible(false);
     hud.tagText.setVisible(false);
     hud.countText.setVisible(false);
+    hud.taTimeText.setVisible(false);
+    hud.taFlashText.setVisible(false);
+    hud.taBoardText.setVisible(false);
 
     // the minimap hides for tag — its service labels go with it
     const mapOn = !hud.compact && !(info && info.kind === 'tag');
@@ -515,6 +531,60 @@ function updateHud(hud, local, traffic, dt, remotes, netInfo) {
           }
         }
         if (lapLine) hud.lapText.setText(lapLine).setVisible(true);
+      }
+
+      // §56 time-attack widget: the live run clock (ta_run started it on the
+      // line), the best run to beat + its holder, the ±delta flash and the
+      // top-4 board. Per seat — taRun is indexed by the local seat.
+      {
+        const seat = hud.seat;
+        const run = sc.taRun && sc.taRun[seat];
+        const fmtTA = (ms) => {
+          const t = (Number(ms) || 0) / 1000;
+          const m = Math.floor(t / 60);
+          const s = t - m * 60;
+          return m > 0 ? m + ':' + (s < 10 ? '0' : '') + s.toFixed(2)
+                       : s.toFixed(2) + 's';
+        };
+        const board = Array.isArray(sc.taBoard) ? sc.taBoard : [];
+        const best = board.length ? board[0] : null;
+        let taLine = '';
+        if (run && run.runAtMs > 0 && info.phase === 'racing') {
+          taLine = 'TA ' + fmtTA(performance.now() - run.runAtMs);
+        } else if (best) {
+          taLine = 'BEST ' + fmtTA(best.ms) +
+                   (best.name ? ' · ' + String(best.name).toUpperCase() : '');
+        }
+        if (taLine) hud.taTimeText.setText(taLine).setVisible(true);
+        // ±delta flash: green ahead / red behind, ~2.5 s hold then fade
+        const flash = hud.taFlash;
+        if (flash && Number.isFinite(flash.delta)) {
+          const age = performance.now() - flash.atMs;
+          const HOLD = 2500;
+          if (age < HOLD + 500) {
+            hud.taFlashText
+              .setText(flash.label + ' ' +
+                       (flash.delta < 0 ? '-' : '+') +
+                       Math.abs(flash.delta / 1000).toFixed(2))
+              .setColor(flash.delta < 0 ? '#6fbf5a' : '#ff6a5a')
+              .setAlpha(age > HOLD ? Math.max(0, 1 - (age - HOLD) / 500) : 1)
+              .setVisible(true);
+          } else {
+            hud.taFlash = null;
+          }
+        }
+        // the top-4 board, compact single line — shown for the whole race
+        // mode (stage → results, per the locked resolution); the results
+        // panel sits at 40% height and never collides with this top strip
+        if (board.length) {
+          const parts = [];
+          for (let i = 0; i < Math.min(4, board.length); i++) {
+            const r = board[i];
+            parts.push((i + 1) + '.' + String(r.name || '?').toUpperCase()
+                         .slice(0, 8) + ' ' + fmtTA(r.ms));
+          }
+          hud.taBoardText.setText('BOARD ' + parts.join('  ')).setVisible(true);
+        }
       }
     } else if (info && info.kind === 'tag') {
       // IT banner: name comes from the snapshot row (works for self and

@@ -226,11 +226,6 @@ const DustNet = (() => {
           if (net.joined) emit('laps', msg);
           break;
         }
-        case 'laps': {
-          // §59: the room's race total changed at the fountain
-          if (net.joined) emit('laps', msg);
-          break;
-        }
         case 'stage': {
           if (net.joined) emit('stage', msg);
           break;
@@ -259,6 +254,17 @@ const DustNet = (() => {
         // car — every tab hears the same server number
         case 'bestlap': {
           if (net.joined) emit('bestlap', msg);
+          break;
+        }
+        // §56 time attack: ta_run/ta_split/ta_finish ride the driver's own
+        // connection (per-seat handlers in main.js); ta_info/ta_board are
+        // room-wide and land on every connection (shared scene state)
+        case 'ta_run':
+        case 'ta_split':
+        case 'ta_finish':
+        case 'ta_info':
+        case 'ta_board': {
+          if (net.joined) emit(msg.t, msg);
           break;
         }
         case 'modeEnd': {

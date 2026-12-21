@@ -1289,6 +1289,14 @@ class DustValleyScene extends Phaser.Scene {
     // (welcome's "laps", the race-stage mode message's "laps" and the 'laps'
     // broadcast) — the HUD lap line and the fountain LAPS label read it
     this.raceLaps = 3;
+    // §56 time attack: the course's top-4 board + the #1 run's splits (the
+    // delta reference) — ta_info caches them, a ta_board broadcast updates
+    // them. taRun is the per-seat live-run clock: {runAtMs} while the seat's
+    // run is live, null when zeroed — display only, every recorded number is
+    // the server's
+    this.taBoard = [];
+    this.taSplits = null;
+    this.taRun = [null, null];
 
     this.cameras.main.setBounds(0, 0, WORLD.width, WORLD.height);
     this.cameras.main.setBackgroundColor('#d4a56a');
@@ -1768,7 +1776,17 @@ class DustValleyScene extends Phaser.Scene {
       net.on('bestlap', (msg) => this.onNetBestlap(msg));
       net.on('modeEnd', () => this.onNetModeEnd());
       net.on('laps', (msg) => this.onNetLaps(msg));
+      // §56: the board messages are room-wide — seat 0's connection is
+      // canonical for the shared scene state (same rule as mode/stage)
+      net.on('ta_info', (msg) => this.onNetTaInfo(msg));
+      net.on('ta_board', (msg) => this.onNetTaBoard(msg));
     }
+    // §56: the run stream (ta_run/ta_split/ta_finish) rides the driver's own
+    // connection — in online split-screen either seat may drive, so both
+    // connections carry per-seat handlers
+    net.on('ta_run', (msg) => this.onNetTaRun(seat, msg));
+    net.on('ta_split', (msg) => this.onNetTaSplit(seat, msg));
+    net.on('ta_finish', (msg) => this.onNetTaFinish(seat, msg));
     net.on('offline', () => this.onNetOffline(seat));
     if (seat === 0) net.on('offline-mode', () => this.enterOfflineMode());
     // admin channel (§16): the marshal dock handles admin_ack/admin_error/
@@ -1977,9 +1995,72 @@ class DustValleyScene extends Phaser.Scene {
     renderFountainMenu(this);
   }
 
+  // §56: the board + the #1 splits arrive on join and at every race start —
+  // the widget's target, cached as shared scene state (seat 0's connection
+  // only; both seats render the same board)
+  onNetTaInfo(msg) {
+    if (!msg) return;
+    this.taBoard = Array.isArray(msg.board) ? msg.board : [];
+    this.taSplits = Array.isArray(msg.splits) ? msg.splits : null;
+  }
+
+  // §56: the board moved mid-race (another driver took #1) — the cached
+  // board and delta reference follow
+  onNetTaBoard(msg) {
+    if (!msg || !Array.isArray(msg.board)) return;
+    this.taBoard = msg.board;
+    this.taSplits = msg.board.length && Array.isArray(msg.board[0].splits)
+      ? msg.board[0].splits : null;
+  }
+
+  // §56: the seat's run just started on the finish line — the local display
+  // clock begins here (the server's number is what counts for every record)
+  onNetTaRun(seat, msg) {
+    if (!this.taRun) this.taRun = [null, null];
+    this.taRun[seat] = { runAtMs: performance.now() };
+    const h = this.huds && this.huds[seat];
+    if (h) h.taFlash = null;   // the previous run's flash dies with the run
+    if (window.DustAudio) DustAudio.blip(740, { level: 0.16, duration: 0.09 });
+  }
+
+  // §56: a checkpoint mid-run — the HUD's delta flash reads the latest one
+  // per seat (the stream is display-only; splits live on the server)
+  onNetTaSplit(seat, msg) {
+    const h = this.huds && this.huds[seat];
+    if (!h || !msg) return;
+    h.taFlash = {
+      delta: Number(msg.delta),
+      label: 'CP ' + ((Number(msg.i) | 0) + 1),
+      atMs: performance.now(),
+    };
+  }
+
+  // §56: the seat's run closed on the line — the live clock dies with it and
+  // the total's delta gets the last flash
+  onNetTaFinish(seat, msg) {
+    if (!this.taRun) this.taRun = [null, null];
+    this.taRun[seat] = null;
+    const h = this.huds && this.huds[seat];
+    const delta = Number(msg && msg.delta);
+    if (h && Number.isFinite(delta)) {
+      h.taFlash = {
+        delta,
+        label: Number.isFinite(Number(msg && msg.ms))
+          ? 'RUN ' + fmtLapMs(Number(msg.ms)) : 'RUN',
+        atMs: performance.now(),
+      };
+    }
+    if (window.DustAudio) {
+      DustAudio.blip(Number.isFinite(delta) && delta < 0 ? 880 : 520,
+        { level: 0.25, duration: 0.2 });
+    }
+  }
+
   onNetRaceEnd(msg) {
     if (!this.modeInfo || this.modeInfo.kind !== 'race') return;
     this.modeInfo.phase = 'results';
+    // §56: the race is over — every seat's live run clock dies with it
+    this.taRun = [null, null];
     this.raceResults = (Array.isArray(msg && msg.results) ? msg.results : [])
       .map((r) => ({
         id: r.id,
@@ -2005,6 +2086,8 @@ class DustValleyScene extends Phaser.Scene {
     this.goFlash = 0;
     this.goAtMs = 0;
     this.raceResults = null;
+    // §56: no runs survive a mode end (raceEnd usually already zeroed them)
+    this.taRun = [null, null];
     for (const local of this.locals) {
       this.disarmStaging(local);
       local.raceTrack = null;
