@@ -1017,13 +1017,13 @@ function createRemoteManager(scene) {
   // boxes instead of reporting a penetrating one (see cars.js collideCars)
   function aiBoxes() {
     return [...ai.values()].map((a) => ({
-      x: a.x, y: a.y, heading: a.heading, key: a.key,
+      x: a.x, y: a.y, heading: a.heading, key: a.key, id: a.id,
     }));
   }
 
   function playerBoxes() {
     return [...players.values()].map((p) => ({
-      x: p.x, y: p.y, heading: p.heading, key: p.car,
+      x: p.x, y: p.y, heading: p.heading, key: p.car, id: p.id,
       // phasing ability active (SILK RIDE / FLIGHT) or airborne on a ramp
       // launch (§6.4) — other clients must not push themselves out of a
       // phasing car the same way the server skips it

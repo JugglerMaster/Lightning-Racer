@@ -2724,6 +2724,12 @@ class DustValleyScene extends Phaser.Scene {
 
     this.duskRTs = [null, null];
     this.duskCones = [[], []];
+    // ping-632caf: persistent cone-slot ownership. slot -> stable car key (or
+    // null when free). Keeping the same car in the same pool slot frame to
+    // frame stops the cone image from teleporting when the distance-sorted
+    // candidate order shifts (the "random car lights" pop at the viewport edge)
+    this.duskSlotOwner = [new Array(DUSK_LIGHT_CAP).fill(null),
+                          new Array(DUSK_LIGHT_CAP).fill(null)];
     this.duskBlobs = [[], []];
     this.townBlobs = [[], []];
     for (let seat = 0; seat < 2; seat++) {
@@ -2841,15 +2847,18 @@ class DustValleyScene extends Phaser.Scene {
     // closer is kept even if its entry lands outside the RT (the FBO clips).
     const cands = [];
     const reach = DUSK_CONE_SCALE * 256 + 60;
-    const push = (x, y, h, pri) => {
+    const push = (x, y, h, pri, id) => {
       if (x < left - reach || x > left + DUSK_RT_W + reach ||
           y < top - reach || y > top + DUSK_RT_H + reach) return;
-      cands.push({ x, y, h, pri });
+      cands.push({ x, y, h, pri, id });
     };
+    let li = 0;
     for (const local of this.locals) {
       const p = local.player;
-      if (p && p.container) push(p.container.x, p.container.y, p.heading, 0);
+      if (p && p.container) push(p.container.x, p.container.y, p.heading, 0, 'L' + li);
+      li++;
     }
+    let ti = 0;
     for (const t of this.traffic || []) {
       // ping-6bf315: online the local traffic set is hidden (the server
       // drives the AI; the remote proxies render instead — onNetWelcome)
@@ -2858,8 +2867,10 @@ class DustValleyScene extends Phaser.Scene {
       // underneath: sets of "random headlights" sitting exactly on the AI
       // spawn points. A hidden container carries no light — skip it; the
       // leave path re-shows the set, so offline dusk keeps its beams.
-      if (!t.container || !t.container.visible) continue;
-      push(t.container.x, t.container.y, t.heading, 1);
+      if (t.container && t.container.visible) {
+        push(t.container.x, t.container.y, t.heading, 1, 'T' + ti);
+      }
+      ti++;
     }
     if (this.remotes) {
       if (this.remotes.playerBoxes) {
@@ -2869,11 +2880,13 @@ class DustValleyScene extends Phaser.Scene {
           // veil either. Blaze flight/ramp boxes stay lit; only silk ghosts
           // are skipped
           if (b.silk) continue;
-          push(b.x, b.y, b.heading, 1);
+          push(b.x, b.y, b.heading, 1, 'R' + (b.id || b.key));
         }
       }
       if (this.remotes.aiBoxes) {
-        for (const b of this.remotes.aiBoxes()) push(b.x, b.y, b.heading, 1);
+        for (const b of this.remotes.aiBoxes()) {
+          push(b.x, b.y, b.heading, 1, 'A' + (b.id || b.key));
+        }
       }
     }
     const cx = view.x + view.width / 2, cy = view.y + view.height / 2;
@@ -2883,17 +2896,62 @@ class DustValleyScene extends Phaser.Scene {
     };
     cands.sort((a, b) => (a.pri - b.pri) || (dist2(a) - dist2(b)));
 
+    // ping-632caf: stable slot matching. Each pool slot keeps the same car
+    // across frames, so a cone never jumps to a different car when the
+    // distance-sorted order shifts. Reuse the slot a key already holds; give
+    // new keys a free slot; when the cap is full, evict the farthest non-local
+    // (a pop at the edge is far less noticeable than a teleport mid-screen).
     const cones = this.duskCones[seat];
     const blobs = this.duskBlobs[seat];
-    let nCones = 0, nBlobs = 0;
+    const owner = this.duskSlotOwner[seat];
+    const byId = new Map();
+    for (const c of cands) if (!byId.has(c.id)) byId.set(c.id, c);
+
+    const nextOwner = new Array(owner.length).fill(null);
+    const assigned = new Set();
+    // 1. reuse existing slots for keys that are still lit this frame
+    for (let s = 0; s < owner.length; s++) {
+      const k = owner[s];
+      if (k != null && byId.has(k)) { nextOwner[s] = k; assigned.add(k); }
+    }
+    // 2. free slots first, then evict the farthest non-local when full
+    const free = [];
+    for (let s = 0; s < owner.length; s++) if (nextOwner[s] == null) free.push(s);
     for (const cand of cands) {
-      if (nCones >= DUSK_LIGHT_CAP) break;
-      const e = cones[nCones++];
-      e.setPosition(cand.x - left, cand.y - top);
-      e.setRotation(cand.h);
+      if (assigned.has(cand.id)) continue;
+      if (free.length > 0) {
+        nextOwner[free.shift()] = cand.id;
+        assigned.add(cand.id);
+        continue;
+      }
+      let evict = -1, evictScore = -Infinity;
+      for (let s = 0; s < owner.length; s++) {
+        const k = nextOwner[s];
+        if (k == null) continue;
+        const ec = byId.get(k);
+        if (!ec || ec.pri === 0) continue; // never evict a local seat
+        const score = dist2(ec);
+        if (score > evictScore) { evictScore = score; evict = s; }
+      }
+      if (evict === -1) break; // only locals left and the cap is full
+      nextOwner[evict] = cand.id;
+      assigned.add(cand.id);
+    }
+    // 3. drive the slots + collect the lit ones for the erase pass
+    const activeCones = [];
+    for (let s = 0; s < owner.length; s++) {
+      owner[s] = nextOwner[s];
+      const e = cones[s];
+      const k = nextOwner[s];
+      if (k == null) { e.setAlpha(0); continue; }
+      const c = byId.get(k);
+      e.setPosition(c.x - left, c.y - top);
+      e.setRotation(c.h);
       e.setScale(DUSK_CONE_SCALE);
       e.setAlpha(DUSK_CONE_ALPHA);
+      activeCones.push(e);
     }
+    let nBlobs = 0;
 
     // blob lights: the dance strobe over the fountain + live crash flashes —
     // the holes are what make the strobe "light the sand" (§41)
@@ -2932,8 +2990,8 @@ class DustValleyScene extends Phaser.Scene {
     // one batched erase punches every hole; fill() leaves the renderer on
     // NORMAL blend, which batchGameObject relies on in erase mode (it skips
     // per-entry setBlendMode there)
-    if (nCones > 0 || nBlobs > 0 || nTown > 0) {
-      rt.erase(cones.slice(0, nCones).concat(
+    if (activeCones.length > 0 || nBlobs > 0 || nTown > 0) {
+      rt.erase(activeCones.concat(
         blobs.slice(0, nBlobs), town.slice(0, nTown)));
     }
   }

@@ -4,6 +4,24 @@ Running list of known bugs and fix notes. Add new items at the top.
 
 ## Fixed
 
+- **"Random car lights here"** (marshal ping ping-632caf, 2026-12-18 batch,
+  cone-pool-churn half; fixed 2026-12-21): the dusk veil's headlight cones were
+  re-poured every frame into a fixed pool of DUSK_LIGHT_CAP = 10 slots, sorted
+  nearest-first. When the candidate set shifted (cars crossing, entering/leaving
+  the viewport) the distance order changed and a slot's cone image jumped from
+  one car to the next — lights visibly popping/teleporting at the viewport edge.
+  The silk-ghost half of this ping landed earlier with ping-371dfa; this is the
+  slot-jumping half. Fix (client-only, js/main.js): persistent slot ownership —
+  updateDuskSeat now keeps a `duskSlotOwner[seat]` (slot -> car id) and reuses
+  the slot a car already holds instead of re-pouring by distance; new keys take
+  a free slot, and when the cap is full the farthest non-local is evicted (an
+  edge pop is far less noticeable than a mid-screen teleport). Car ids come from
+  a new stable `id` on the remote player/AI box feeds (js/remote.js). Verified on
+  a private :8233 with a headless probe that stubs aiBoxes with three cars and
+  swaps two of them across the distance order: RED, two cars' cone slots jumped
+  (1->3, 3->1); GREEN, every car kept its slot. The hidden-traffic/silk ghost
+  filter re-checked clean. Client-only: live on :8000 after a hard refresh.
+
 - **"When another player refuels, I get the words on my screen"** (marshal
   ping ping-182a7f, 2026-12-18 batch; fixed 2026-12-21): the online HUD prompt
   table aliased. server.py built `scene.huds = [{"prompt": ""}] * max_players`
@@ -450,11 +468,10 @@ Running list of known bugs and fix notes. Add new items at the top.
 
 - **Marshal-ping triage queue** — the 2026-12-18 evening batch of 8 user-reported
   pings (local 20:41–20:51, room dust-valley, all by Dad). The ring is RAM-only,
-  so the evidence below is the surviving copy; triage from the top — three root
-  causes are now fixed (ping-20765d, ping-182a7f, ping-e2d598 — write-ups at the
-  top), one is half-fixed (ping-632caf: the silk filter landed, cone-pool churn
-  remains), two are tuning/layout requests, one is a feature, and one is
-  ambiguous and needs a follow-up:
+  so the evidence below is the surviving copy; triage from the top — four root
+  causes are now fixed (ping-20765d, ping-182a7f, ping-e2d598, ping-632caf —
+  write-ups at the top), two are tuning/layout requests, one is a feature, and
+  one is ambiguous and needs a follow-up:
   - **fixed** ping-182a7f — "when another player refuels, I get the words on my
     screen" (fixed 2026-12-21 — full write-up at the top). server.py:2212 built
     the HUD prompt table as `scene.huds = [{"prompt": ""}] * self.max_players` —
@@ -475,18 +492,16 @@ Running list of known bugs and fix notes. Add new items at the top.
     (an explicit `silk` bit on playerBoxes, or skip `b.key === 'car_mosey' &&
     b.phasing`); Blaze's flight/ramp boxes stay lit — only Mosey's silk hides
     the car.
-  - **open** ping-632caf — "random car lights here" (same dusk-cone family as
-    ping-20765d). Dad pointed at (1767,1710) while parked at (1772,1633); the
-    watch ring (~30 s later) shows AI Ridge + AI Mosey crossing the bottom road
-    just south — AI traffic cones at the viewport edge. Two mechanisms: (a) the
-    same unfiltered silk ghosts, and (b) cone-pool churn — candidates are
-    re-sorted by distance every frame and poured into a fixed pool of
-    DUSK_LIGHT_CAP = 10 entries (js/main.js:64, :2865-2877), so when the
-    candidate set shifts a pool slot jumps from one car to the next and the
-    light visibly pops/teleports at the edge. Fix: the silk filter above;
-    optionally match cones to cars across frames (key the pool by car key) to
-    stop the slot-jumping. The silk-filter half (a) landed with the
-    ping-371dfa fix at the top; the cone-pool churn half (b) remains.
+  - **fixed** ping-632caf — "random car lights here" (fixed 2026-12-21 — full
+    write-up at the top). Same dusk-cone family as ping-20765d. Two mechanisms:
+    (a) unfiltered silk ghosts — fixed with the ping-371dfa silk filter, and
+    (b) cone-pool churn — candidates were re-sorted by distance every frame and
+    poured into the fixed DUSK_LIGHT_CAP pool, so when the order shifted a slot's
+    cone image jumped from one car to the next (the visible pop/teleport). Fixed
+    (b) with persistent slot ownership keyed by car id. RED/GREEN verified on a
+    private :8233 (two controlled cars swapping distance order: slots jumped
+    before, stayed put after); the ghost filter re-checked clean. Client-side:
+    live on :8000 after a hard refresh.
   - **fixed** ping-e2d598 — "cannon also goes through objects after it explodes.
     Should die when it explodes" (fixed 2026-12-21 — full write-up at the top).
     The real shell is sim-owned and dies on range/car/AI/wall hit, but each tab's
