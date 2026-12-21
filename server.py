@@ -60,7 +60,25 @@ def _compute_build_id() -> str:
     return h.hexdigest()[:10]
 
 
-BUILD_ID = _compute_build_id()
+def current_build_id() -> str:
+    """The build id served at /api/build and stamped into pages, computed PER
+    REQUEST rather than frozen at startup.
+
+    Freezing it meant a plain restart after ANY edit minted a new id out of
+    thin air: every open tab — even ones that had loaded the post-edit code —
+    got the buildcheck reload wave 10-20 s in ("restarting the server always
+    makes users refresh", reported from live play). Per request, the id tracks
+    the code actually on disk: a restart with no new edits is id-stable (no
+    wave), and an edit reaches open tabs within one 30 s poll without any
+    restart at all. Two passes must agree so a file caught mid-write can't
+    fake a drift and reload a healthy tab."""
+    prev = None
+    for _ in range(3):
+        cur = _compute_build_id()
+        if cur == prev:
+            return cur
+        prev = cur
+    return prev
 
 # Built-in defaults: every course overrides these from its file (geometry) or
 # its manifest entry (max players) — see the Course class below. They are the
@@ -4892,10 +4910,11 @@ async def index(request):
     # the browser then renders as â€"
     html = (BASE / "index.html").read_text(encoding="utf-8")
     # stale-build handshake (§26 addendum): stamp the page with the server's
-    # build id; js/buildcheck.js polls /api/build and self-reloads on drift
+    # CURRENT build id (per request — see current_build_id); js/buildcheck.js
+    # polls /api/build and self-reloads on drift
     html = html.replace(
         "<head>",
-        f'<head>\n  <script>window.DV_BUILD = "{BUILD_ID}";</script>', 1)
+        f'<head>\n  <script>window.DV_BUILD = "{current_build_id()}";</script>', 1)
     if os.environ.get("DUSTVALLEY_FORCE_CANVAS"):
         # Test-only hook (same convention as --dev): headless SwiftShader
         # makes Phaser's WebGL path ~5x slower than Canvas2D on CPU-only
@@ -4915,9 +4934,10 @@ async def editor_page(request):
 
 
 async def build_info(request):
-    """The server's build id — js/buildcheck.js compares this against the
-    window.DV_BUILD stamped into the page at load (§26 addendum)."""
-    return web.json_response({"build": BUILD_ID})
+    """The server's current build id — js/buildcheck.js compares this against
+    the window.DV_BUILD stamped into the page at load (§26 addendum). Computed
+    per request so a restart with no new edits doesn't mint a new id."""
+    return web.json_response({"build": current_build_id()})
 
 
 # ---------------------------------------------------------------- MCP debug surface

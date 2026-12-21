@@ -1366,8 +1366,8 @@ def capture(game, player_id, label, ping=None):
         if found is None:
             return {"ok": False, "error": f"unknown ping {ping!r}"}
     try:
-        from server import BUILD_ID
-        build = BUILD_ID
+        from server import current_build_id
+        build = current_build_id()
     except Exception:
         build = None
     incident = {

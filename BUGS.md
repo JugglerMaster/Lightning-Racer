@@ -4,6 +4,31 @@ Running list of known bugs and fix notes. Add new items at the top.
 
 ## Fixed
 
+- **Restarting the server forced every open tab to reload 10-20 s in**
+  (user-reported: "when I restart the python server, it always makes users
+  refresh the game after about 10-20 seconds into it"; fixed 2026-12-21):
+  the stale-build handshake's id was frozen at server startup —
+  `BUILD_ID = _compute_build_id()` ran once in module scope — while the
+  server serves code live from disk. After any edit between startup and a
+  restart, the restart minted a brand-new id out of thin air: every open tab
+  saw drift on its next 30 s poll and took the buildcheck reload wave 10-20 s
+  in (depending on poll phase) — even tabs that had loaded the post-edit code
+  and were already current. Evidence: the live :8000 server (started 11:25:29,
+  before the 11:33/11:42 js edits) served `c17f5087af` while a fresh server
+  computed `a26e548a2c`. The reconnect path itself was ruled out first with
+  two headless two-player repros on a private :8233 (kill + restart under
+  both pages: rejoin ~2.6 s, cars responsive, zero navigations, no errors).
+  Fix: `current_build_id()` computes the id per request — two passes must
+  agree, so a file caught mid-write can't fake a drift — making restarts with
+  no new edits id-stable (no wave) and letting an edit reach open tabs within
+  one poll without any restart. `race_debug.py`'s incident capture imports
+  the function instead of the frozen global. Verified on a private :8233:
+  poll stability, edit-propagates-without-restart and restart-inertness all
+  pass, plus a two-player end-to-end run (no wave, rejoin 2.7 s, responsive
+  cars). Server-side: lands on the next :8000 restart — that restart waves
+  every tab once (the adoption wave: open tabs are stamped with the pre-fix
+  id), after which restarts are quiet.
+
 - **Sets of "random headlights" with no cars under them** (reported via
   marshal ping ping-6bf315 + the in-game report "like 4 sets of headlights, I
   wonder if this is where the cars spawn"; fixed 2026-12-21): the dusk veil
