@@ -4,6 +4,48 @@ Running list of known bugs and fix notes. Add new items at the top.
 
 ## Fixed
 
+- **Sets of "random headlights" with no cars under them** (reported via
+  marshal ping ping-6bf315 + the in-game report "like 4 sets of headlights, I
+  wonder if this is where the cars spawn"; fixed 2026-12-21): the dusk veil
+  was lighting for hidden traffic. Online the local traffic set is hidden at
+  join (`onNetWelcome` — the server drives the AI, the remote proxies render
+  instead) and `updateTraffic` never runs for it (gated on `!this.multiplayer`
+  at both call sites), so the four containers sit frozen wherever attract-mode
+  left them, still in `this.traffic`. `updateDuskSeat` pushed every traffic
+  container into the headlight-cone pool regardless of visibility: four
+  glowing cone-shaped holes punched through the dusk veil with no car sprite
+  underneath, sitting around the AI spawn ring. Evidence: 4 sets = the 4
+  hidden cars; the ping's pre-snapshot rules out a real car (no AI within
+  300 px, Dad's inputs all zero) while the ping point (2432, 1741) sits on
+  the spawn ring — ~70 px from Mosey's spawn grid point (2480, 1792), and the
+  probe run's frozen `ai_mosey_moss` at (2392, 1729) was ~42 px from the ping
+  point with a ~150 px cone reach. Fix: `updateDuskSeat` skips hidden
+  containers; the leave path re-shows the set, so offline dusk keeps its
+  beams. Verified with a headless probe on a private :8233 server (warp next
+  to a frozen spawn, force one dusk pass, match erased cones against hidden
+  containers): negative control RED — a cone sat exactly on hidden
+  `ai_mosey_moss`; fix GREEN — no ghosts. Client-only — live immediately, no
+  restart needed.
+
+- **Hits deal damage but feel dead online: no crunch sound, no particles, no
+  shake** (ping-9e4f33 FX follow-up; found while triaging the ping-a715df
+  "no damage" re-file after the damage parity fix landed; fixed 2026-12-21):
+  `crash()` — the crunch sound, particle burst, camera shake and CRUNCH!
+  popup — is gated on `player.crashCooldown`. Offline, `updatePlayer` decays
+  it every frame; online (since §50) `updatePlayer` never runs for joined
+  seats, and `onNetWelcome` arms a 0.6 s spawn grace nothing decrements — so
+  `crash()` returned at the gate on every online hit since join. Damage still
+  climbed (the server mirror owns the gauge), so the re-file read as "no
+  damage" when the gauge was actually moving. Fix: the remote tick's
+  local-seat interpolation loop decays the timer each frame (same unclamped
+  `-= dt` as the offline line). Coverage gap that let it through: the prod
+  smoke asserted the gauge, not the feel — it now asserts the crunch sound +
+  particle burst fire on the ram and that `crashCooldown` decays past zero (a
+  stuck 0.6 join grace would fail). Verified on a private :8233 server: sound
+  x1, burst x1, `crashCooldown` -0.033 at assertion time, own damage 0.000 →
+  0.200, AI damage climbing, traffic:true relay present. Client-only — live
+  immediately, no restart needed.
+
 - **Traffic hits deal no damage to the player car** (reported via marshal ping
   ping-9e4f33; fixed 2026-12-20): one-sided damage — the hit relay fired (the
   client's TRAFFIC HIT toast, "traffic hit" at the top of the screen) and the
