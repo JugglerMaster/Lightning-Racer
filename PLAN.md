@@ -4560,10 +4560,11 @@ stranding them are removed (tag keeps its requirement).
   len(racers) - 1))` (§37) is already `1` for a single racer, so the race
   closes the moment they finish (LAPS = 3).
 - **Fountain menu (`fountainItemState`, js/main.js):** the `online < 2` gate
-  currently blocks RACE, TAG and RESTART. Relax RACE (i === 0) and RESTART
-  (i === 3) to solo — RESTART re-runs whatever is running, including a solo
-  race — and keep the `NEED 2+ DRIVERS` hint for TAG (i === 1). STOP and DANCE
-  are already solo-OK (§14).
+  currently blocks RACE, TAG and RESTART. Relax RACE (i === 0), RESTART
+  (i === 3) and LAPS (i === 5 — §59's cycling lap-count item; setting the lap
+  count solo is a core single-driver use case) to solo — RESTART re-runs
+  whatever is running, including a solo race — and keep the `NEED 2+ DRIVERS`
+  hint for TAG (i === 1). STOP and DANCE are already solo-OK (§14).
 - **`handle_mode` has no count gate** (it just calls `_start_race`), so the
   fountain path is covered by the server change; the client hint is the only
   other blocker.
@@ -4670,6 +4671,98 @@ models.
    and `server.py` (slot, validation, mirror, `sc`/welcome fields).
 3. Probe + commit pattern as §56/§57. Client-only parts land on :8000 after
    a hard refresh; sim + server land on the next restart.
+
+---
+
+## 59. Race laps — settable at the fountain `[ ]`
+
+User request (marshal ping ping-f61a90, 2026-12-18 batch): "Allow setting the
+number of laps at the fountain." Laps is a module constant today — `LAPS = 3`
+(server.py:227) with the finish gate at server.py:3373 (`if p.lap > LAPS`) —
+and the client HUD hard-codes the total (`'LAP ' + ... + '/3'`, js/hud.js:482).
+This feature makes the lap count a per-room setting that cycles at the fountain
+before a race starts.
+
+### Design
+
+- **The sixth fountain item rides the car6 key.** A car6 press while the
+  fountain menu is open is already drained and dropped by both authorities
+  (tools/sim.py:1396, js/main.js:1011 — "drained so it can't leak into a
+  swap"), and the offline car6 swap is gated at the mechanic shop, so car6 at
+  the plaza is a dead slot in every mode: no new keybind (KeyX scheme from §58
+  stays untouched), no conflict. The menu grows from five items to six in all
+  three renderers: the js/main.js keyboard strip loop, the index.html touch
+  panel (new `.fm-item` data-idx=5, key 6, label LAPS) and the
+  tools/sim.py `update_fountain_menu` loop.
+- **A cycling item, not a numeric entry.** Each press cycles the room's laps
+  through `LAPS_CHOICES = (1, 3, 5)` (new constant beside `LAPS = 3`, which
+  stays the default). The item's label always shows the current value
+  (`LAPS 5`), so the strip/panel reads as its own status and a mis-set room is
+  visible at a glance.
+- **Server owns the value (§50).** `Room.race_laps`, initialized per course
+  from a new `laps.json` beside records.json (`{"dust-valley": 5}`) via
+  `_load_laps`/`_save_laps` mirroring `_load_bestlaps`/`_save_bestlaps`
+  (atomic temp + same-directory rename; missing/unreadable/corrupt, or a value
+  outside `LAPS_CHOICES`, means the default — never a dead server). The finish
+  gate reads `self.race_laps`. Persistence matters because the family restarts
+  :8000 often — a chosen 5-lap race shouldn't silently revert to 3.
+- **Refused while a race runs** (any phase: stage/countdown/racing/results)
+  with the hint `FINISH THE RACE FIRST` — a mid-race rules change is chaos
+  (5→1 would finish everyone instantly), and a total that's static for the
+  whole race means one mode-message field suffices. Tag/dance don't care about
+  laps: setting during them is allowed and applies to the next race or RESTART
+  (which re-stages with the current value).
+- **A non-closing item.** Firing any other item closes the menu and sets the
+  2 s cooldown; LAPS keeps the menu open so rapid presses cycle fast
+  (special-cased in both fire paths — js/main.js `fireFountainItem` and
+  tools/sim.py `fire_fountain_item`). The label updating IS the confirmation
+  (plus the usual 880 Hz fire blip); no hint spam.
+- **Wire.** The join payload gains `"laps"` (always, beside `bestlaps` —
+  mid-race joiners see the total too); the race-stage mode broadcast gains
+  `"laps"`; a new `{"t":"laps","laps":N}` broadcasts on every change. The
+  client caches `scene.raceLaps` (init 3) from all three sources.
+- **Client rendering.** js/hud.js:482 reads the cached total (`'LAP ' +
+  Math.min(row.lap || 1, total) + '/' + total`); the strip's i === 5 label is
+  `'LAPS ' + scene.raceLaps`; the touch panel's LAPS label live-updates inside
+  renderFountainMenu with the same textContent guard as the hint line.
+- **Sim mirror byte-identical.** tools/sim.py `fountain_item_state` /
+  `fire_fountain_item` grow the same branch; the state signature grows a
+  `racing` bool derived from the `scene.modeInfo` kind exactly like the
+  existing `dancing` bool, on both sides.
+- **Gated behind `online < 2` for now.** Offline races don't exist (RACE is
+  already blocked offline), and parity runs build with `onlineCount = 0`, so
+  the branch never fires in the port — parity stays untouched. When §57
+  lands, LAPS joins its solo-relaxation list (i === 5): setting the lap count
+  solo is a core single-driver use case.
+- **AI/autopilot untouched.** FM_LABELS stays five entries — LAPS is not a
+  mode action, and the autopilot's `FM_LABELS.indexOf` lookup never matches
+  it.
+- **§19/§56 interactions.** Best laps are per-lap records — unchanged. §56
+  time attack times every lap of a race, so the chosen lap count is the number
+  of timed runs one race produces; a LAPS = 1 race is a one-run time attack.
+
+### Test plan
+
+- **:8233-only probe** (never :8000 while the user is driving): join →
+  fountain → cycle LAPS 3→5→1→3 with label + server-state assertions; set 5 →
+  RACE → HUD shows `LAP x/5` and the finish gate fires at lap 5 (warp probe);
+  a LAPS press mid-race is refused with the hint; laps.json round-trips across
+  a server restart; a corrupt file falls back to 3.
+- **Touch:** the sixth panel item queues car6 and its label live-updates.
+- **RED/GREEN:** before, there is no sixth item and the total is pinned at 3;
+  after, it cycles and the race honors it.
+- **Gates:** `node --check` on touched js, `py_compile` on server.py +
+  tools/sim.py; check-parity + roadlines golden untouched (no geometry/band
+  edits); full suite deferred while the user plays.
+
+### Rollout
+
+1. `server.py`: `LAPS_CHOICES` + `Room.race_laps` + the laps.json helpers, the
+   fountain action branch, the finish gate, the wire fields.
+2. `tools/sim.py` mirror; `js/main.js` (mirror branch, strip, cache + message
+   handlers), `js/hud.js` (the total), `index.html` (panel item + live label).
+3. Probe + commit pattern as §56/§57/§58. Server-side lands on the next :8000
+   restart; client after a hard refresh.
 
 ---
 
