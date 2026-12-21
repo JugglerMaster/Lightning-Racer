@@ -1337,6 +1337,21 @@ def fountain_item_state(i, stopped, online, modeActive, dancing):
         return {'ready': True,
                 'action': 'stop' if dancing else 'start',
                 'kind': 'dance'}
+    if i in (0, 3) and online >= 1:
+        # §57 solo race: RACE and RESTART work with a single joined driver —
+        # the race needs its own driver, not two (§37's finish condition is
+        # already needed = 1 for one racer). Offline (online = 0) there is no
+        # race mode to start, so the 2+ hint stands there. TAG below keeps
+        # its 2+ rule.
+        if not stopped:
+            return {'hint': 'STOP AT THE PLAZA'}
+        if i == 0 and modeActive:
+            return {'hint': 'MODE ALREADY RUNNING'}
+        if i == 3 and not modeActive:
+            return {'hint': 'NO MODE RUNNING'}
+        if i == 3:
+            return {'ready': True, 'action': 'restart', 'kind': None}
+        return {'ready': True, 'action': 'start', 'kind': 'race'}
     if online < 2:
         return {'hint': 'NEED 2+ DRIVERS'}
     if not stopped:

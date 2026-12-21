@@ -4552,37 +4552,63 @@ stranding them are removed (tag keeps its requirement).
 
 ### Design
 
-- **`_start_race` (server.py):** drop the `if len(racers) < 2: return` gate —
-  a solo racer gets a stage slot, the convoy walk, and GO like anyone else.
+- **`_start_race` (server.py):** the `if len(racers) < 2: return` gate becomes
+  an empty-room guard (`if not racers: return`) — a solo racer gets a stage
+  slot, the convoy walk, and GO like anyone else, and a marshal still can't
+  stage a race nobody is in.
 - **Admin start (server.py):** `mode != "dance" and len(racers) < 2` becomes a
-  tag-only rule (`mode == "tag"`) — race starts solo, tag still refuses.
+  tag-only rule (`mode == "tag"`, message "tag needs 2+ players") — race
+  starts solo, tag still refuses.
+- **Tick auto-end (server.py):** the mode tick's `mode != "dance" and
+  len(joined_players()) < 2` auto-end — the gate this spec had missed — would
+  end a solo race on its first tick. It becomes tag-only (`mode == "tag" and
+  < 2`) plus a race-with-zero-humans rule (`mode == "race" and not
+  joined_players()`): a race whose last driver left ends instead of running on
+  with no one to close it. A two-driver race that loses one now continues for
+  the remaining driver (§37's needed = 1) instead of ending — an improvement
+  in the same spirit.
 - **Finish condition — no change needed:** `needed = max(1, min(3,
   len(racers) - 1))` (§37) is already `1` for a single racer, so the race
   closes the moment they finish (LAPS = 3).
-- **Fountain menu (`fountainItemState`, js/main.js):** the `online < 2` gate
-  currently blocks RACE, TAG and RESTART. Relax RACE (i === 0), RESTART
-  (i === 3) and LAPS (i === 5 — §59's cycling lap-count item; setting the lap
-  count solo is a core single-driver use case) to solo — RESTART re-runs
-  whatever is running, including a solo race — and keep the `NEED 2+ DRIVERS`
-  hint for TAG (i === 1). STOP and DANCE are already solo-OK (§14).
-- **`handle_mode` has no count gate** (it just calls `_start_race`), so the
-  fountain path is covered by the server change; the client hint is the only
-  other blocker.
+- **Fountain menu (`fountainItemState`, js/main.js + the tools/sim.py
+  mirror):** the `online < 2` gate currently blocks RACE, TAG and RESTART.
+  RACE (i === 0) and RESTART (i === 3) move ahead of the gate behind an
+  `online >= 1` check — a joined solo driver starts their own race, while
+  offline (online = 0, no race mode exists to start) the `NEED 2+ DRIVERS`
+  hint stands — and keep the hint for TAG (i === 1). STOP and DANCE are
+  already solo-OK (§14). The sim mirror grows the identical branch (parity
+  runs build with `onlineCount = 0`, so their behaviour is unchanged). When
+  §59 lands, LAPS (i === 5) joins this relaxation list — setting the lap
+  count solo is a core single-driver use case. RESTART re-runs whatever is
+  running, including a solo race.
+- **`handle_mode` / `_handle_fountain_action` have no count gate** (they just
+  call `_start_race`/`_start_tag`), so the fountain path is covered by the
+  server change; the client hint is the only other blocker.
 - **Time attack rides along:** a solo race shows the §56 HUD — own time at the
   top, per-checkpoint deltas, laps on the board.
 
 ### Test plan
 
-- **:8233 probe only:** solo join → fountain RACE → stage → GO → warp to the
-  line → the race ends on their finish instead of stranding them waiting for a
-  second driver; admin solo race start works; tag still refuses solo.
-- **RED/GREEN** on the gate removal (solo race refused before, staged +
-  finished after).
+- **tests/solo-race-probe.spec.js (new — dedicated :8247 + a private courses
+  dir, the solo race writes records.json):** solo join → TAG refuses solo →
+  RACE fires → stage → GO → three gate-hop laps (the bestlap probe's
+  two-hop teleport) → the race ends on the solo finish (results with one
+  racer, three timed laps, then modeEnd — no stranding); the admin dock
+  starts and stops a solo race; a solo race auto-ends when the last human
+  leaves mid-race.
+- **tests/fountain-probe.spec.js:** the solo-gating expectations updated to
+  the §57 contract — the solo strip lights RACE + DANCE, TAG refuses with
+  `NEED 2+ DRIVERS`, RESTART refuses with `NO MODE RUNNING` (past the driver
+  gate, failing the mode-state check). The two-driver phases are unchanged.
+- **RED/GREEN on the gate removal:** the probe run against the pre-change
+  server refused the solo RACE with `NEED 2+ DRIVERS` (RED, commit-before
+  run); the same probe passes after the change (GREEN).
 
 ### Rollout
 
-1. `server.py`: the two gate removals.
-2. `js/main.js`: the fountain hint relaxation.
+1. `server.py`: the three gates (`_start_race` guard, admin tag-only, tick
+   auto-end).
+2. `js/main.js` + `tools/sim.py`: the identical `fountainItemState` branch.
 3. Probe + commit pattern as §56.
 
 ## 58. Car schemes — drive as any baked AI paintway `[ ]`

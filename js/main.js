@@ -879,9 +879,9 @@ function renderRaceResults(scene) {
 // Fountain item gating (§17) — the one source of truth for the number-key
 // presses, the touch panel taps, the autopilot's aiCmd.fmAction and the HUD
 // strip dimming. Returns { ready, action, kind } when the item can fire, or
-// { hint } with the refusal reason when it can't. Gating is exactly what the
-// selection-menu era had: stopped <= 45, online >= 2 for race/tag/restart,
-// mode-state checks, and the solo-OK stop/dance rules (§14).
+// { hint } with the refusal reason when it can't. Gating: stopped <= 45 for
+// everything, solo-OK stop/dance (§14), solo-OK race/restart for a joined
+// driver (§57), online >= 2 for tag, plus the mode-state checks.
 function fountainItemState(scene, local, i, stopped, online, modeActive, dancing) {
   if (i === 2) {
     // STOP ends whatever is running — and unlike starting a mode it never
@@ -897,6 +897,18 @@ function fountainItemState(scene, local, i, stopped, online, modeActive, dancing
     if (!stopped) return { hint: 'STOP AT THE PLAZA' };
     if (modeActive && !dancing) return { hint: 'MODE ALREADY RUNNING' };
     return { ready: true, action: dancing ? 'stop' : 'start', kind: 'dance' };
+  }
+  if ((i === 0 || i === 3) && online >= 1) {
+    // §57 solo race: RACE and RESTART work with a single joined driver — the
+    // race needs its own driver, not two (§37's finish condition is already
+    // needed = 1 for one racer). Offline (online = 0) there is no race mode
+    // to start, so the 2+ hint stands there. TAG below keeps its 2+ rule.
+    if (!stopped) return { hint: 'STOP AT THE PLAZA' };
+    if (i === 0 && modeActive) return { hint: 'MODE ALREADY RUNNING' };
+    if (i === 3 && !modeActive) return { hint: 'NO MODE RUNNING' };
+    return i === 3
+      ? { ready: true, action: 'restart', kind: null }
+      : { ready: true, action: 'start', kind: 'race' };
   }
   if (online < 2) return { hint: 'NEED 2+ DRIVERS' };
   if (!stopped) return { hint: 'STOP AT THE PLAZA' };

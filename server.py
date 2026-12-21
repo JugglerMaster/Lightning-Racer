@@ -2699,7 +2699,11 @@ class Game:
 
     async def _start_race(self, now: float):
         racers = self.joined_players()
-        if len(racers) < 2:
+        # §57 solo race: one driver is enough — the race needs its own
+        # driver, not two (§37's finish condition is already needed = 1 for
+        # a single racer). The empty-room guard stays: a marshal must not be
+        # able to stage a race nobody is in.
+        if not racers:
             return
         indices = random.sample(range(len(self.course.grid)), len(racers))
         self.stage_slots = {p.id: indices[i] for i, p in enumerate(racers)}
@@ -2992,10 +2996,12 @@ class Game:
                     })
                     return
                 racers = self.joined_players()
-                if mode != "dance" and len(racers) < 2:
+                # §57: race starts solo (a driver needs no second driver);
+                # only tag keeps the 2+ rule
+                if mode == "tag" and len(racers) < 2:
                     await self.send(player.ws, {
                         "t": "admin_error",
-                        "message": "admin: race and tag need 2+ players",
+                        "message": "admin: tag needs 2+ players",
                     })
                     return
                 # START doubles as a switch: a running mode is stopped first
@@ -3277,9 +3283,12 @@ class Game:
             )
         if self.mode is None:
             return
-        # §14: dance runs with anyone joined — the <2 auto-end below is for
-        # the competitive modes only
-        if self.mode != "dance" and len(self.joined_players()) < 2:
+        # §14: dance runs with anyone joined. §57: a solo race runs with its
+        # driver alone — tag keeps the <2 auto-end, and a race with zero
+        # humans left (the driver left) ends too instead of running on with
+        # no one to close it
+        if ((self.mode == "tag" and len(self.joined_players()) < 2)
+                or (self.mode == "race" and not self.joined_players())):
             # not enough drivers left — free roam again
             await self._end_mode(now)
             return

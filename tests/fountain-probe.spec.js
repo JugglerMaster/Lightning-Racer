@@ -7,9 +7,10 @@
 // This probe pins the new contract end to end on a private world:
 //   - the strip shape: five entries, each carrying its number key ('1 RACE'
 //     .. '5 DANCE'), separators between, blocked entries flagged ready:false
-//   - solo gating: RACE/TAG need 2+ drivers, STOP/RESTART need a running mode,
-//     DANCE is the one solo-legal item — and a blocked press leaves the
-//     refusal reason in fmHint (+ a visible HUD popup) instead of firing
+//   - solo gating: TAG needs 2+ drivers (§57 made RACE/RESTART solo-legal),
+//     STOP/RESTART need a running mode, DANCE is solo-legal (§14) — and a
+//     blocked press leaves the refusal reason in fmHint (+ a visible HUD
+//     popup) instead of firing
 //   - the speed gate: rolling into the plaza at speed refuses every item
 //   - DANCE fires solo and DANCE-again/STOP ends it (the §14 rules, re-homed)
 //   - per-seat strips: a second tab gets its own strip with the same gating,
@@ -125,9 +126,10 @@ async function readStrip(page) {
 // press fountain item idx (0-based) with its number key — §17 makes the press
 // the activation itself. Online the press streams to the server (sendInput
 // drains the seat's queue) and the answer rides the next snapshot row, so wait
-// for the mirrored state to actually move instead of a fixed settle. Returns
-// the seat's fmHint: a blocked press leaves the refusal reason there, a fired
-// item closes the menu (hint stays '').
+// for the mirrored state to actually move. An idempotent refusal (two blocked
+// items in a row carrying the same hint) produces no observable delta, so the
+// wait is bounded and the settle read below decides: a blocked press leaves
+// the refusal reason in fmHint, a fired item closes the menu (hint stays '').
 async function fireItem(page, idx) {
   const before = await page.evaluate(() => {
     const l = window.dustValley.scene.scenes[0].locals[0];
@@ -140,9 +142,9 @@ async function fireItem(page, idx) {
   await page.waitForFunction((b) => {
     const l = window.dustValley.scene.scenes[0].locals[0];
     return (l.fmHint || '') !== b.fmHint || !!l.fmOpen !== b.fmOpen;
-  }, before, { timeout: 8000 });
+  }, before, { timeout: 8000 }).catch(() => {});
   // one more snapshot beat so the read can't race a follow-up row
-  await page.waitForTimeout(150);
+  await page.waitForTimeout(200);
   return page.evaluate(() => window.dustValley.scene.scenes[0].locals[0].fmHint);
 }
 
@@ -173,29 +175,30 @@ test('fountain strip: direct activation, solo gating, speed refusal, per-seat st
   expect(strip.map((e) => e.text), 'each entry carries its own number key').toEqual([
     '1 RACE', '2 TAG', '3 STOP', '4 RESTART', '5 DANCE',
   ]);
-  // solo at the plaza: DANCE is the one legal item (§14) — RACE/TAG need a
-  // second driver, STOP/RESTART need a running mode
-  expect(strip.map((e) => e.ready), 'only DANCE lights up solo').toEqual([
-    false, false, false, false, true,
+  // solo at the plaza: RACE (§57 — the race needs its own driver, not two)
+  // and DANCE (§14) light up; TAG needs a second driver, STOP/RESTART need a
+  // running mode
+  expect(strip.map((e) => e.ready), 'RACE + DANCE light up solo').toEqual([
+    true, false, false, false, true,
   ]);
 
   // ---- phase 2: blocked presses refuse with the reason, nothing fires ----
-  // RACE: the <2 refusal the old select-then-confirm flow also had — it now
-  // lands as fmHint + a visible popup on the press itself
-  let hint = await fireItem(page, 0);
-  expect(hint, 'RACE refuses a solo driver').toBe('NEED 2+ DRIVERS');
+  // TAG: the <2 refusal the old select-then-confirm flow also had — §57 kept
+  // it for tag alone — it lands as fmHint + a visible popup on the press
+  let hint = await fireItem(page, 1);
+  expect(hint, 'TAG refuses a solo driver').toBe('NEED 2+ DRIVERS');
   let popup = await page.evaluate(() => window.dustValley.scene.scenes[0].huds[0].popupText.text);
   expect(popup, 'the refusal is visible on the HUD').toContain('NEED 2+ DRIVERS');
-  expect(await modeKind(page), 'a refused RACE never starts').toBeNull();
+  expect(await modeKind(page), 'a refused TAG never starts').toBeNull();
   expect(await page.evaluate(() => window.dustValley.scene.scenes[0].locals[0].fmOpen),
     'the menu stays open after a refusal').toBe(true);
 
   hint = await fireItem(page, 2);
   expect(hint, 'STOP refuses with no mode running').toBe('NO MODE RUNNING');
   hint = await fireItem(page, 3);
-  // RESTART sits behind the online gate: solo it refuses on the driver count
-  // before the mode-state check ever runs
-  expect(hint, 'RESTART refuses a solo driver').toBe('NEED 2+ DRIVERS');
+  // RESTART passes the driver gate solo since §57 and refuses on the
+  // mode-state check instead
+  expect(hint, 'RESTART refuses with no mode running').toBe('NO MODE RUNNING');
 
   // ---- phase 3: DANCE fires solo, DANCE-again ends it ----
   hint = await fireItem(page, 4);
