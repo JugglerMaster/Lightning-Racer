@@ -4,6 +4,27 @@ Running list of known bugs and fix notes. Add new items at the top.
 
 ## Fixed
 
+- **Traffic hits deal no damage to the player car** (reported via marshal ping
+  ping-9e4f33; fixed 2026-12-20): one-sided damage — the hit relay fired (the
+  client's TRAFFIC HIT toast, "traffic hit" at the top of the screen) and the
+  AI took its damage bump, but the player took nothing. The ping's watch rows
+  prove it: Dad accelerating into traffic at 435 px/s with dmg stuck at 0 for
+  the whole 21 s window while ai_comet held 0.2 and ai_ridge 0.29. Mechanism:
+  since §50 the server sim owns the gauges — the client's `onNetHit` runs its
+  local `crash()` for the FX, but the next snapshot overwrites that local
+  damage with the sim's value (0), so the bar never moved. Offline parity is
+  the spec: `collideAI` crashes the player car on every landed hit over
+  80 px/s (js/cars.js). Fix: both player↔AI hit paths — the solid-contact
+  pass and the §38 phase-through stage/countdown pass — now land a
+  player-side crash server-side: `_get_sim_local(player)` →
+  `simmod.crash(..., emit=False)` + mirror `player.dmg` back so this tick's
+  snapshot carries it (the §50 pair-loop pattern). Boulder charge and
+  silk/flight phase-through stay ability-protected (unchanged). The coverage
+  gap that let it through: prod-smoke only *printed* own damage — it now
+  asserts own damage climbs off a traffic:true relay. Verified on a private
+  :8233 server: negative control (fix stashed) reproduced the bug live —
+  impact-310 traffic relay, own damage 0.000 → 0.000; with the fix,
+  0.000 → 0.190 (§50 formula). Needs a :8000 restart to land (server.py).
 - **Hitting cars does no damage: seat-vs-seat crashes relay pre-crash gauges,
   AI hits are invisible below the 25% tint** (reported via marshal ping
   ping-1cb022; fixed 2026-12-20): two stacked mechanisms. (1) The rammer's

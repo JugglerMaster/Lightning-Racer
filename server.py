@@ -4521,6 +4521,18 @@ class Game:
                         await self.broadcast_crash(
                             cx, cy, impact_speed, player.car, exclude={player.id}
                         )
+                        # §50 parity: the struck seat hurts too — offline
+                        # collideAI crashes the player car on every landed
+                        # hit (js/cars.js, impactSpeed > 80). The sim owns
+                        # the gauges, so the server has to land the crash or
+                        # the client's local FX-damage is overwritten by the
+                        # next snapshot (ping-9e4f33: TRAFFIC HIT toast, no
+                        # damage on the player bar).
+                        loc = self._get_sim_local(player)
+                        if loc:
+                            self.simmod.crash(self.sim_scene, loc, loc.player,
+                                              impact_speed, cx, cy, emit=False)
+                            player.dmg = loc.roster[loc.current].damage
                     continue
                 if boulder_charging:
                     # CHARGE plow-through (§6.6): Boulder bulldozes traffic —
@@ -4590,6 +4602,18 @@ class Game:
                     await self.broadcast_crash(
                         cx, cy, impact_speed, player.car, exclude={player.id}
                     )
+                    # §50 parity: the struck seat hurts too — offline
+                    # collideAI crashes the player car on every landed
+                    # hit (js/cars.js, impactSpeed > 80). The sim owns
+                    # the gauges, so the server has to land the crash or
+                    # the client's local FX-damage is overwritten by the
+                    # next snapshot (ping-9e4f33: TRAFFIC HIT toast, no
+                    # damage on the player bar).
+                    loc = self._get_sim_local(player)
+                    if loc:
+                        self.simmod.crash(self.sim_scene, loc, loc.player,
+                                          impact_speed, cx, cy, emit=False)
+                        player.dmg = loc.roster[loc.current].damage
 
     # ------------------------------------------------------------- loop
 

@@ -9,6 +9,9 @@
 //   - cars v2: the room's rolled AI scheme keys ride the snapshot, all four
 //     cars are present and every key resolves to a baked sprite (no texture
 //     warnings)
+//   - ping-9e4f33: the rammed seat hurts too — own damage climbs off the
+//     traffic:true relay (the server lands the player-side crash; the
+//     client-only crash() is overwritten by the next snapshot)
 // It restores the AI pace and leaves either way. Run: node tools/prod-smoke.cjs
 const { chromium } = require('playwright');
 
@@ -107,7 +110,10 @@ async function main() {
       const fx = Math.sin(box.heading), fy = -Math.cos(box.heading);
       const id = await page.evaluate(
         () => window.dustValley.scene.scenes[0].locals[0].net.playerId);
-      before = await page.evaluate(() => ({ ai: { ...window.__ai } }));
+      before = await page.evaluate(() => {
+        const l = window.dustValley.scene.scenes[0].locals[0];
+        return { ai: { ...window.__ai }, own: l.roster[l.current].damage };
+      });
       await page.evaluate(() => { window.__hits.length = 0; });
       await page.evaluate(() => window.DustKeys.setVirtualAxis(0, 'throttleY', 1));
       await page.evaluate(({ id, x, y, h }) => {
@@ -136,12 +142,18 @@ async function main() {
       const relays = after.hits.filter((h) => h.traffic === true);
       console.log('hit relays:', after.hits.length, 'traffic relays:', relays.length,
         'payloads:', JSON.stringify(after.hits.slice(-2)));
-      console.log('own damage:', await page.evaluate(() => {
+      const ownAfter = await page.evaluate(() => {
         const l = window.dustValley.scene.scenes[0].locals[0];
         return l.roster[l.current].damage;
-      }));
+      });
+      console.log(`own damage: ${before.own.toFixed(3)} -> ${ownAfter.toFixed(3)}`);
       if (climbed === 0) fails.push('no AI damage climbed from the ram (ping-1cb022 regression?)');
       if (relays.length === 0) fails.push('no hit relay carried traffic:true (ping-1cb022 regression?)');
+      // ping-9e4f33: the struck seat must hurt too. The server lands the
+      // player-side crash (the sim owns the gauges — a client-only crash()
+      // is overwritten by the next snapshot), so a traffic:true relay with
+      // a flat own-damage bar is the bug, not a pass.
+      if (ownAfter <= before.own) fails.push('own damage did not climb from the traffic ram (ping-9e4f33 regression?)');
     }
     // restore the production AI pace (the finally block retries on failure)
     const restored = await page.evaluate(
