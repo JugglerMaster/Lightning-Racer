@@ -491,7 +491,8 @@ Running list of known bugs and fix notes. Add new items at the top.
   so the evidence below is the surviving copy; triage from the top — five root
   causes are now fixed (ping-20765d, ping-182a7f, ping-e2d598, ping-632caf,
   ping-b6aad4 — write-ups at the top), one layout request, one feature, and
-  one ambiguous and needs a follow-up:
+  one dropped (ping-00bd1d — user decision 2026-12-21, ambiguous re-ping,
+  no follow-up wanted):
   - **fixed** ping-182a7f — "when another player refuels, I get the words on my
     screen" (fixed 2026-12-21 — full write-up at the top). server.py:2212 built
     the HUD prompt table as `scene.huds = [{"prompt": ""}] * self.max_players` —
@@ -562,8 +563,9 @@ Running list of known bugs and fix notes. Add new items at the top.
     doubles as a car-switch press elsewhere — design call: a cycling LAPS item
     (1/3/5) retapped to change, or an admin-only laps command. Needs per-room
     laps state on the server + broadcast.
-  - **open, ambiguous** ping-00bd1d — "trying to hit something now" (needs a
-    follow-up/re-ping to disambiguate). Evidence: Dad's car (seat 0) parked at
+  - **dropped** ping-00bd1d — "trying to hit something now" (user decision
+    2026-12-21: ambiguous re-pings are dropped, no follow-up wanted — evidence
+    preserved below in case it resurfaces). Evidence: Dad's car (seat 0) parked at
     ~(1399,1667) with ZERO seat-0 inputs across the whole evidence window while
     seat 1 raced past at 189–315 px/s; he pointed at (1144,1741), the bottom
     road west of the garage; a crash cluster near the garage row just before
