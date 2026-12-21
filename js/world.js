@@ -275,19 +275,22 @@ let INTERACT = {
 let PARKED_CARS = [
   // showroom outside the garage: all six drivable models on display in two
   // clusters that flank the garage driveway — the repair queue spot
-  // (1300, 1610) between Mosey and Ridge must stay clear: AI cars queue
-  // there for service and exit onto the bottom road, and a solid row across
-  // it walls the driveway off. Mosey (1223) and Ridge (1345) hold the queue
-  // gap and must not move; the outer ones sit 60 px apart so the floor
-  // labels below each car (name on the ground, swap number above) never
-  // collide — the widest, SPARKLE, is ~56 px at the 8 px HUD face.
+  // (1300, 1610) must stay clear: AI cars queue there for service and exit
+  // onto the bottom road, and a solid row across it walls the driveway off.
+  // Mosey (1223) holds the queue gap's west edge; Ridge/Sparkle/Blaze sit
+  // east of the driveway (ping-62e032: Ridge used to straddle its east edge
+  // line at 1350, half-on the pavement) — the shift widens the gap to ~150 px.
+  // The showroom lot slab (js/main.js) sizes itself to the stalls and follows
+  // these positions; the outer ones sit 60 px apart so the floor labels below
+  // each car (name on the ground, swap number above) never collide — the
+  // widest, SPARKLE, is ~56 px at the 8 px HUD face.
   // Mirrored by the cars layer in assets/courses/dust-valley.ldtk.
   { x: 1083, y: 1584, rotation: 0, key: 'car_comet' },
   { x: 1143, y: 1584, rotation: 0, key: 'car_boulder' },
   { x: 1223, y: 1584, rotation: 0, key: 'car_mosey' },
-  { x: 1345, y: 1584, rotation: 0, key: 'car_ridge' },
-  { x: 1405, y: 1584, rotation: 0, key: 'car_sparkle' },
-  { x: 1465, y: 1584, rotation: 0, key: 'car_blaze' },
+  { x: 1405, y: 1584, rotation: 0, key: 'car_ridge' },
+  { x: 1465, y: 1584, rotation: 0, key: 'car_sparkle' },
+  { x: 1525, y: 1584, rotation: 0, key: 'car_blaze' },
   { x: 1180, y: 850,  rotation: 0,    key: 'parked_car' },
   { x: 1420, y: 850,  rotation: 0,    key: 'parked_car' },
   { x: 960,  y: 1250, rotation: 1.57, key: 'parked_car' },

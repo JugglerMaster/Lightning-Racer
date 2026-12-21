@@ -4,6 +4,38 @@ Running list of known bugs and fix notes. Add new items at the top.
 
 ## Fixed
 
+- **"Move car 4,5,6 to the right and handle the road under"** (marshal ping
+  ping-62e032, 2026-12-18 batch, layout request; fixed 2026-12-21): the user
+  pointed at car 4 (Ridge) — parked at x 1345, y 1584, half-on the mechanic
+  driveway: the pavement strip is x 1250–1350, so Ridge's stall [1330,1360]
+  straddled the band's east edge and its painted side line (x≈1348.5), while
+  cars 5/6 (Sparkle/Blaze at 1405/1465) sat on bare sand east of the lot. Fix:
+  cars 4/5/6 shifted 60 px right (Ridge 1345→1405, Sparkle 1405→1465, Blaze
+  1465→1525) in BOTH the js/world.js PARKED_CARS defaults and the authoritative
+  ldtk cars layer (regenerated with tools/make-course-ldtk.mjs; the server reads
+  the same file and tools/sim.py gets geometry injected — no separate literal).
+  No band change: the garage driveway mouth (x1250–1350) must stay separate from
+  the fountain spur mouth (x1550–1650) — gate G4 (1400,1800) snaps to the
+  unbroken bottom rim between the two mouths (js/world.js:104-107), so extending
+  the driveway east would merge the mouths and destroy that segment. What the
+  shift buys: Ridge's stall is 40 px clear of the driveway edge; the repair
+  queue gap widens 92→152 px (Mosey holds its west edge at 1223, the service
+  queue spot (1300,1610) stays on the driveway); the auto-sized showroom lot
+  slab (js/main.js — "course files may move the cars, the lot follows") grows to
+  x[1050,1558] y[1532,1632], so the moved cars sit on the paved-looking lot and
+  the bay lines + floor labels (drawn car-relative) follow automatically; the
+  slab's 8 px overlap onto the spur's west edge hides the spur's side line under
+  the slab exactly like it already hides the driveway's (slab paints above the
+  road lines — same pavement family). The autopilot's parked-row scan and
+  tight-spot crawl cap are distance-based (scene.parked), so they follow the new
+  positions unchanged. Verified: tools/check-parity.mjs 17/17 OK (3000-tick
+  client-vs-sim physics + parked agreement); tools/roadlines-golden.mjs OK
+  (mouths bottom 2 unchanged — rim/gate geometry identical); RED/GREEN geometry
+  check (Temp verify-ping-62e032.mjs, js/world.js in a vm): HEAD fails (Ridge
+  stall straddles the driveway edge, 92 px gap), working tree passes 13/13
+  (stall clearances, 152 px gap, slab extents). Lands on the user's next :8000
+  restart (ldtk) / hard refresh (world.js).
+
 - **"Cannon should throw them back more"** (marshal ping ping-b6aad4,
   2026-12-18 batch, tuning request; fixed 2026-12-21): the cannon blast's
   knockback was a 120 px/s impulse on the decaying gk field — total shove
@@ -490,8 +522,9 @@ Running list of known bugs and fix notes. Add new items at the top.
   pings (local 20:41–20:51, room dust-valley, all by Dad). The ring is RAM-only,
   so the evidence below is the surviving copy; triage from the top — five root
   causes are now fixed (ping-20765d, ping-182a7f, ping-e2d598, ping-632caf,
-  ping-b6aad4 — write-ups at the top), one layout request, one feature, and
-  one dropped (ping-00bd1d — user decision 2026-12-21, ambiguous re-ping,
+  ping-b6aad4 — write-ups at the top), the layout request is fixed too
+  (ping-62e032 — write-up at the top), one feature remains (ping-f61a90), and
+  one was dropped (ping-00bd1d — user decision 2026-12-21, ambiguous re-ping,
   no follow-up wanted):
   - **fixed** ping-182a7f — "when another player refuels, I get the words on my
     screen" (fixed 2026-12-21 — full write-up at the top). server.py:2212 built
@@ -540,19 +573,16 @@ Running list of known bugs and fix notes. Add new items at the top.
     ~70 px shove, 2x. RED/GREEN verified by running the real `apply_blast` from
     HEAD's and the working tree's sim.py side by side. Server-side: lands on the
     next :8000 restart.
-  - **open** ping-62e032 — "Move car 4,5,6 to the right and handle the road
-    under" (layout request — he pointed at car 4 itself). Display cars 4/5/6 =
-    Ridge/Sparkle/Blaze at x 1345/1405/1465, y 1584 (defaults js/world.js
-    :285-290; the authoritative positions ride the ldtk cars layer —
-    js/world.js:500, assets/courses/dust-valley.ldtk). The mechanic driveway
-    pavement strip is x 1250–1350 (js/world.js:64, server.py:1153), so car 4
-    sits half-on the pavement edge and cars 5/6 are on bare sand. Constraint:
-    the queue-gap comment (js/world.js:277-283) keeps Mosey/Ridge clear of the
-    (1300,1610) service queue — the shift must keep the queue gap + driveway
-    drivable and re-check AI service approaches (js/autopilot.js:501 parked-row
-    crawl cap). Fix: shift 4/5/6 right ~60 px in BOTH the ldtk and the world.js
-    defaults, and extend/re-pave the driveway under their old spots ("handle
-    the road under").
+  - **fixed** ping-62e032 — "Move car 4,5,6 to the right and handle the road
+    under" (layout request, fixed 2026-12-21 — full write-up at the top).
+    Cars 4/5/6 (Ridge/Sparkle/Blaze) shifted 60 px right in the js/world.js
+    defaults + the regenerated ldtk cars layer; the auto-sized showroom lot
+    slab follows the cars, so the moved stalls sit on the paved-looking lot,
+    the queue gap widens to 152 px and the driveway is clear of cars. No band
+    change — extending the driveway east would merge its mouth with the
+    fountain spur's and destroy the unbroken bottom rim gate G4 snaps to.
+    Parity 17/17 + roadlines golden OK; RED/GREEN geometry check guards the
+    shift.
   - **open** ping-f61a90 — "Allow setting the number of laps at the fountain"
     (feature request). Laps are a module constant LAPS = 3 (server.py:187) gated
     at server.py:3303 (`if p.lap > LAPS`); races start from the fountain's RACE
