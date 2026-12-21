@@ -709,6 +709,13 @@ function renderFountainMenu(scene) {
   el.classList.remove('hidden');
   const hint = el.querySelector('.fm-hint');
   if (hint && hint.textContent !== local.fmHint) hint.textContent = local.fmHint;
+  // §59: the LAPS item's label carries the room's current race total — kept
+  // in step on every render (the same textContent guard as the hint line)
+  const lapsLabel = el.querySelector('.fm-item[data-idx="5"] .fm-label');
+  if (lapsLabel) {
+    const text = 'LAPS ' + (scene.raceLaps || 3);
+    if (lapsLabel.textContent !== text) lapsLabel.textContent = text;
+  }
 }
 
 function closeFountainMenu(scene, local) {
@@ -880,9 +887,9 @@ function renderRaceResults(scene) {
 // presses, the touch panel taps, the autopilot's aiCmd.fmAction and the HUD
 // strip dimming. Returns { ready, action, kind } when the item can fire, or
 // { hint } with the refusal reason when it can't. Gating: stopped <= 45 for
-// everything, solo-OK stop/dance (§14), solo-OK race/restart for a joined
-// driver (§57), online >= 2 for tag, plus the mode-state checks.
-function fountainItemState(scene, local, i, stopped, online, modeActive, dancing) {
+// everything, solo-OK stop/dance (§14), solo-OK race/restart/laps for a
+// joined driver (§57/§59), online >= 2 for tag, plus the mode-state checks.
+function fountainItemState(scene, local, i, stopped, online, modeActive, dancing, racing) {
   if (i === 2) {
     // STOP ends whatever is running — and unlike starting a mode it never
     // needed a second driver: a solo dancer must always be able to call the
@@ -898,14 +905,22 @@ function fountainItemState(scene, local, i, stopped, online, modeActive, dancing
     if (modeActive && !dancing) return { hint: 'MODE ALREADY RUNNING' };
     return { ready: true, action: dancing ? 'stop' : 'start', kind: 'dance' };
   }
-  if ((i === 0 || i === 3) && online >= 1) {
+  if ((i === 0 || i === 3 || i === 5) && online >= 1) {
     // §57 solo race: RACE and RESTART work with a single joined driver — the
     // race needs its own driver, not two (§37's finish condition is already
-    // needed = 1 for one racer). Offline (online = 0) there is no race mode
-    // to start, so the 2+ hint stands there. TAG below keeps its 2+ rule.
+    // needed = 1 for one racer). §59: LAPS joins the same relaxation — setting
+    // the lap count solo is a core single-driver use case. Offline (online = 0)
+    // there is no room to set, so the 2+ hint stands there; TAG below keeps
+    // its 2+ rule.
     if (!stopped) return { hint: 'STOP AT THE PLAZA' };
     if (i === 0 && modeActive) return { hint: 'MODE ALREADY RUNNING' };
     if (i === 3 && !modeActive) return { hint: 'NO MODE RUNNING' };
+    if (i === 5) {
+      // §59: the room's race total can't change under a running race (any
+      // phase) — 5->1 would finish everyone instantly
+      if (racing) return { hint: 'FINISH THE RACE FIRST' };
+      return { ready: true, action: 'laps', kind: null };
+    }
     return i === 3
       ? { ready: true, action: 'restart', kind: null }
       : { ready: true, action: 'start', kind: 'race' };
@@ -928,7 +943,9 @@ function fireFountainItem(scene, local, i, hud) {
   const online = local.net && local.net.joined ? local.net.online : 0;
   const modeActive = !!scene.modeInfo;
   const dancing = modeActive && scene.modeInfo.kind === 'dance';
-  const st = fountainItemState(scene, local, i, stopped, online, modeActive, dancing);
+  const racing = modeActive && scene.modeInfo.kind === 'race';
+  const st = fountainItemState(scene, local, i, stopped, online, modeActive,
+    dancing, racing);
   if (!st.ready) {
     local.fmHint = st.hint;
     if (window.DustAudio) DustAudio.blip(240, { level: 0.12, duration: 0.09 });
@@ -936,10 +953,15 @@ function fireFountainItem(scene, local, i, hud) {
     renderFountainMenu(scene);
     return false;
   }
-  local.fmOpen = false;
-  local.fmCooldown = 2;
+  // §59: LAPS is a non-closing item — it cycles the room's race total with the
+  // menu left open (the live label IS the confirmation); every other item
+  // closes the menu and arms the 2 s cooldown
+  if (st.action !== 'laps') {
+    local.fmOpen = false;
+    local.fmCooldown = 2;
+    if (hud) hud.setServiceStrip(null);
+  }
   local.fmHint = ''; // a fired item leaves no stale refusal behind
-  if (hud) hud.setServiceStrip(null);
   renderFountainMenu(scene);
   const net = local.net;
   if (net) net.sendMode(st.action, st.kind);
@@ -971,13 +993,18 @@ function renderFountainStrip(scene, local, hud) {
   const online = local.net && local.net.joined ? local.net.online : 0;
   const modeActive = !!scene.modeInfo;
   const dancing = modeActive && scene.modeInfo.kind === 'dance';
+  const racing = modeActive && scene.modeInfo.kind === 'race';
   const binds = DustKeys.bindsFor(local.seat);
   const entries = [];
-  for (let i = 0; i < 5; i++) {
+  for (let i = 0; i < 6; i++) {
     if (i > 0) entries.push({ text: ' · ', ready: false });
-    const st = fountainItemState(scene, local, i, stopped, online, modeActive, dancing);
+    const st = fountainItemState(scene, local, i, stopped, online, modeActive,
+      dancing, racing);
     entries.push({
-      text: prettyKeyName(binds['car' + (i + 1)].code) + ' ' + FM_LABELS[i],
+      // §59: LAPS is the one label that carries state — it reads the room's
+      // current race total
+      text: prettyKeyName(binds['car' + (i + 1)].code) + ' '
+        + (i === 5 ? 'LAPS ' + (scene.raceLaps || 3) : FM_LABELS[i]),
       ready: !!st.ready,
     });
   }
@@ -1011,16 +1038,15 @@ function updateFountainMenu(scene, local, dt, hud) {
     if (idx >= 0) fireFountainItem(scene, local, idx, hud);
   }
 
-  // keys 1-5 fire items directly (§17): the press is the selection and the
+  // keys 1-6 fire items directly (§17, §59 — the sixth rides car6, a dead slot
+  // at the plaza in every mode): the press is the selection and the
   // activation. Every press is drained even after one fired — a second key in
   // the same frame must not leak its press into the queue and fire when the
-  // menu next opens. The sixth key isn't a menu item: drain it so it can't
-  // leak out and swap cars the moment the menu closes
-  for (let i = 0; i < 5; i++) {
+  // menu next opens
+  for (let i = 0; i < 6; i++) {
     const p = inp.pressed('car' + (i + 1));
     if (p && local.fmOpen) fireFountainItem(scene, local, i, hud);
   }
-  inp.pressed('car6');
   if (!local.fmOpen) return;
 
   renderFountainStrip(scene, local, hud);
@@ -1259,6 +1285,10 @@ class DustValleyScene extends Phaser.Scene {
     // lap display only (the record itself is always the server's number).
     this.bestLaps = {};
     this.goAtMs = 0;
+    // §59 race laps: the room's race total, cached from all three wire sources
+    // (welcome's "laps", the race-stage mode message's "laps" and the 'laps'
+    // broadcast) — the HUD lap line and the fountain LAPS label read it
+    this.raceLaps = 3;
 
     this.cameras.main.setBounds(0, 0, WORLD.width, WORLD.height);
     this.cameras.main.setBackgroundColor('#d4a56a');
@@ -1737,6 +1767,7 @@ class DustValleyScene extends Phaser.Scene {
       net.on('raceEnd', (msg) => this.onNetRaceEnd(msg));
       net.on('bestlap', (msg) => this.onNetBestlap(msg));
       net.on('modeEnd', () => this.onNetModeEnd());
+      net.on('laps', (msg) => this.onNetLaps(msg));
     }
     net.on('offline', () => this.onNetOffline(seat));
     if (seat === 0) net.on('offline-mode', () => this.enterOfflineMode());
@@ -1825,6 +1856,9 @@ class DustValleyScene extends Phaser.Scene {
       this.tagIt = null;
       this.raceResults = null;
       renderRaceResults(this);
+      // §59: the race-stage broadcast carries the room's race total — cached
+      // for the HUD lap line even if a 'laps' message was missed (reconnect)
+      if (Number.isInteger(msg.laps) && msg.laps > 0) this.raceLaps = msg.laps;
       // §38 phase-through: stage and countdown cars drive through everything
       // dynamic until GO — the server skips seat-vs-seat contacts and runs a
       // damage-only seat-vs-AI pass for the same window. The 'racing' phase
@@ -1932,6 +1966,15 @@ class DustValleyScene extends Phaser.Scene {
         (msg.name ? ' · ' + String(msg.name).toUpperCase() : ''));
     }
     if (window.DustAudio) DustAudio.blip(880, { level: 0.3, duration: 0.22 });
+  }
+
+  // §59: the room's race total changed at the fountain — cache it for the HUD
+  // lap line and re-render the touch panel so the LAPS label updates live (the
+  // per-frame keyboard strip reads scene.raceLaps directly)
+  onNetLaps(msg) {
+    if (!msg || !Number.isInteger(msg.laps) || msg.laps <= 0) return;
+    this.raceLaps = msg.laps;
+    renderFountainMenu(this);
   }
 
   onNetRaceEnd(msg) {
@@ -2433,6 +2476,8 @@ class DustValleyScene extends Phaser.Scene {
     if (msg && msg.bestlaps && typeof msg.bestlaps === 'object') {
       this.bestLaps = Object.assign({}, msg.bestlaps);
     }
+    // §59: adopt the room's race total (welcome carries it always)
+    if (msg && Number.isInteger(msg.laps) && msg.laps > 0) this.raceLaps = msg.laps;
     this.onlineInfo[seat] = { online: msg.online || 1, max: msg.max || 10, connected: true };
 
     // joining mid-mode (§6.3): pick up the live mode state so the HUD and the

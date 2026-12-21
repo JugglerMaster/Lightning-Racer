@@ -224,7 +224,11 @@ GATE_POST_R = 7
 # fountain spur mouth (1550..1650), so its gantry posts never block either
 # mouth. Mirrors js/world.js RACE_GATES.
 _RACE_GATES_DEFAULT = [(1400, 400), (2950, 400), (2950, 1100), (2600, 1800), (1400, 1800), (350, 1800), (350, 400)]
-LAPS = 3
+LAPS = 3                # default race length (§59)
+# §59 race laps: the fountain's LAPS item cycles the room's race total through
+# these (the label shows the current value); the choice is server-owned,
+# persisted per course in laps.json, and honored by the finish gate below.
+LAPS_CHOICES = (1, 3, 5)
 GATE_MIN_GAP = 1.2      # seconds — anti-teleport sanity between gate passes
 STAGE_TIMEOUT = 20.0    # seconds to fill the grid before the countdown runs
 STAGE_ARRIVE_R = 30
@@ -1764,6 +1768,11 @@ COURSES_DIR = Path(os.environ.get("COURSES_DIR") or BASE / "assets" / "courses")
 # the file makes it survive restarts. Probe servers run against a private
 # COURSES_DIR and get their own clean slate, exactly like the manifest.
 RECORDS_FILE = COURSES_DIR / "records.json"
+# §59 race laps: the per-course race totals the fountain's LAPS item chooses —
+# {"<course id>": int}, one entry per course that has ever been cycled. Like
+# records.json this lives beside the manifest so a probe server's private
+# COURSES_DIR gets its own clean slate.
+LAPS_FILE = COURSES_DIR / "laps.json"
 
 BUILTIN_COURSES = [{"id": "dust-valley", "name": "Dust Valley",
                     "author": "Lightning Racer", "file": "dust-valley.ldtk",
@@ -1842,6 +1851,39 @@ def _save_bestlaps():
 
 
 BESTLAPS: dict[str, dict] = _load_bestlaps()
+
+
+# ---- race laps (§59) ----
+
+def _load_laps() -> dict:
+    """laps.json -> {course id: race total}. A missing/unreadable/corrupt file
+    simply means no course has been cycled yet (the default LAPS stands), and
+    a value outside LAPS_CHOICES is dropped for the same reason — a bad file
+    must never brick a room."""
+    try:
+        raw = json.loads(LAPS_FILE.read_text("utf-8"))
+    except (OSError, ValueError):
+        return {}
+    out = {}
+    if isinstance(raw, dict):
+        for key, val in raw.items():
+            if (isinstance(key, str) and isinstance(val, int)
+                    and not isinstance(val, bool) and val in LAPS_CHOICES):
+                out[key] = val
+    return out
+
+
+def _save_laps():
+    """Atomic rewrite, same temp-and-rename contract as records.json."""
+    tmp = LAPS_FILE.with_suffix(".tmp")
+    try:
+        tmp.write_text(json.dumps(LAPS_BY_COURSE, indent=2) + "\n", "utf-8")
+        tmp.replace(LAPS_FILE)
+    except OSError as exc:
+        print(f"[laps] laps file not saved: {exc}", flush=True)
+
+
+LAPS_BY_COURSE: dict[str, int] = _load_laps()
 # Lazy room cache: course id -> Game, built on first join (get_room). Rooms
 # outlive empty lobbies so AI traffic keeps patrolling between sessions.
 ROOMS: dict[str, "Game"] = {}
@@ -2169,6 +2211,10 @@ class Game:
         self.go_at = 0.0            # monotonic time of GO (finish times)
         self.results_at = 0.0       # when the results popup closes
         self.it: str | None = None  # tag mode: the player holding "IT"
+        # §59 race laps: this room's race total, cycled by the fountain's LAPS
+        # item and persisted per course (laps.json). Starts from the stored
+        # choice or the default 3; the finish gate reads it, not the constant.
+        self.race_laps: int = LAPS_BY_COURSE.get(self.course.id, LAPS)
         # hit-based tag arbitration (§6.5): the runner id of the latest
         # physical IT hit, awaiting arbitration in _tick_tag, plus a per-pair
         # cooldown that stops a sustained contact from flip-flopping the role
@@ -2504,6 +2550,9 @@ class Game:
             "course": self.course.id,
             "online": online,
             "max": self.max_players,
+            # §59: the room's race total — every joiner's HUD lap line and
+            # fountain label read it (the client caches it as scene.raceLaps)
+            "laps": self.race_laps,
             "spawn": {
                 "x": round(player.x, 1),
                 "y": round(player.y, 1),
@@ -2721,7 +2770,8 @@ class Game:
         # it self-expires if the race never reaches GO.
         for loc in self.sim_locals.values():
             loc.player.startGrace = STAGE_PHASE_GRACE
-        await self.broadcast_msg({"t": "mode", "mode": "race", "phase": "stage"})
+        await self.broadcast_msg({"t": "mode", "mode": "race", "phase": "stage",
+                                  "laps": self.race_laps})
         await self.broadcast_msg({"t": "stage", "slots": self.stage_slot_payload()})
 
     async def _start_tag(self, now: float):
@@ -3379,7 +3429,7 @@ class Game:
                 p.laps.append(lap_ms)
                 await self._record_lap(p, lap_ms)
                 p.lap += 1
-                if p.lap > LAPS:
+                if p.lap > self.race_laps:
                     p.fin = True
                     p.ft = now - self.go_at
                 else:
@@ -4832,8 +4882,9 @@ class Game:
         """Handle a fountain item fired by the sim. The sim's fountain menu
         consumes car1-6 presses and emits {'action', 'kind'} events: 'start'
         carries the mode to open ('race'/'tag'/'dance'), 'stop' ends the
-        running one, 'restart' re-stages a running race; this arbitrates the
-        mode like the old handle_mode did."""
+        running one, 'restart' re-stages a running race, 'laps' cycles the
+        room's race total (§59); this arbitrates the mode like the old
+        handle_mode did."""
         now = time.monotonic()
         if action == "start":
             if self.mode is not None:
@@ -4852,6 +4903,20 @@ class Game:
         elif action == "restart":
             if self.mode is not None:
                 await self._restart_mode(now)
+        elif action == "laps":
+            # §59: cycle the room's race total through LAPS_CHOICES. The sim's
+            # gate (the racing flag in fountain_item_state) refuses the press
+            # mid-race and never emits the event; this guard is belt-and-
+            # suspenders so a stale or foreign event can't change the total
+            # under a running race either.
+            if self.mode == "race":
+                return
+            cur = LAPS_BY_COURSE.get(self.course.id, LAPS)
+            nxt = LAPS_CHOICES[(LAPS_CHOICES.index(cur) + 1) % len(LAPS_CHOICES)]
+            LAPS_BY_COURSE[self.course.id] = nxt
+            self.race_laps = nxt
+            _save_laps()
+            await self.broadcast_msg({"t": "laps", "laps": nxt})
 
     def _sync_players_to_sim(self):
         """Sync Player objects' mutated state back to the sim. resolve_contacts

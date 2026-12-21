@@ -5,12 +5,13 @@
 // keyboard footing is the HUD service strip (one entry per item with its own
 // key, blocked ones dimmed), and touch players get the tappable DOM panel.
 // This probe pins the new contract end to end on a private world:
-//   - the strip shape: five entries, each carrying its number key ('1 RACE'
-//     .. '5 DANCE'), separators between, blocked entries flagged ready:false
-//   - solo gating: TAG needs 2+ drivers (§57 made RACE/RESTART solo-legal),
-//     STOP/RESTART need a running mode, DANCE is solo-legal (§14) — and a
-//     blocked press leaves the refusal reason in fmHint (+ a visible HUD
-//     popup) instead of firing
+//   - the strip shape: six entries, each carrying its number key ('1 RACE'
+//     .. '5 DANCE', '6 LAPS <total>'), separators between, blocked entries
+//     flagged ready:false
+//   - solo gating: TAG needs 2+ drivers (§57 made RACE/RESTART solo-legal,
+//     §59 LAPS too), STOP/RESTART need a running mode, DANCE is solo-legal
+//     (§14) — and a blocked press leaves the refusal reason in fmHint (+ a
+//     visible HUD popup) instead of firing
 //   - the speed gate: rolling into the plaza at speed refuses every item
 //   - DANCE fires solo and DANCE-again/STOP ends it (the §14 rules, re-homed)
 //   - per-seat strips: a second tab gets its own strip with the same gating,
@@ -171,15 +172,21 @@ test('fountain strip: direct activation, solo gating, speed refusal, per-seat st
   await parkAtFountain(page);
   const strip = await readStrip(page);
   expect(strip, 'the strip is the fountain menu').not.toBeNull();
-  expect(strip.length, 'five items').toBe(5);
+  expect(strip.length, 'six items').toBe(6);
+  // §59: the LAPS label carries the room's current race total — read the
+  // cache instead of pinning 3, so a laps.json left behind by real play (this
+  // probe shares the default courses dir) can't break the shape check
+  const lapsTotal = await page.evaluate(
+    () => window.dustValley.scene.scenes[0].raceLaps || 3,
+  );
   expect(strip.map((e) => e.text), 'each entry carries its own number key').toEqual([
-    '1 RACE', '2 TAG', '3 STOP', '4 RESTART', '5 DANCE',
+    '1 RACE', '2 TAG', '3 STOP', '4 RESTART', '5 DANCE', '6 LAPS ' + lapsTotal,
   ]);
-  // solo at the plaza: RACE (§57 — the race needs its own driver, not two)
-  // and DANCE (§14) light up; TAG needs a second driver, STOP/RESTART need a
-  // running mode
-  expect(strip.map((e) => e.ready), 'RACE + DANCE light up solo').toEqual([
-    true, false, false, false, true,
+  // solo at the plaza: RACE (§57 — the race needs its own driver, not two),
+  // DANCE (§14) and LAPS (§59 — setting the lap count solo) light up; TAG
+  // needs a second driver, STOP/RESTART need a running mode
+  expect(strip.map((e) => e.ready), 'RACE + DANCE + LAPS light up solo').toEqual([
+    true, false, false, false, true, true,
   ]);
 
   // ---- phase 2: blocked presses refuse with the reason, nothing fires ----
@@ -265,11 +272,11 @@ test('fountain strip: direct activation, solo gating, speed refusal, per-seat st
     return st ? st.filter((e) => e.text !== ' · ').map((e) => ({ text: e.text, ready: e.ready })) : null;
   });
   expect(rivalStripReal, 'the rival seat runs its own strip').not.toBeNull();
-  expect(hostStrip.map((e) => e.ready), 'two drivers online: RACE/TAG/DANCE legal').toEqual([
-    true, true, false, false, true,
+  expect(hostStrip.map((e) => e.ready), 'two drivers online: RACE/TAG/DANCE/LAPS legal').toEqual([
+    true, true, false, false, true, true,
   ]);
   expect(rivalStripReal.map((e) => e.ready), 'the rival sees the same gating').toEqual([
-    true, true, false, false, true,
+    true, true, false, false, true, true,
   ]);
 
   // ---- phase 6: RACE fires from seat 0; RESTART re-stages the race ----

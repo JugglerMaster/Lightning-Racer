@@ -221,6 +221,16 @@ const DustNet = (() => {
           if (net.joined) emit('mode', msg);
           break;
         }
+        case 'laps': {
+          // §59: the room's race total changed at the fountain
+          if (net.joined) emit('laps', msg);
+          break;
+        }
+        case 'laps': {
+          // §59: the room's race total changed at the fountain
+          if (net.joined) emit('laps', msg);
+          break;
+        }
         case 'stage': {
           if (net.joined) emit('stage', msg);
           break;

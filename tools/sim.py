@@ -1319,7 +1319,7 @@ def player_sens(local):
 FM_LABELS = ['RACE', 'TAG', 'STOP', 'RESTART', 'DANCE']
 
 
-def fountain_item_state(i, stopped, online, modeActive, dancing):
+def fountain_item_state(i, stopped, online, modeActive, dancing, racing):
     if i == 2:
         # STOP ends whatever is running; solo dancers must always be able
         # to call the party off (§14)
@@ -1337,18 +1337,25 @@ def fountain_item_state(i, stopped, online, modeActive, dancing):
         return {'ready': True,
                 'action': 'stop' if dancing else 'start',
                 'kind': 'dance'}
-    if i in (0, 3) and online >= 1:
+    if i in (0, 3, 5) and online >= 1:
         # §57 solo race: RACE and RESTART work with a single joined driver —
         # the race needs its own driver, not two (§37's finish condition is
-        # already needed = 1 for one racer). Offline (online = 0) there is no
-        # race mode to start, so the 2+ hint stands there. TAG below keeps
-        # its 2+ rule.
+        # already needed = 1 for one racer). §59: LAPS joins the same
+        # relaxation — setting the lap count solo is a core single-driver use
+        # case. Offline (online = 0) there is no room to set, so the 2+ hint
+        # stands there; TAG below keeps its 2+ rule.
         if not stopped:
             return {'hint': 'STOP AT THE PLAZA'}
         if i == 0 and modeActive:
             return {'hint': 'MODE ALREADY RUNNING'}
         if i == 3 and not modeActive:
             return {'hint': 'NO MODE RUNNING'}
+        if i == 5:
+            # §59: the room's race total can't change under a running race
+            # (any phase) — 5->1 would finish everyone instantly
+            if racing:
+                return {'hint': 'FINISH THE RACE FIRST'}
+            return {'ready': True, 'action': 'laps', 'kind': None}
         if i == 3:
             return {'ready': True, 'action': 'restart', 'kind': None}
         return {'ready': True, 'action': 'start', 'kind': 'race'}
@@ -1371,15 +1378,20 @@ def fire_fountain_item(scene, local, i):
     online = scene.onlineCount  # the port builds with 0; the server sets it
     modeActive = scene.modeInfo is not None
     dancing = modeActive and scene.modeInfo.get('kind') == 'dance'
-    st = fountain_item_state(i, stopped, online, modeActive, dancing)
+    racing = modeActive and scene.modeInfo.get('kind') == 'race'
+    st = fountain_item_state(i, stopped, online, modeActive, dancing, racing)
     if not st.get('ready'):
         local.fmHint = st['hint']
         return False
-    local.fmOpen = False
-    local.fmCooldown = 2.0
+    # §59: LAPS is a non-closing item — it cycles the room's race total with
+    # the menu left open (the live label IS the confirmation); every other
+    # item closes the menu and arms the 2 s cooldown
+    if st['action'] != 'laps':
+        local.fmOpen = False
+        local.fmCooldown = 2.0
     local.fmHint = ''
     # §50: the server drains this to arbitrate the mode (start race/tag,
-    # stop, restart, dance); the port has no relay, so firing is purely
+    # stop, restart, dance, laps); the port has no relay, so firing is purely
     # local state. Parity runs never read scene.events.
     scene.events.append({
         't': 'fountain', 'seat': local.seat,
@@ -1402,13 +1414,12 @@ def update_fountain_menu(scene, local, dt, speed):
 
     # autopilot hook: aiCmd is null in the port
 
-    # keys 1-5 fire items directly (§17); every press is drained even after
-    # one fired, and the sixth key is drained so it can't leak into a swap
-    for i in range(5):
+    # keys 1-6 fire items directly (§17, §59); every press is drained even
+    # after one fired
+    for i in range(6):
         p = inp.consume_press('car%d' % (i + 1))
         if p and local.fmOpen:
             fire_fountain_item(scene, local, i)
-    inp.consume_press('car6')
     if not local.fmOpen:
         return
     # the service strip render is HUD-only

@@ -477,9 +477,12 @@ function updateHud(hud, local, traffic, dt, remotes, netInfo) {
           .setVisible(true);
       } else if (row) {
         const total = sc.raceTotal || row.pos || 1;
+        // §59: the lap line honors the room's race total (scene.raceLaps,
+        // cached from the wire) instead of a hard-coded 3
+        const lapTotal = sc.raceLaps || 3;
         hud.raceText
           .setText('POS ' + (row.pos || 1) + '/' + total +
-                  '  ·  LAP ' + Math.min(row.lap || 1, 3) + '/3')
+                  '  ·  LAP ' + Math.min(row.lap || 1, lapTotal) + '/' + lapTotal)
           .setVisible(true);
         // §19 lap line: '0:42.31 · BEST 0:39.87 (-2.44)'. The live lap runs
         // off the local GO clock (display only — fine for a readout); the

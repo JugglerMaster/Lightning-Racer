@@ -4755,11 +4755,12 @@ before a race starts.
   `fire_fountain_item` grow the same branch; the state signature grows a
   `racing` bool derived from the `scene.modeInfo` kind exactly like the
   existing `dancing` bool, on both sides.
-- **Gated behind `online < 2` for now.** Offline races don't exist (RACE is
-  already blocked offline), and parity runs build with `onlineCount = 0`, so
-  the branch never fires in the port — parity stays untouched. When §57
-  lands, LAPS joins its solo-relaxation list (i === 5): setting the lap count
-  solo is a core single-driver use case.
+- **Rides §57's solo relaxation.** LAPS (i === 5) joins the `online >= 1`
+  branch beside RACE and RESTART — setting the lap count solo is a core
+  single-driver use case (§57 shipped, so the branch exists). Offline
+  (online = 0) keeps the `NEED 2+ DRIVERS` hint: there is no room to set.
+  Parity runs build with `onlineCount = 0`, so the branch never fires in the
+  port — parity stays untouched.
 - **AI/autopilot untouched.** FM_LABELS stays five entries — LAPS is not a
   mode action, and the autopilot's `FM_LABELS.indexOf` lookup never matches
   it.
@@ -4769,11 +4770,16 @@ before a race starts.
 
 ### Test plan
 
-- **:8233-only probe** (never :8000 while the user is driving): join →
-  fountain → cycle LAPS 3→5→1→3 with label + server-state assertions; set 5 →
-  RACE → HUD shows `LAP x/5` and the finish gate fires at lap 5 (warp probe);
-  a LAPS press mid-race is refused with the hint; laps.json round-trips across
-  a server restart; a corrupt file falls back to 3.
+- **tests/laps-probe.spec.js (new — dedicated :8248 + a private courses dir:
+  a laps race writes records.json and the cycle writes laps.json):** solo
+  join → cycle LAPS 3→5→1→3 with the menu staying open (non-closing) and the
+  strip label reading the live value → a mid-race refusal (teleport the car
+  back to the plaza during a race, press LAPS, expect FINISH THE RACE FIRST
+  and the total unchanged; STOP, then a press cycles again) → a LAPS=1 race
+  finishing on its single lap (the finish gate honors the total — pinned at 3
+  it would never end) with the HUD reading /5 → laps.json round-trips across
+  a server restart and a corrupt file falls back to 3 → the touch panel's
+  sixth item queues car6 and its label live-updates.
 - **Touch:** the sixth panel item queues car6 and its label live-updates.
 - **RED/GREEN:** before, there is no sixth item and the total is pinned at 3;
   after, it cycles and the race honors it.
@@ -4786,7 +4792,8 @@ before a race starts.
 1. `server.py`: `LAPS_CHOICES` + `Room.race_laps` + the laps.json helpers, the
    fountain action branch, the finish gate, the wire fields.
 2. `tools/sim.py` mirror; `js/main.js` (mirror branch, strip, cache + message
-   handlers), `js/hud.js` (the total), `index.html` (panel item + live label).
+   handlers), `js/net.js` (the `laps` case), `js/hud.js` (the total),
+   `index.html` (panel item + live label).
 3. Probe + commit pattern as §56/§57/§58. Server-side lands on the next :8000
    restart; client after a hard refresh.
 
