@@ -4,6 +4,38 @@ Running list of known bugs and fix notes. Add new items at the top.
 
 ## Fixed
 
+- **"When another player refuels, I get the words on my screen"** (marshal
+  ping ping-182a7f, 2026-12-18 batch; fixed 2026-12-21): the online HUD prompt
+  table aliased. server.py built `scene.huds = [{"prompt": ""}] * max_players`
+  — N references to ONE dict (Python `*` aliasing) — so the sim's per-seat
+  prompt writes went into the shared dict and were mirrored onto EVERY seat's
+  row (server.py `player.prompt = sim_scene.huds[seat].get("prompt","")`), and
+  the client — which online only mirrors the row — showed the other player's
+  'REFUELING...' / 'TANK IS FULL' on your own screen. Fix (server.py, one line):
+  build an independent dict per seat, `[{"prompt": ""} for _ in range(
+  self.max_players)]` — the shape tools/sim.py already uses offline. Verified on
+  a private :8233 with two headless tabs (the watcher joins first, the refueler
+  second, so his write lands last in seat order): RED, the watcher's row AND HUD
+  carried the refueler's 'REFUELING...'; GREEN, the refueler still sees his own
+  prompt while the watcher's row + HUD stay ''. Server-side: lands on the next
+  :8000 restart.
+
+- **"Cannon also goes through objects after it explodes. Should die when it
+  explodes"** (marshal ping ping-e2d598, 2026-12-18 batch; fixed 2026-12-21):
+  the cosmetic shell outlived the real one. The sim owns the real projectile and
+  pops it the instant it eats a car, but each tab also draws a cosmetic shell per
+  snapshot row that flew its OWN copy of the path and only died on its own
+  range/wall clock (js/remote.js spawnShell/applyShots) — so when the real shell
+  detonated early on a car mid-flight, the row vanished but the cosmetic kept
+  flying straight past the burst. Fix (client-only, js/remote.js): applyShots now
+  reconciles — every cosmetic shell records its owner at spawn, and after
+  processing a snapshot any shell whose nearest same-owner row is farther than
+  60 px is destroyed with its row (60 px is >2x the ~25 px worst case of 33 ms
+  snapshot staleness at 600 px/s, so a live shell never blinks out). Verified on
+  a private :8233 (headless; admin-teleport behind a slowed AI car, fire Ridge):
+  RED, the shell outlived its row by 234 ms; GREEN, it died with the row 4 ms
+  after detonation. Client-only: live on :8000 after a hard refresh.
+
 - **A first load with a stale cache got yanked mid-play 30 s in**
   (user ask: "fix it so it doesn't do that for a first load of the page… catch
   the stale load immediate and force a refresh before it gets in" — applies to
@@ -418,22 +450,18 @@ Running list of known bugs and fix notes. Add new items at the top.
 
 - **Marshal-ping triage queue** — the 2026-12-18 evening batch of 8 user-reported
   pings (local 20:41–20:51, room dust-valley, all by Dad). The ring is RAM-only,
-  so the evidence below is the surviving copy; triage from the top — five root
-  causes are already pinned in code, two are tuning/layout requests, one is a
-  feature, and one is ambiguous and needs a follow-up:
-  - **open** ping-182a7f — "when another player refuels, I get the words on my
-    screen" (root cause pinned, one-line fix). server.py:2212 builds the HUD
-    prompt table as `scene.huds = [{"prompt": ""}] * self.max_players` — N
-    references to ONE shared dict (Python aliasing). The sim writes per-seat
-    prompts through `scene.huds[local.seat]['prompt']` (tools/sim.py:1407-1411),
-    so a refuel line written for one seat lands in the shared dict and is
-    mirrored onto EVERY seat's row (server.py:4585-4586 `player.prompt =
-    self.sim_scene.huds[seat].get("prompt","")`). Online the client just mirrors
-    the row (js/remote.js:222-227; the local overwrite path handleInteractions
-    is offline-only, js/main.js:3419-3424), so Dad watches the other player's
-    'REFUELING...' / 'TANK IS FULL' on his own screen. Fix:
-    `[{'prompt': ''} for _ in range(self.max_players)]` — the shape
-    tools/sim.py:391 already uses offline. Needs a :8000 restart to land.
+  so the evidence below is the surviving copy; triage from the top — three root
+  causes are now fixed (ping-20765d, ping-182a7f, ping-e2d598 — write-ups at the
+  top), one is half-fixed (ping-632caf: the silk filter landed, cone-pool churn
+  remains), two are tuning/layout requests, one is a feature, and one is
+  ambiguous and needs a follow-up:
+  - **fixed** ping-182a7f — "when another player refuels, I get the words on my
+    screen" (fixed 2026-12-21 — full write-up at the top). server.py:2212 built
+    the HUD prompt table as `scene.huds = [{"prompt": ""}] * self.max_players` —
+    N references to ONE shared dict (Python aliasing), so the sim's per-seat
+    prompt writes mirrored onto EVERY seat's row. Fixed with per-seat dicts;
+    RED/GREEN verified on a private :8233 (watcher row + HUD stay '' while the
+    refueler sees his own prompt). Server-side: lands on the next :8000 restart.
   - **fixed** ping-20765d — "When mosey goes invisible, I still see the
     headlights, make that go away" (fixed 2026-12-20 via the ping-371dfa fix
     at the top: explicit `silk` bit + cone-candidate skip). Silk-ride Mosey is
@@ -459,20 +487,16 @@ Running list of known bugs and fix notes. Add new items at the top.
     optionally match cones to cars across frames (key the pool by car key) to
     stop the slot-jumping. The silk-filter half (a) landed with the
     ping-371dfa fix at the top; the cone-pool churn half (b) remains.
-  - **open** ping-e2d598 — "cannon also goes through objects after it explodes.
-    Should die when it explodes" (root cause pinned). The real shell is sim-owned
-    and dies on range/car/AI/wall hit (tools/sim.py:601-642, pop + detonate
-    :640-642), but each tab draws a cosmetic shell per snapshot row that flies
-    its OWN copy of the path and only dies on its own range/wall clock
-    (js/remote.js:680-698 spawnShell, :871-884). When the real shell detonates
-    early (hits a car mid-flight) the row vanishes but the cosmetic shell keeps
-    flying past the burst — applyShots only spawns on list growth/travelled
-    reset, never despawns on shrink (js/remote.js:700-723), and the blast
-    broadcast is presentation-only (server.py:4670-4679 → js/net.js:236-237 →
-    onNetBlast js/main.js:1771-1791, FX + boom, no shell kill). Fix: reconcile
-    in applyShots — when an owner's row list shrinks or its travelled clock
-    restarts, destroy that owner's excess cosmetic shells (and/or kill the shell
-    nearest the point on 'blast').
+  - **fixed** ping-e2d598 — "cannon also goes through objects after it explodes.
+    Should die when it explodes" (fixed 2026-12-21 — full write-up at the top).
+    The real shell is sim-owned and dies on range/car/AI/wall hit, but each tab's
+    cosmetic shell flew its OWN copy of the path and only died on its own
+    range/wall clock, so an early detonation left the cosmetic flying past the
+    burst. Fixed with proximity reconciliation in applyShots (owner recorded at
+    spawn; shells farther than 60 px from their nearest same-owner row are
+    destroyed); RED/GREEN verified on a private :8233 (shell outlived its row by
+    234 ms before, died with it 4 ms after). Client-side: live on :8000 after a
+    hard refresh.
   - **open** ping-b6aad4 — "cannon should throw them back more" (tuning
     request). Player blast knock is a gk-field impulse of 120 px/s
     (tools/sim.py:683-684) applied at js/cars.js:695-700 with decay

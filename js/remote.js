@@ -690,14 +690,23 @@ function createRemoteManager(scene) {
   // is a NEW shot when the owner's list grew or its travelled clock
   // restarted (a previous shot expired or detonated) — each new row spawns
   // a cosmetic shell that flies the synced path and fades at range/wall.
-  const shells = [];              // {img, x, y, vx, vy, travelled, range}
+  // applyShots also reconciles: a shell whose row is gone (the sim popped
+  // it early on a car) dies with it instead of flying past the burst
+  // (ping-e2d598).
+  const shells = [];              // {img, owner, x, y, vx, vy, travelled, range}
   const shellState = new Map();   // ownerId -> {count, maxT}
+  // A live row is within a few px of its cosmetic shell (both start on the
+  // row and fly the same velocity; the row rides ~30 Hz snapshots, so ~20 px
+  // of staleness at 600 px/s). 60 px leaves >2x margin — under it a false
+  // kill would blink a live shell out, over it only delays an orphan.
+  const SHELL_MATCH_PX = 60;
 
   function spawnShell(row) {
     if (!scene.add) return;
     const img = scene.add.circle(Number(row.x), Number(row.y), SHELL_R, 0xffa030).setDepth(9);
     shells.push({
       img,
+      owner: row.owner || '',
       x: Number(row.x), y: Number(row.y),
       vx: Number(row.vx) || 0, vy: Number(row.vy) || 0,
       travelled: 0, range: Number(row.range) || 240,
@@ -732,6 +741,25 @@ function createRemoteManager(scene) {
     }
     for (const owner of [...shellState.keys()]) {
       if (!byOwner.has(owner)) shellState.delete(owner);
+    }
+    // ping-e2d598: reconcile orphans. The sim pops the real shell the moment
+    // it eats a car (mid-flight, well short of its range) and the row leaves
+    // the snapshot — without this pass the cosmetic shell keeps flying its
+    // own range clock straight past the burst ("the cannon goes through
+    // things after it explodes"). Every shell must have a live row of its
+    // owner within SHELL_MATCH_PX; shells that lost their row die here.
+    for (let i = shells.length - 1; i >= 0; i--) {
+      const sh = shells[i];
+      const rows = byOwner.get(sh.owner) || [];
+      let nearest = Infinity;
+      for (const row of rows) {
+        const d = Math.hypot(Number(row.x) - sh.x, Number(row.y) - sh.y);
+        if (d < nearest) nearest = d;
+      }
+      if (nearest > SHELL_MATCH_PX) {
+        sh.img.destroy();
+        shells.splice(i, 1);
+      }
     }
   }
 

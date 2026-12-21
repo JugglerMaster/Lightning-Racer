@@ -2270,7 +2270,12 @@ class Game:
         scene.aiCars = self.ai
         # override sim defaults that the server must set each tick
         scene.state["multiplayer"] = True
-        scene.huds = [{"prompt": ""}] * self.max_players
+        # ONE dict per seat, NOT N references to one: `* n` would alias, the
+        # sim writes each seat's prompt through huds[seat], and every seat's
+        # row would mirror the last writer's string (ping-182a7f — watching
+        # someone refuel showed their prompt on every screen). The comprehension
+        # is the tools/sim.py:391 offline shape.
+        scene.huds = [{"prompt": ""} for _ in range(self.max_players)]
         scene.modeInfo = None
         scene.onlineCount = 0
         return scene
