@@ -50,7 +50,7 @@ Running list of known bugs and fix notes. Add new items at the top.
   to a frozen spawn, force one dusk pass, match erased cones against hidden
   containers): negative control RED — a cone sat exactly on hidden
   `ai_mosey_moss`; fix GREEN — no ghosts. Client-only — live immediately, no
-  restart needed.
+  restart needed. Evidence: `reports/20261221-inc-20261221-121625-8a9544.md`.
 
 - **Hits deal damage but feel dead online: no crunch sound, no particles, no
   shake** (ping-9e4f33 FX follow-up; found while triaging the ping-a715df
@@ -69,7 +69,11 @@ Running list of known bugs and fix notes. Add new items at the top.
   stuck 0.6 join grace would fail). Verified on a private :8233 server: sound
   x1, burst x1, `crashCooldown` -0.033 at assertion time, own damage 0.000 →
   0.200, AI damage climbing, traffic:true relay present. Client-only — live
-  immediately, no restart needed.
+  immediately, no restart needed. Evidence:
+  `reports/20261221-inc-20261221-121625-b9e9d5.md` — the ping-a715df re-file's
+  own watch window is clean (dmg 0 through all 132 rows, no crash event in the
+  ring), so the re-file described the silent-hit feel, not a server eating
+  damage.
 
 - **Traffic hits deal no damage to the player car** (reported via marshal ping
   ping-9e4f33; fixed 2026-12-20): one-sided damage — the hit relay fired (the
