@@ -4,6 +4,28 @@ Running list of known bugs and fix notes. Add new items at the top.
 
 ## Fixed
 
+- **A first load with a stale cache got yanked mid-play 30 s in**
+  (user ask: "fix it so it doesn't do that for a first load of the page… catch
+  the stale load immediate and force a refresh before it gets in" — applies to
+  every device; fixed 2026-12-21): the stale-build handshake's first check ran
+  30 s after load, so a page that reached the browser stale — a cache entry
+  that predated the no-cache headers, or a bfcache resume that revalidated
+  nothing — played fine and then took the toast-and-reload while the player
+  was driving. The stamp itself was never the problem (the id handed at load
+  matches the server at that instant); what was wrong was WHEN the check ran.
+  Fix (client-only, `js/buildcheck.js`): the first check runs at load — a page
+  that just came off the server matches by construction and falls straight
+  into the 30 s cycle (fresh first loads never wave); a stale one is caught
+  before the player is in (the reload lands during boot, measured +1.6 s);
+  and a `pageshow` listener re-checks bfcache resumes immediately instead of
+  trusting the frozen timer. §26 preserved: tabs left open across a redeploy
+  still wave on the 30 s cycle. Verified on a private :8233 with a mock
+  (:8234) that doctored the first load's stamp — the "cache lied" case: RED,
+  the old code caught nothing at boot and the wave arrived +34.6 s; GREEN,
+  boot catch +1.6 s, the reloaded page quiet for 35 s (no loop), fresh loads
+  single-nav with no toast, `pageshow(persisted)` re-checks, and an open tab
+  still waves on an edit (+28.6 s).
+
 - **Restarting the server forced every open tab to reload 10-20 s in**
   (user-reported: "when I restart the python server, it always makes users
   refresh the game after about 10-20 seconds into it"; fixed 2026-12-21):

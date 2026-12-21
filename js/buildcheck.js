@@ -10,6 +10,14 @@
 // and serves the same id at /api/build. This module polls it; on drift it
 // shows a toast and reloads itself. Pages served without the stamp (file://,
 // the editor) opt out silently.
+//
+// The first check runs at load, not 30 s in: a page that reached the browser
+// stale (a cache entry that predated the no-cache headers, or a bfcache resume
+// that revalidated nothing) is caught BEFORE the player is in — the reload
+// lands while the scene is still booting instead of yanking them mid-drive.
+// A page that just loaded from the server matches by construction, so fresh
+// first loads never wave; the 30 s cycle still covers tabs left open across a
+// redeploy (§26 proper).
 (() => {
   const expected = window.DV_BUILD;
   if (typeof expected !== 'string' || !expected) return;
@@ -17,6 +25,7 @@
   const POLL_MS = 30_000;
   const RELOAD_DELAY_MS = 1_200; // let the toast land before the reload
   let reloading = false;
+  let inFlight = false;
 
   function showToast(msg) {
     if (document.getElementById('dv-build-toast')) return;
@@ -32,11 +41,12 @@
       'box-shadow:0 4px 18px rgba(0,0,0,0.45)', 'pointer-events:none',
       'transition:opacity 0.4s', 'opacity:1',
     ].join(';');
-    document.body.appendChild(el);
+    (document.body || document.documentElement).appendChild(el);
   }
 
   async function poll() {
-    if (reloading) return;
+    if (reloading || inFlight) return;
+    inFlight = true;
     try {
       const res = await fetch('api/build', { cache: 'no-store' });
       if (res.ok) {
@@ -52,10 +62,21 @@
       }
     } catch (e) {
       // server restarting / offline: keep the old tab alive, retry next tick
+    } finally {
+      inFlight = false;
     }
     setTimeout(poll, POLL_MS);
   }
 
-  // Start one interval in: a page that just loaded is fresh by definition.
-  setTimeout(poll, POLL_MS);
+  // First check at load: a page that just came off the server matches by
+  // construction and falls straight into the 30 s cycle; a stale one is
+  // caught before the player is in.
+  poll();
+
+  // A bfcache resume re-runs no script and revalidates nothing — the restored
+  // page can be hours old. Re-check the moment it comes back instead of
+  // trusting the frozen timer.
+  window.addEventListener('pageshow', (e) => {
+    if (e.persisted) poll();
+  });
 })();
