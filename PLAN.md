@@ -4438,6 +4438,154 @@ fallback and no persisted pairing.
 
 ---
 
+## 56. Time attack — auto-timed laps, top-4 board, live deltas `[ ]`
+
+User decision (2026-12-21): race mode starts timing itself. A time-attack run
+is one lap, started automatically when the car crosses the start/finish line —
+no menu, no admin action, any player. Each driver sees only their own time
+attack at the top of the HUD, and every checkpoint shows the delta vs the best
+run in green (ahead) or red (behind). Persistence keeps the 4 fastest times +
+names per course — plus the gate splits of the #1 run, so the delta has
+something to compare against. No per-player checkpoint history.
+
+### Design
+
+- **Data model — `timeattacks.json` beside `records.json`** (COURSES_DIR):
+
+  ```json
+  {
+    "dust-valley": {
+      "board": [
+        {"ms": 61234, "name": "ALICE", "splits": [12340, 25100, 38700, 51200, 61234]},
+        {"ms": 62890, "name": "BOB"}
+      ]
+    }
+  }
+  ```
+
+  - `board`: the 4 fastest lap times per course, fastest first. Only entry
+    #0 carries `splits` — cumulative ms at each checkpoint in crossing order,
+    last element = the total. A new #1 replaces the entry and its splits; the
+    other three keep time + name only (no per-checkpoint storage anywhere
+    else).
+  - Keyed by course alone, not per car (§19's best-lap is per car — a time is
+    a time regardless of the car).
+  - `_load_timeattacks` / `_save_timeattacks` mirror the `_load_bestlaps` /
+    `_save_bestlaps` helpers: missing/unreadable/corrupt file means "no
+    records yet", never a dead server; atomic temp-file + same-directory
+    rename; ms > 0 validation.
+
+- **Server timing (race mode only).** Per-player run state: `ta_start`,
+  `ta_splits`, `ta_awaiting_line`, reset in `_reset_race_fields`. The server's
+  monotonic clock is the only clock (§19 rule — no client clock anywhere).
+  - **Run start = gate-0 crossing.** Lap 1: the grid sits behind the finish
+    line with gate preset to 1 (§19), so the car crosses gate 0's line within
+    seconds of GO — the crossing loop additionally tests gate 0's line while
+    `ta_awaiting_line` is armed (set at race start), and on the crossing sets
+    `ta_start = now`. Later laps: the finish-line crossing that ends lap N
+    starts lap N+1's run (`ta_start = now`, splits cleared) — every lap after
+    the first begins exactly on a line crossing, as asked.
+  - **Checkpoints:** every gate crossing during a run appends
+    `now - ta_start` to `ta_splits`.
+  - **Finish:** the gate-0 crossing finalizes the run — `lap_ms` is already
+    computed there. Insert into the board if it beats the 4th (or the board
+    isn't full yet); a new #1 stores its splits; save + broadcast.
+  - **Protocol:** `{t:'ta_info', board, splits}` on join (alongside
+    `bestlaps`) and on mode start/restart; `{t:'ta_split', i, ms, delta}` to
+    the crossing driver only (checkpoint index, cumulative ms, delta vs
+    `best_splits[i]` — null when there is no best yet); `{t:'ta_finish', ms,
+    delta, board, splits}` to the finisher (total + delta vs the best total),
+    plus a `{t:'ta_board', board}` broadcast to everyone when the board moves.
+
+- **Client HUD — local seat only ("they see their own").** At the top of the
+  seat's viewport: the live running time (fmtLapMs-style formatting), shown
+  while a run is active. At each checkpoint: the delta vs the best split —
+  `-0.38` in green when ahead, `+0.08` in red when behind, held ~2.5 s then
+  faded (the reference image's look). Below it: the best time + holder and the
+  top-4 board. Per-seat HUD dicts (`scene.huds`, the ping-182a7f pattern), so
+  split-screen seats each see their own run. Phase 1 is the times + colored
+  ±delta numbers; the reference image's route map is a phase-2 stretch.
+
+### Edge cases / decisions
+
+- **The first crossing lands inside the existing windows:** START_GRACE (2 s,
+  §30) and GATE_MIN_GAP (1.2 s) mean the line crossing arrives ~2–4 s after
+  GO — well inside detection. The extra gate-0 test runs only while
+  `ta_awaiting_line` is armed, and clears on crossing or race end.
+- **Backward crossings / re-staging:** the existing `_crossed_gate` direction
+  test governs; a run that never reaches the line simply keeps counting.
+- **Disconnect mid-run:** the run is discarded — completed laps are already
+  recorded, so nothing is lost.
+- **§37 race close:** in-progress runs are discarded; finishes already folded
+  into the board.
+- **Tag/dance are untouched** — time attack is race-mode state only.
+- **Solo race (§57) gets the same HUD** — each lap timed, own time at the top.
+
+### Test plan
+
+- **Dedicated :8233 probe only** (never :8000 while the user is driving): join
+  solo → race → warp the car through the gates → assert the run starts on the
+  line crossing, `ta_split` deltas arrive per checkpoint with the right sign,
+  and a completed lap lands on the board (RED before implementation, GREEN
+  after).
+- **Board insertion checks:** 4-entry cap, fastest-first ordering, splits on
+  #1 only, #1 replacement carries new splits.
+- **Gates:** `node --check` on changed js, `ast.parse` on server.py; the
+  parity suite is untouched (no sim change).
+
+### Rollout
+
+1. `server.py`: store + helpers, per-player run state, crossing hooks,
+   `ta_info`/`ta_split`/`ta_finish`/`ta_board` protocol.
+2. `js/net.js` + `js/main.js`: ta message handlers + the per-seat HUD widget
+   (live time, checkpoint delta flash, best + board).
+3. Probe + the usual commit pattern (feature commit with the claim row in
+   progress, docs commit flipping it to shipped).
+
+---
+
+## 57. Solo race — race mode for a single driver `[ ]`
+
+User decision (2026-12-21): allow the regular race mode with a single player —
+they race, finish their laps, and the race ends. The 2+-driver rules currently
+stranding them are removed (tag keeps its requirement).
+
+### Design
+
+- **`_start_race` (server.py):** drop the `if len(racers) < 2: return` gate —
+  a solo racer gets a stage slot, the convoy walk, and GO like anyone else.
+- **Admin start (server.py):** `mode != "dance" and len(racers) < 2` becomes a
+  tag-only rule (`mode == "tag"`) — race starts solo, tag still refuses.
+- **Finish condition — no change needed:** `needed = max(1, min(3,
+  len(racers) - 1))` (§37) is already `1` for a single racer, so the race
+  closes the moment they finish (LAPS = 3).
+- **Fountain menu (`fountainItemState`, js/main.js):** the `online < 2` gate
+  currently blocks RACE, TAG and RESTART. Relax RACE (i === 0) and RESTART
+  (i === 3) to solo — RESTART re-runs whatever is running, including a solo
+  race — and keep the `NEED 2+ DRIVERS` hint for TAG (i === 1). STOP and DANCE
+  are already solo-OK (§14).
+- **`handle_mode` has no count gate** (it just calls `_start_race`), so the
+  fountain path is covered by the server change; the client hint is the only
+  other blocker.
+- **Time attack rides along:** a solo race shows the §56 HUD — own time at the
+  top, per-checkpoint deltas, laps on the board.
+
+### Test plan
+
+- **:8233 probe only:** solo join → fountain RACE → stage → GO → warp to the
+  line → the race ends on their finish instead of stranding them waiting for a
+  second driver; admin solo race start works; tag still refuses solo.
+- **RED/GREEN** on the gate removal (solo race refused before, staged +
+  finished after).
+
+### Rollout
+
+1. `server.py`: the two gate removals.
+2. `js/main.js`: the fountain hint relaxation.
+3. Probe + commit pattern as §56.
+
+---
+
 ## Build order
 
 1. ~~**0.1 boost**~~ — done (verified: browser probes + user driving test)
