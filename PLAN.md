@@ -4636,7 +4636,7 @@ stranding them are removed (tag keeps its requirement).
 2. `js/main.js` + `tools/sim.py`: the identical `fountainItemState` branch.
 3. Probe + commit pattern as §56.
 
-## 58. Car schemes — drive as any baked AI paintway `[ ]`
+## 58. Car schemes — drive as any baked AI paintway `[x]`
 
 User request (2026-12-21): "a button to swap car variants so you can be any
 of the AI cars in the 64 depth bake." The bake = the baked sprite table
@@ -4711,6 +4711,15 @@ models.
 - `node --check` on touched JS; py_compile on server.py + tools/sim.py;
   check-parity unaffected (the sim change is additive — recorded replays
   carry no `scheme` press); check:roster unaffected (roster.json unchanged).
+- **Final probe shape (as shipped, 9818e6e):** the :8267/:8268 pair
+  collapsed into ONE dedicated server (:8267) — the offline page never opens
+  a socket, so it cannot interfere with the online world. The two-tab check
+  asserts the wire rather than the proxy sprite (remote.js's player map is
+  closure-private): the watcher's `remotes.row(id).sc` follows the host's
+  cycle, the swap lands `sc` null + the new car key, and the refusal hint
+  reaches the host's `huds[0].prompt`. Join validation runs through raw
+  WebSocket joins straight from the page (unknown / off-model / empty-pair
+  keys -> STOCK; a valid key rides through).
 
 ### Rollout
 
