@@ -4700,7 +4700,7 @@ models.
 
 ---
 
-## 59. Race laps — settable at the fountain `[ ]`
+## 59. Race laps — settable at the fountain `[x]`
 
 User request (marshal ping ping-f61a90, 2026-12-18 batch): "Allow setting the
 number of laps at the fountain." Laps is a module constant today — `LAPS = 3`

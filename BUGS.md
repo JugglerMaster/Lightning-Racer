@@ -583,16 +583,18 @@ Running list of known bugs and fix notes. Add new items at the top.
     fountain spur's and destroy the unbroken bottom rim gate G4 snaps to.
     Parity 17/17 + roadlines golden OK; RED/GREEN geometry check guards the
     shift.
-  - **open** ping-f61a90 — "Allow setting the number of laps at the fountain"
-    (feature request). Laps are a module constant LAPS = 3 (server.py:187) gated
-    at server.py:3303 (`if p.lap > LAPS`); races start from the fountain's RACE
-    item (FM_LABELS js/main.js:667, fireFountainItem :913 → net.sendMode →
-    server.py:4705 _handle_fountain_action → _start_race :2630, which needs 2+
-    joined players). The menu is exactly five items mapped to car1–car5 keys
-    (js/main.js:964), so a sixth LAPS item would ride the car6 key, which
-    doubles as a car-switch press elsewhere — design call: a cycling LAPS item
-    (1/3/5) retapped to change, or an admin-only laps command. Needs per-room
-    laps state on the server + broadcast.
+  - **fixed** ping-f61a90 — "Allow setting the number of laps at the fountain"
+    (feature request, shipped 2026-12-21 as PLAN.md §59, commit ceb00e4). The
+    sixth fountain item rides the car6 key (a dead slot at the plaza in both
+    authorities), cycling the room's race total through LAPS_CHOICES (1,3,5)
+    with the label showing the live value. Server-owned per course in
+    laps.json beside records.json (atomic temp+rename; corrupt/out-of-range ->
+    default 3), refused mid-race with FINISH THE RACE FIRST, non-closing item
+    so rapid presses cycle fast. Wire: welcome + race-stage mode msg +
+    {t:'laps'} broadcast; the client caches scene.raceLaps and js/hud.js reads
+    it instead of the hard-coded '/3'. Solo-legal from day one (§57's
+    relaxation); offline keeps NEED 2+ DRIVERS. Guarded by
+    tests/laps-probe.spec.js + the six-item fountain probe contract.
   - **dropped** ping-00bd1d — "trying to hit something now" (user decision
     2026-12-21: ambiguous re-pings are dropped, no follow-up wanted — evidence
     preserved below in case it resurfaces). Evidence: Dad's car (seat 0) parked at
