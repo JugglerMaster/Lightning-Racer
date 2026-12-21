@@ -4438,7 +4438,7 @@ fallback and no persisted pairing.
 
 ---
 
-## 56. Time attack — auto-timed laps, top-4 board, live deltas `[ ]`
+## 56. Time attack — auto-timed laps, top-4 board, live deltas `[x]`
 
 User decision (2026-12-21): race mode starts timing itself. A time-attack run
 is one lap, started automatically when the car crosses the start/finish line —
