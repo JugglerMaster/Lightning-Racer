@@ -2851,7 +2851,15 @@ class DustValleyScene extends Phaser.Scene {
       if (p && p.container) push(p.container.x, p.container.y, p.heading, 0);
     }
     for (const t of this.traffic || []) {
-      if (t.container) push(t.container.x, t.container.y, t.heading, 1);
+      // ping-6bf315: online the local traffic set is hidden (the server
+      // drives the AI; the remote proxies render instead — onNetWelcome)
+      // and updateTraffic never runs for it, so the frozen containers used
+      // to push headlight cones through the dusk veil with no car sprite
+      // underneath: sets of "random headlights" sitting exactly on the AI
+      // spawn points. A hidden container carries no light — skip it; the
+      // leave path re-shows the set, so offline dusk keeps its beams.
+      if (!t.container || !t.container.visible) continue;
+      push(t.container.x, t.container.y, t.heading, 1);
     }
     if (this.remotes) {
       if (this.remotes.playerBoxes) {
