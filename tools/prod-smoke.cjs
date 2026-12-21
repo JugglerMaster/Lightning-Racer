@@ -12,6 +12,11 @@
 //   - ping-9e4f33: the rammed seat hurts too — own damage climbs off the
 //     traffic:true relay (the server lands the player-side crash; the
 //     client-only crash() is overwritten by the next snapshot)
+//   - ping-9e4f33 follow-up: the hit must be FELT, not just counted — the
+//     crunch sound + particle burst ride the client's crash(), which every
+//     online hit used to skip (onNetWelcome's 0.6 s spawn grace was
+//     decremented only by the offline updatePlayer, so the cooldown gate
+//     blocked crash() forever; remote.js now decays it per frame)
 // It restores the AI pace and leaves either way. Run: node tools/prod-smoke.cjs
 const { chromium } = require('playwright');
 
@@ -70,6 +75,19 @@ async function main() {
     const loginSent = await page.evaluate((pw) => {
       window.__acks = []; window.__ai = {}; window.__hits = [];
       window.DustNet.on('admin-message', (m) => window.__acks.push(m));
+      // hit-FX instrumentation: the crunch sound + the crash burst are the
+      // only client-side feedback of a landed hit (the gauges are the
+      // server's) — count both so a silent hit reads as a failure
+      window.__fx = { audio: 0, burst: 0 };
+      if (window.DustAudio) {
+        const origCrash = window.DustAudio.crash.bind(window.DustAudio);
+        window.DustAudio.crash = (...a) => { window.__fx.audio++; return origCrash(...a); };
+      }
+      const scFx = window.dustValley.scene.scenes[0];
+      if (scFx.crashBurst) {
+        const origBurst = scFx.crashBurst.emitParticleAt.bind(scFx.crashBurst);
+        scFx.crashBurst.emitParticleAt = (...a) => { window.__fx.burst++; return origBurst(...a); };
+      }
       return window.DustNet.sendRaw({ t: 'admin_login', password: pw });
     }, PW);
     if (!loginSent) fails.push('admin_login could not be sent — socket not open (server dropped the connection?)');
@@ -154,6 +172,22 @@ async function main() {
       // is overwritten by the next snapshot), so a traffic:true relay with
       // a flat own-damage bar is the bug, not a pass.
       if (ownAfter <= before.own) fails.push('own damage did not climb from the traffic ram (ping-9e4f33 regression?)');
+      // ping-9e4f33 follow-up: the hit must carry its sound + burst. Both
+      // ride the client's crash(), gated on player.crashCooldown — online
+      // that timer was armed at join (0.6 s) and never decremented (the
+      // offline updatePlayer owns the decrement), so crash() returned at
+      // the gate on every hit: silent hits, no particles, no shake.
+      const fx = await page.evaluate(() => ({
+        audio: window.__fx.audio, burst: window.__fx.burst,
+        cooldown: window.dustValley.scene.scenes[0].locals[0].player.crashCooldown,
+      }));
+      console.log(`hit fx: crunch sound x${fx.audio}, burst x${fx.burst}, crashCooldown ${fx.cooldown.toFixed(3)}`);
+      if (fx.audio === 0) fails.push('no crunch sound on the traffic ram (crash() gated — ping-9e4f33 follow-up)');
+      if (fx.burst === 0) fails.push('no crash particle burst on the traffic ram (crash() gated — ping-9e4f33 follow-up)');
+      // 0.46 sits between the two possible values: crash() sets 0.45 (the
+      // fix let it run and it decayed toward 0), the stuck join grace is
+      // 0.6 (the bug — crash() never got past the gate to re-set it)
+      if (fx.cooldown > 0.46) fails.push(`crashCooldown stuck at ${fx.cooldown.toFixed(3)} — online decay never ran`);
     }
     // restore the production AI pace (the finally block retries on failure)
     const restored = await page.evaluate(
@@ -176,7 +210,7 @@ async function main() {
     for (const f of fails) console.error('  - ' + f);
     process.exit(1);
   }
-  console.log('PASS: schemes rolled + baked, ram damage climbs, traffic:true relays, no texture warnings');
+  console.log('PASS: schemes rolled + baked, ram damage climbs, traffic:true relays, hit fx live, no texture warnings');
 }
 
 main().catch((e) => { console.error(e); process.exit(1); });

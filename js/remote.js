@@ -873,6 +873,15 @@ function createRemoteManager(scene) {
       p.container.y = lr.y;
       p.container.rotation = lr.heading;
       p.heading = lr.heading;
+      // CRASH-FX THROTTLE decay: cars.js's updatePlayer is the only place
+      // that decrements crashCooldown (offline physics) and it never runs
+      // for a joined seat (§50), while onNetWelcome arms a 0.6 s spawn grace
+      // (main.js). Left sitting there, every crash() call after join returned
+      // at its cooldown gate — no crunch sound, no particle burst, no camera
+      // shake, no CRUNCH! on traffic or seat hits. The damage bar kept moving
+      // (the server mirror owns the gauge), so the hits read as silent.
+      // Same -= dt, unclamped, as the offline line (cars.js).
+      if (p.crashCooldown > 0) p.crashCooldown -= dt;
       // the local car gets the same skid dust / tyre marks / damage smoke
       // the proxies emit — the offline carEffects() never runs online
       playerEffects(lr, dt);
