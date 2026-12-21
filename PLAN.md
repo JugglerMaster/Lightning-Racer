@@ -4544,7 +4544,7 @@ something to compare against. No per-player checkpoint history.
 
 ---
 
-## 57. Solo race — race mode for a single driver `[ ]`
+## 57. Solo race — race mode for a single driver `[x]`
 
 User decision (2026-12-21): allow the regular race mode with a single player —
 they race, finish their laps, and the race ends. The 2+-driver rules currently
