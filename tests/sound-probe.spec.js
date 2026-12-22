@@ -130,9 +130,25 @@ async function adminTeleport(page, spot, heading) {
   if (reply.t === 'admin_error') throw new Error('teleport rejected: ' + reply.message);
 }
 
-// park a car at x/y facing north (heading 0), through the marshal channel
+// park a car at x/y facing north (heading 0), through the marshal channel.
+// The ack proves the SERVER-side teleport landed, but the render container
+// chases it over the next few frames (>400 px jump: applyLocalPlayer snaps
+// lr, then the update loop copies lr.x/y into p.container), and the §13
+// sound gates measure from that container — panFor for the cannon crack,
+// abilityOpts for the ab-edge whoosh/rumble/shimmer. Firing before the
+// render position lands measures the gate from the old spot (the mechanic
+// is 1153 px from the desert pad, past the 700 px radius) and the sound is
+// silently dropped — the shell still flies and booms, so only the fire-side
+// counter misses. Wait for the container to actually arrive.
 async function placeCar(page, x, y) {
   await adminTeleport(page, { x, y }, 0);
+  await page.waitForFunction(
+    ([tx, ty]) => {
+      const c = window.dustValley.scene.scenes[0].locals[0].player.container;
+      return Math.abs(c.x - tx) < 8 && Math.abs(c.y - ty) < 8;
+    },
+    [x, y], { timeout: 8000 },
+  );
 }
 
 // switch cars the online way: the sim gates switches server-side on
@@ -212,6 +228,30 @@ async function pressAbility(page) {
   await page.evaluate(() => DustKeys.setVirtual(0, 'ability', true));
   await page.waitForTimeout(60);
   await page.evaluate(() => DustKeys.setVirtual(0, 'ability', false));
+}
+
+// DIAG: wait for a counted sound; on timeout dump the seat's full input/
+// ability state so the broken link is identifiable (stuck virtual hold,
+// undrained client queue, server-side cd, wrong car)
+async function waitSound(page, sound, tag) {
+  const ok = await page
+    .waitForFunction((n) => window.__snd[n] === 1, sound, { timeout: 8000 })
+    .then(() => true)
+    .catch(() => false);
+  if (ok) return;
+  const diag = await page.evaluate((n) => {
+    const l = window.dustValley.scene.scenes[0].locals[0];
+    return JSON.stringify({
+      sound: n,
+      current: l.current,
+      abilityCd: l.player.abilityCd,
+      abilityActive: l.player.abilityActive,
+      virtualAbility: !!(window.DustKeys.virtual[0] || {}).ability,
+      clientQueue: [...(window.DustKeys.pressQueues[0] || [])],
+      snd: window.__snd,
+    });
+  }, sound);
+  throw new Error(`[${tag}] sound timeout — diag: ${diag}`);
 }
 
 test('sound probe: every ability sounds locally and remotely', async ({ page, context }) => {
@@ -304,7 +344,16 @@ test('sound probe: every ability sounds locally and remotely', async ({ page, co
     await resetCounters(page);
     await resetCounters(rival);
     await pressAbility(page);
-    await page.waitForTimeout(400);
+    // Condition-wait the counters instead of a fixed 400 ms window: the
+    // ability fires server-side and the sound rides the ab-bit edge, so the
+    // full path (press drain → server tick → snapshot → render edge) is
+    // normally far under 400 ms but a stalled rAF frame can stretch it past
+    // any fixed window — the wait resolves on arrival, and waitSound throws
+    // a state dump on a genuine timeout. The short settle lets any stray
+    // secondary sound land before the stray checks run.
+    await waitSound(page, f.sound, `A2 ${CAR_KEYS[f.idx]} local`);
+    await waitSound(rival, f.sound, `A2 ${CAR_KEYS[f.idx]} rival`);
+    await page.waitForTimeout(200);
     const st = await counters(page);
     const rivalSt = await counters(rival);
     expect(st[f.sound], `${CAR_KEYS[f.idx]} ${f.sound} locally`).toBe(1);
@@ -326,19 +375,25 @@ test('sound probe: every ability sounds locally and remotely', async ({ page, co
   await resetCounters(page);
   await resetCounters(rival);
   await pressAbility(page);
-  await page.waitForTimeout(150);
+  // Condition-wait the relays: the crack rides the shot relay (and the
+  // shooter's own shell row), the boom the blast relay ~0.4 s later when the
+  // shell runs out of range — same stall-tolerant pattern as A2, so a late
+  // rAF frame can't expire a fixed window before the sound lands.
+  await waitSound(page, 'crack', 'A3 host crack');
   let st = await counters(page);
   expect(st.crack, 'cannon fire cracks').toBe(1);
   expect(st.boom, 'no boom before the shell bursts').toBe(0);
   // the rival's connection gets the shot relay too (the server excludes only
   // the shooter), so it hears the fire crack — just not the shooter's own
   // machine-side sound twice
+  await waitSound(rival, 'crack', 'A3 rival crack');
   const rivalMidSt = await counters(rival);
   expect(rivalMidSt.crack, 'rival hears the shot relay crack').toBe(1);
   expect(rivalMidSt.boom, 'no boom on the rival before the shell bursts').toBe(0);
-  await page.waitForTimeout(700);
+  await waitSound(page, 'boom', 'A3 host boom');
   st = await counters(page);
   expect(st.boom, 'detonate booms at max range').toBe(1);
+  await rival.waitForFunction(() => window.__snd.boom === 1, null, { timeout: 8000 }).catch(() => {});
   const rivalBlastSt = await counters(rival);
   expect(rivalBlastSt.crack, 'the rival still hears exactly one crack').toBe(1);
   expect(rivalBlastSt.boom, 'rival hears the relayed blast').toBe(1);
@@ -360,7 +415,12 @@ test('sound probe: every ability sounds locally and remotely', async ({ page, co
     await resetCounters(page);
     await resetCounters(rival);
     await pressAbility(rival);
-    await page.waitForTimeout(400); // snapshot round trip + ab transition
+    // Condition-wait both ends: the rival's own sound rides its ab edge, the
+    // host hears it through the rival's ab transition in the snapshot — the
+    // same stall-tolerant pattern as A2, in firing order.
+    await rival.waitForFunction((n) => window.__snd[n] === 1, f.sound, { timeout: 8000 }).catch(() => {});
+    await page.waitForFunction((n) => window.__snd[n] === 1, f.sound, { timeout: 8000 }).catch(() => {});
+    await page.waitForTimeout(200);
     const hostSt = await counters(page);
     const rivalSt2 = await counters(rival);
     expect(hostSt[f.sound], `host hears the rival's ${CAR_KEYS[f.idx]}`).toBe(1);
@@ -382,14 +442,20 @@ test('sound probe: every ability sounds locally and remotely', async ({ page, co
   await resetCounters(page);
   await resetCounters(rival);
   await pressAbility(rival);
-  await page.waitForTimeout(150);
+  // Condition-wait the relays (same pattern as A3). The settle before the
+  // rival's final reads catches any crack doubling the ab-skip guard would
+  // have to prevent.
+  await page.waitForFunction(() => window.__snd.crack === 1, null, { timeout: 8000 }).catch(() => {});
   let hostSt = await counters(page);
   expect(hostSt.crack, 'host hears the shot relay crack').toBe(1);
   expect(hostSt.boom, 'no boom before the shell bursts').toBe(0);
-  await page.waitForTimeout(700);
+  await page.waitForFunction(() => window.__snd.boom === 1, null, { timeout: 8000 }).catch(() => {});
   hostSt = await counters(page);
   expect(hostSt.crack, 'exactly one crack — the ab transition skips ridge').toBe(1);
   expect(hostSt.boom, 'host hears the relayed blast').toBe(1);
+  await rival.waitForFunction(() => window.__snd.crack === 1, null, { timeout: 8000 }).catch(() => {});
+  await rival.waitForFunction(() => window.__snd.boom === 1, null, { timeout: 8000 }).catch(() => {});
+  await page.waitForTimeout(200);
   const rivalSt = await counters(rival);
   expect(rivalSt.crack, "rival's own fire crack").toBe(1);
   expect(rivalSt.boom, "rival's own detonate boom").toBe(1);
@@ -406,7 +472,12 @@ test('sound probe: every ability sounds locally and remotely', async ({ page, co
   await resetCounters(page);
   await resetCounters(rival);
   await pressAbility(rival);
-  await page.waitForTimeout(400);
+  // The rival's own sound still rides its ab edge; the host's gated path
+  // (beyond the 700 px radius) must stay silent. Condition-wait the rival's
+  // sound, then settle — if the gate were leaky the host's whoosh would land
+  // within the same latency window.
+  await rival.waitForFunction(() => window.__snd.whoosh === 1, null, { timeout: 8000 }).catch(() => {});
+  await page.waitForTimeout(300);
   const farHost = await counters(page);
   const farRival = await counters(rival);
   expect(farHost.whoosh, 'a rival beyond 700 px is silent').toBe(0);

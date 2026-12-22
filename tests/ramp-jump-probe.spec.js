@@ -151,6 +151,19 @@ async function adminTeleport(page, x, y, heading, speed) {
   if (reply.t === 'admin_error') throw new Error('teleport rejected: ' + reply.message);
 }
 
+// §60: one E press on a tab — the interact hold's rising edge is the race
+// entry request, the release resets the latch (the §60 handleInteractions
+// branch). Used to enroll seats into the empty staged grid.
+async function pressE(page) {
+  await page.evaluate(() => {
+    window.DustKeys.setVirtual(0, 'interact', true);
+  });
+  await page.waitForTimeout(150);
+  await page.evaluate(() => {
+    window.DustKeys.setVirtual(0, 'interact', false);
+  });
+}
+
 // Per-frame recorder on the host tab: a game-frame counter (waitFrames reads
 // it) plus a ring buffer of the host's server row (x/y/heading/fly/gate) and
 // the client presentation mirrors (speed, sprite scale, shadow alpha, tint),
@@ -567,6 +580,20 @@ test('corner-jump ramp probe: launch, hidden-pad clip, flight, cooldown, AI, air
     DustKeys.setVirtual(0, 'car1', true);
     DustKeys.setVirtual(0, 'car1', false);
   });
+  // §60: the race stages an EMPTY grid — both seats press E during the stage
+  // window to enroll (the real-player path; pre-§60 conscription enrolled them
+  // automatically). The enrollment answers re-broadcast the slot list, which
+  // arms each seat's convoy; the cars drive to their grid slots and the stage
+  // advances on arrival (or its 20 s deadline).
+  await page.waitForFunction(
+    () => {
+      const s = window.dustValley.scene.scenes[0];
+      return !!(s.modeInfo && s.modeInfo.phase === 'stage');
+    },
+    null, { timeout: 10000 },
+  );
+  await pressE(page);
+  await pressE(rival);
   for (const p of [page, rival]) {
     await p.waitForFunction(
       () => {

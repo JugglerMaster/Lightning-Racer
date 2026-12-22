@@ -262,6 +262,19 @@ async function waitRacing(page, timeout) {
   );
 }
 
+// §60: one E press on a tab — the interact hold's rising edge is the race
+// entry request, the release resets the latch (the §60 handleInteractions
+// branch). Used to enroll the solo driver into the empty staged grid.
+async function pressE(page) {
+  await page.evaluate(() => {
+    window.DustKeys.setVirtual(0, 'interact', true);
+  });
+  await page.waitForTimeout(150);
+  await page.evaluate(() => {
+    window.DustKeys.setVirtual(0, 'interact', false);
+  });
+}
+
 async function waitModeEnd(page) {
   await page.waitForFunction(
     () => window.dustValley.scene.scenes[0].modeInfo === null,
@@ -314,6 +327,19 @@ test('time attack: runs start on the line, deltas per checkpoint, board takes th
   // ---- RACE -> GO: the run arms, the line crossing starts it ----
   st = await fireItem(page, 0, { closed: true });
   expect(st.fmHint, 'RACE fires for the solo driver').toBe('');
+  // §60: the race stages an EMPTY grid — the solo driver presses E during the
+  // stage window to enroll (the real-player path; pre-§60 conscription enrolled
+  // them automatically). The enrollment answer re-broadcasts the slot list,
+  // which arms the seat's convoy; the car drives to its grid slot and the stage
+  // advances on arrival (or its 20 s deadline).
+  await page.waitForFunction(
+    () => {
+      const s = window.dustValley.scene.scenes[0];
+      return !!(s.modeInfo && s.modeInfo.phase === 'stage');
+    },
+    null, { timeout: 10000 },
+  );
+  await pressE(page);
   await waitRacing(page);
   // GO just landed: wait out the server's GATE_MIN_GAP grace so the first
   // teleport isn't silently skipped
@@ -425,6 +451,15 @@ test('time attack: runs start on the line, deltas per checkpoint, board takes th
   expect(st.raceLaps, 'the room still runs a single lap').toBe(1);
   st = await fireItem(page, 0, { closed: true });
   expect(st.fmHint).toBe('');
+  // §60: the solo driver enrolls at the stage window (see race A above)
+  await page.waitForFunction(
+    () => {
+      const s = window.dustValley.scene.scenes[0];
+      return !!(s.modeInfo && s.modeInfo.phase === 'stage');
+    },
+    null, { timeout: 10000 },
+  );
+  await pressE(page);
   await waitRacing(page);
   await page.waitForTimeout(1400);
   await teleportGate(page, 'behind', 0);

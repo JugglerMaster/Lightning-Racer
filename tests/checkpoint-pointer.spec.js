@@ -93,6 +93,19 @@ async function adminTeleport(page, x, y) {
   }, { id, x, y });
 }
 
+// §60: one E press on a tab — the interact hold's rising edge is the race
+// entry request, the release resets the latch (the §60 handleInteractions
+// branch). Used to enroll seats into the empty staged grid.
+async function pressE(page) {
+  await page.evaluate(() => {
+    window.DustKeys.setVirtual(0, 'interact', true);
+  });
+  await page.waitForTimeout(150);
+  await page.evaluate(() => {
+    window.DustKeys.setVirtual(0, 'interact', false);
+  });
+}
+
 // The pointer state the probe asserts on: seat 0's arrow + readout, the
 // seat's car position, and the server row's gate index. The pointer target
 // is the GATE POINT (RACE_GATES[gi]), mirroring main.js updateRaceFx — not
@@ -167,6 +180,20 @@ test('checkpoint pointer: arrow tracks the next gate, hides near it, returns aft
     DustKeys.setVirtual(0, 'car1', true);
     DustKeys.setVirtual(0, 'car1', false);
   });
+  // §60: the race stages an EMPTY grid — every seat that should race presses
+  // E during the stage window to enroll (the real-player path; pre-§60
+  // conscription enrolled them automatically). The enrollment answers re-
+  // broadcast the slot list, which arms each seat's convoy; the cars drive to
+  // their grid slots and the stage advances on arrival (or its 20 s deadline).
+  await page.waitForFunction(
+    () => {
+      const s = window.dustValley.scene.scenes[0];
+      return !!(s.modeInfo && s.modeInfo.phase === 'stage');
+    },
+    null, { timeout: 10000 },
+  );
+  await pressE(page);
+  await pressE(rival);
   // stage (cars drive to grid slots) + 3-step countdown; generous timeout
   await page.waitForFunction(
     () => {

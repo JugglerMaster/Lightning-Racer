@@ -122,6 +122,19 @@ async function ensureDock(page) {
   }
 }
 
+// §60: one E press on a tab — the interact hold's rising edge is the race
+// entry request, the release resets the latch (§60 handleInteractions
+// branch). Used to enroll a seat into the empty staged grid.
+async function pressE(page) {
+  await page.evaluate(() => {
+    window.DustKeys.setVirtual(0, 'interact', true);
+  });
+  await page.waitForTimeout(150);
+  await page.evaluate(() => {
+    window.DustKeys.setVirtual(0, 'interact', false);
+  });
+}
+
 // uncaught exceptions on the marshal page — any of these means the run is
 // broken somewhere; asserted at the end so they can't hide behind timeouts
 const pageErrors = [];
@@ -649,6 +662,14 @@ test('the marshal car swap hands a target a new car from anywhere', async () => 
     const s = window.dustValley.scene.scenes[0];
     return !!(s.modeInfo && s.modeInfo.kind === 'race');
   }, null, { timeout: 15000 });
+
+  // §60: the staged grid starts EMPTY — with no enrollee the race aborts at
+  // the 20 s stage deadline (NO DRIVERS JOINED), a window a slow suite run
+  // could land inside right below. One E press enrolls the target (the real
+  // player path): the convoy parks it on the grid and the race runs for real
+  // — stage → countdown → racing — so the swap below always lands in a live
+  // race with no deadline exposure.
+  await pressE(victimPage);
 
   // the convoy driver parks the car on its grid slot first — wait for the
   // stillness so "position kept" measures the swap, not the drive-in

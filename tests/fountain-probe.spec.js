@@ -156,6 +156,19 @@ async function modeKind(page) {
   });
 }
 
+// §60: one E press on a tab — the interact hold's rising edge is the race
+// entry request, the release resets the latch (the §60 handleInteractions
+// branch). Used to enroll seats into the empty staged grid.
+async function pressE(page) {
+  await page.evaluate(() => {
+    window.DustKeys.setVirtual(0, 'interact', true);
+  });
+  await page.waitForTimeout(150);
+  await page.evaluate(() => {
+    window.DustKeys.setVirtual(0, 'interact', false);
+  });
+}
+
 test('fountain strip: direct activation, solo gating, speed refusal, per-seat strips, RESTART', async ({ page, context }) => {
   const rival = await context.newPage();
   const errors = [];
@@ -281,6 +294,20 @@ test('fountain strip: direct activation, solo gating, speed refusal, per-seat st
 
   // ---- phase 6: RACE fires from seat 0; RESTART re-stages the race ----
   await fireItem(page, 0);
+  // §60: the race stages an EMPTY grid — both seats press E during the stage
+  // window to enroll (the real-player path; pre-§60 conscription enrolled them
+  // automatically). The enrollment answers re-broadcast the slot list, which
+  // arms each seat's convoy; the cars drive to their grid slots and the stage
+  // advances on arrival (or its 20 s deadline).
+  await page.waitForFunction(
+    () => {
+      const s = window.dustValley.scene.scenes[0];
+      return !!(s.modeInfo && s.modeInfo.phase === 'stage');
+    },
+    null, { timeout: 10000 },
+  );
+  await pressE(page);
+  await pressE(rival);
   await page.waitForFunction(
     () => {
       const s = window.dustValley.scene.scenes[0];

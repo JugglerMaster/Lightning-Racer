@@ -252,6 +252,19 @@ async function waitModePhase(page, phase, timeout) {
   );
 }
 
+// §60: one E press on a tab — the interact hold's rising edge is the race
+// entry request, the release resets the latch (the §60 handleInteractions
+// branch). Used to enroll the solo driver into the empty staged grid.
+async function pressE(page) {
+  await page.evaluate(() => {
+    window.DustKeys.setVirtual(0, 'interact', true);
+  });
+  await page.waitForTimeout(150);
+  await page.evaluate(() => {
+    window.DustKeys.setVirtual(0, 'interact', false);
+  });
+}
+
 test('race laps: the fountain cycles the room total and the race honors it', async ({ page, context }) => {
   const errors = [];
   const wire = (tag, p) => {
@@ -299,6 +312,19 @@ test('race laps: the fountain cycles the room total and the race honors it', asy
   expect(await raceLaps(page), 'the total stands at 5').toBe(5);
   st = await fireItem(page, 0, { closed: true });   // RACE fires (§57 solo)
   expect(st.fmHint, 'RACE fires for the solo driver').toBe('');
+  // §60: the race stages an EMPTY grid — the solo driver presses E during the
+  // stage window to enroll (the real-player path; pre-§60 conscription enrolled
+  // them automatically). The enrollment answer re-broadcasts the slot list,
+  // which arms the seat's convoy; the car drives to its grid slot and the
+  // stage advances on arrival (or its 20 s deadline).
+  await page.waitForFunction(
+    () => {
+      const s = window.dustValley.scene.scenes[0];
+      return !!(s.modeInfo && s.modeInfo.phase === 'stage');
+    },
+    null, { timeout: 10000 },
+  );
+  await pressE(page);
   await waitModePhase(page, 'racing');
   await page.waitForTimeout(1400);       // GATE_MIN_GAP grace before teleports
   await placeCar(page, 1600, 1200);      // back to the plaza, menu opens
@@ -334,6 +360,15 @@ test('race laps: the fountain cycles the room total and the race honors it', asy
   // (pinned at 3 it would never end — this is the finish-gate proof)
   st = await fireItem(page, 0, { closed: true });   // RACE
   expect(st.fmHint).toBe('');
+  // §60: the solo driver enrolls at the stage window (see the first race above)
+  await page.waitForFunction(
+    () => {
+      const s = window.dustValley.scene.scenes[0];
+      return !!(s.modeInfo && s.modeInfo.phase === 'stage');
+    },
+    null, { timeout: 10000 },
+  );
+  await pressE(page);
   await waitModePhase(page, 'racing');
   await page.waitForTimeout(1400);
   await driveLap(page, 1);

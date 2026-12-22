@@ -128,6 +128,19 @@ async function placeCar(page, x, y) {
   await adminTeleport(page, x, y, Math.PI / 2);
 }
 
+// §60: one E press on a tab — the interact hold's rising edge is the race
+// entry request, the release resets the latch (the §60 handleInteractions
+// branch). Used to enroll seats into the empty staged grid.
+async function pressE(page) {
+  await page.evaluate(() => {
+    window.DustKeys.setVirtual(0, 'interact', true);
+  });
+  await page.waitForTimeout(150);
+  await page.evaluate(() => {
+    window.DustKeys.setVirtual(0, 'interact', false);
+  });
+}
+
 // the host seat's grace state: seconds left, position (the derived phase
 // flag is inert online — §50 note 2 in the header)
 function graceState(page) {
@@ -178,6 +191,20 @@ test('race-start grace: phase through the dynamic world, walls stay solid', asyn
     DustKeys.setVirtual(0, 'car1', true);
     DustKeys.setVirtual(0, 'car1', false);
   });
+  // §60: the race stages an EMPTY grid — both seats press E during the stage
+  // window to enroll (the real-player path; pre-§60 conscription enrolled them
+  // automatically). The enrollment answers re-broadcast the slot list, which
+  // arms each seat's convoy; the cars drive to their grid slots and the stage
+  // advances on arrival (or its 20 s deadline).
+  await page.waitForFunction(
+    () => {
+      const s = window.dustValley.scene.scenes[0];
+      return !!(s.modeInfo && s.modeInfo.phase === 'stage');
+    },
+    null, { timeout: 10000 },
+  );
+  await pressE(page);
+  await pressE(rival);
   for (const p of [page, rival]) {
     await p.waitForFunction(
       () => {
@@ -503,6 +530,21 @@ test('staging phase-through: the server phases the statics for a convoy-walking 
     DustKeys.setVirtual(0, 'car1', true);
     DustKeys.setVirtual(0, 'car1', false);
   });
+  // §60: the race stages an EMPTY grid — the host presses E during the stage
+  // window to enroll (the real-player path; pre-§60 conscription enrolled them
+  // automatically). The enrollment answer re-broadcasts the slot list, which
+  // arms the host's convoy; the car drives to its grid slot — the convoy walk
+  // the check below measures. The rival stays unenrolled: its car is not part
+  // of any assertion (and one enrollee keeps the grid non-empty, so the stage
+  // never aborts with NO DRIVERS JOINED).
+  await page.waitForFunction(
+    () => {
+      const s = window.dustValley.scene.scenes[0];
+      return !!(s.modeInfo && s.modeInfo.phase === 'stage');
+    },
+    null, { timeout: 10000 },
+  );
+  await pressE(page);
   for (const p of [page, rival]) {
     await p.waitForFunction(
       () => {

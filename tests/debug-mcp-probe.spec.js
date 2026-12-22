@@ -363,6 +363,19 @@ async function adminTeleport(page, targetId, x, y) {
   }
 }
 
+// §60: one E press on a tab — the interact hold's rising edge is the race
+// entry request, the release resets the latch (the §60 handleInteractions
+// branch). Used to enroll seats into the empty staged grid.
+async function pressE(page) {
+  await page.evaluate(() => {
+    window.DustKeys.setVirtual(0, 'interact', true);
+  });
+  await page.waitForTimeout(150);
+  await page.evaluate(() => {
+    window.DustKeys.setVirtual(0, 'interact', false);
+  });
+}
+
 // ---- fixtures ----------------------------------------------------------------
 
 let tmp;
@@ -693,6 +706,15 @@ test('race-aware recovery: race fields preserved, confirm gates hold', async () 
     mode: 'race', dry_run: false, confirm: true });
   expect(started.status).toBe(200);
   expect(started.json.ok).toBe(true);
+  // §60: the race stages an EMPTY grid — both seats press E during the stage
+  // window to enroll (the real-player path; pre-§60 conscription enrolled them
+  // automatically). The enrollment answers re-broadcast the slot list, which
+  // arms each seat's convoy; the cars drive to their grid slots and the stage
+  // advances on arrival (or its 20 s deadline).
+  await waitFor((e) => e.mode === 'race' && e.phase === 'stage',
+    () => roomEntry(PORTS.allGates), 10_000, 200, 'the race to stage');
+  await pressE(page);
+  await pressE(rival);
   await waitFor((e) => e.mode === 'race' && e.phase === 'racing',
     () => roomEntry(PORTS.allGates), 40_000, 500, 'the race to go live');
 

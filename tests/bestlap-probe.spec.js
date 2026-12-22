@@ -1,13 +1,19 @@
-// tests/bestlap-probe.spec.js — §19 best-lap probe, two live tabs (plus a
+// tests/bestlap-probe.spec.js — §19 best-lap probe, three live tabs (plus a
 // mid-race joiner) against a dedicated server.py with a PRIVATE courses dir
 // (COURSES_DIR env), so records.json starts empty and the probe can assert
 // the file the server writes.
 //
-// A race needs >=2 joined players (server.py _start_race), so the probe runs
-// two tabs like the tag/checkpoint probes. The host is teleported across
-// every gate line — the same two-hop teleport the checkpoint probe uses —
-// for three full laps, spaced past GATE_MIN_GAP so the server credits each
-// crossing cleanly.
+// §60: the race stages an EMPTY grid — every seat that should race presses E
+// during the stage window to enroll. §60 also removed mid-race auto-
+// enrollment, so the mid-race joiner below is a NON-racer: the §37 quorum
+// (min(3, racers-1) finishers) would drop to a two-car duel that ends on the
+// host's solo finish. A third tab (the stray) enrolls at the stage window and
+// never laps, holding the room at 3 racers / 2 needed exactly like the
+// pre-§60 mid-race joiner did.
+//
+// The host is teleported across every gate line — the same two-hop teleport
+// the checkpoint probe uses — for three full laps, spaced past GATE_MIN_GAP
+// so the server credits each crossing cleanly.
 //
 // §50 note: the sim is server-authoritative — every placement goes through
 // the admin teleport channel (both tabs admin-login on their own seat), not
@@ -137,6 +143,19 @@ async function placeCar(page, x, y) {
   await adminTeleport(page, x, y, Math.PI / 2);
 }
 
+// §60: one E press on a tab — the interact hold's rising edge is the race
+// entry request, the release resets the latch (the §60 handleInteractions
+// branch). Used to enroll seats into the empty staged grid.
+async function pressE(page) {
+  await page.evaluate(() => {
+    window.DustKeys.setVirtual(0, 'interact', true);
+  });
+  await page.waitForTimeout(150);
+  await page.evaluate(() => {
+    window.DustKeys.setVirtual(0, 'interact', false);
+  });
+}
+
 // The host's server row + the scene's record state
 async function rowState(page) {
   return page.evaluate(() => {
@@ -237,6 +256,13 @@ test('best laps: server times the laps, records persist, results carry them', as
   await adminLogin(page);
   await adminLogin(rival);
 
+  // ---- the stray: a third enrolled seat (§60 quorum holder) ----
+  // Joined after the playerCount waits above so those checks still see one
+  // remote each; it enrolls at the stage window below and never laps.
+  const stray = await context.newPage();
+  wire('stray', stray);
+  await joinGame(stray, 'BlStray');
+
   // ---- start RACE through the fountain menu (key 1 = race) ----
   await placeCar(page, 1600, 1200);
   await placeCar(rival, 1620, 1220);
@@ -249,6 +275,21 @@ test('best laps: server times the laps, records persist, results carry them', as
     DustKeys.setVirtual(0, 'car1', true);
     DustKeys.setVirtual(0, 'car1', false);
   });
+  // §60: the race stages an EMPTY grid — all three seats press E during the
+  // stage window to enroll (the real-player path; pre-§60 conscription
+  // enrolled them automatically). The enrollment answers re-broadcast the
+  // slot list, which arms each seat's convoy; the cars drive to their grid
+  // slots and the stage advances on arrival (or its 20 s deadline).
+  await page.waitForFunction(
+    () => {
+      const s = window.dustValley.scene.scenes[0];
+      return !!(s.modeInfo && s.modeInfo.phase === 'stage');
+    },
+    null, { timeout: 10000 },
+  );
+  await pressE(page);
+  await pressE(rival);
+  await pressE(stray);
   for (const p of [page, rival]) {
     await p.waitForFunction(
       () => {
@@ -373,7 +414,7 @@ test('best laps: server times the laps, records persist, results carry them', as
   );
 
   // the room closes the race on its own (results hold, then modeEnd)
-  for (const p of [page, rival, latecomer]) {
+  for (const p of [page, rival, stray, latecomer]) {
     await p.waitForFunction(
       () => window.dustValley.scene.scenes[0].modeInfo === null,
       null, { timeout: 20000 },

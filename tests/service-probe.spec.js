@@ -14,10 +14,12 @@
 //      evaluate: the first patrol frame queues legs ['mech','gas'] (damage
 //      0.6 > the 0.30 trigger), repairs at MECH (damage → 0), then fills at
 //      GAS. The queue head pops only on leg completion.
-//   3. stage hold — a press during the race stage stays queued (servicePending
-//      is module-level and staging seats never reach the consumption code)
-//      through stage + countdown and is consumed on the first GO frame.
-//      Ends by stopping the race so later tests get a clean world.
+//   3. stage hold — the seats enroll at the stage window first (§60: an empty
+//      grid aborts otherwise), then a press during the race stage stays queued
+//      (servicePending is module-level and staging seats never reach the
+//      consumption code) through stage + countdown and is consumed on the
+//      first GO frame. Ends by stopping the race so later tests get a clean
+//      world.
 //   4. auto-refuel discard — fuel 0.15 (< the 0.22 trigger) makes the picker
 //      start a refuel on its own; a SERVICE press mid-errand is discarded
 //      within a frame (no second errand, no re-route).
@@ -99,6 +101,19 @@ async function adminLogin(page) {
 
 async function collapseDock(page) {
   await page.click('#adCollapse', { timeout: 5000 });
+}
+
+// §60: one E press on a tab — the interact hold's rising edge is the race
+// entry request, the release resets the latch (the §60 handleInteractions
+// branch). Used to enroll seats into the empty staged grid.
+async function pressE(page) {
+  await page.evaluate(() => {
+    window.DustKeys.setVirtual(0, 'interact', true);
+  });
+  await page.waitForTimeout(150);
+  await page.evaluate(() => {
+    window.DustKeys.setVirtual(0, 'interact', false);
+  });
 }
 
 // Teleport seat 0's car (position + heading + optional speed kick) and reset
@@ -296,7 +311,7 @@ test('a SERVICE press during stage/countdown is held until GO', async ({ page, b
   await adminLogin(page);
   await collapseDock(page);
 
-  // start the race (2+ joined players); staging drives both cars to the grid
+  // start the race (2+ joined players)
   await page.evaluate(() => {
     window.DustNet.sendRaw({ t: 'admin', cmd: 'mode', action: 'start', mode: 'race' });
   });
@@ -308,6 +323,15 @@ test('a SERVICE press during stage/countdown is held until GO', async ({ page, b
     const s = window.dustValley.scene.scenes[0];
     return !!(s.modeInfo && s.modeInfo.kind === 'race' && s.modeInfo.phase === 'stage');
   }, null, { timeout: 15_000 });
+
+  // §60: the race stages an EMPTY grid — both seats press E during the stage
+  // window to enroll (the real-player path; pre-§60 conscription enrolled them
+  // automatically), or the stage aborts with NO DRIVERS JOINED before the GO
+  // this test waits for. The enrollment answers re-broadcast the slot list,
+  // which arms each seat's convoy; the cars drive to their grid slots and the
+  // stage advances on arrival (or its 20 s deadline).
+  await pressE(page);
+  await pressE(pageB);
 
   // press during the stage: handleServicePress runs every frame (before the
   // staging branch), but staging seats never reach the consumption code —

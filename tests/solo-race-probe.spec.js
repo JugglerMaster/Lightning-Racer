@@ -220,6 +220,19 @@ function modeKind(page) {
   });
 }
 
+// §60: one E press on a tab — the interact hold's rising edge is the race
+// entry request, the release resets the latch (the §60 handleInteractions
+// branch). Used to enroll the solo driver into the empty staged grid.
+async function pressE(page) {
+  await page.evaluate(() => {
+    window.DustKeys.setVirtual(0, 'interact', true);
+  });
+  await page.waitForTimeout(150);
+  await page.evaluate(() => {
+    window.DustKeys.setVirtual(0, 'interact', false);
+  });
+}
+
 test('solo race: one driver stages, laps and finishes alone', async ({ page, context }) => {
   const errors = [];
   const wire = (tag, p) => {
@@ -249,7 +262,11 @@ test('solo race: one driver stages, laps and finishes alone', async ({ page, con
   // ---- RACE fires solo (§57): no NEED 2+ DRIVERS refusal any more ----
   hint = await fireItem(page, 0);
   expect(hint, 'RACE fires for a solo driver').toBe('');
-  // stage -> countdown -> racing (the staging AI walks the car to its slot)
+  // §60: the race stages an EMPTY grid — the solo driver presses E during the
+  // stage window to enroll (the real-player path; pre-§60 conscription enrolled
+  // them automatically). The enrollment answer re-broadcasts the slot list,
+  // which arms the seat's convoy; the car drives to its grid slot and the
+  // stage advances on arrival (or its 20 s deadline).
   await page.waitForFunction(
     () => {
       const s = window.dustValley.scene.scenes[0];
@@ -257,6 +274,8 @@ test('solo race: one driver stages, laps and finishes alone', async ({ page, con
     },
     null, { timeout: 10000 },
   );
+  await pressE(page);
+  // stage -> countdown -> racing (the staging AI walks the car to its slot)
   await page.waitForFunction(
     () => {
       const s = window.dustValley.scene.scenes[0];
@@ -318,6 +337,17 @@ test('solo race: one driver stages, laps and finishes alone', async ({ page, con
   // the tick's auto-end is tag-only + race-with-zero-humans now, so the mode
   // must be gone before a fresh tab can join and see it
   await adminMode(page, 'start', 'race');
+  // §60: the dock start also stages an EMPTY grid — enroll before the probe
+  // closes the tab, or the race aborts with NO DRIVERS JOINED instead of
+  // reaching racing (which the wait below requires)
+  await page.waitForFunction(
+    () => {
+      const s = window.dustValley.scene.scenes[0];
+      return !!(s.modeInfo && s.modeInfo.phase === 'stage');
+    },
+    null, { timeout: 10000 },
+  );
+  await pressE(page);
   await page.waitForFunction(
     () => {
       const s = window.dustValley.scene.scenes[0];

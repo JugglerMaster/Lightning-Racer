@@ -182,8 +182,35 @@ test('cannon probe (§50): server-side projectile rows, blast broadcast incl. th
 
   // staggered: two handshakes at once flake
   await joinGame(page, 'CannonHost');
-  await joinGame(rival, 'CannonRival');
   await waitPlaying(page);
+
+  // ---- pin the traffic BEFORE the target ever joins ----
+  // At 10% cruise the AI crawls (~20 px/s — well under the 80 px/s crash
+  // gate, so a parked car cannot take damage from it). At full cruise a
+  // patroller crossing the spawn road clips a parked car for ~0.04 (impact
+  // ~90 px/s through the sim's impact/2000 crash formula), and the join
+  // window stretches under suite load — that clip was the suite red: the
+  // target arrived on the aim point "damaged" before any shot. So the
+  // shooter rides out of the spawn road immediately and the target joins
+  // into a crawled world. (The shooter's own join is the one irreducible
+  // full-cruise moment; the immunity check below is a delta on top of it.)
+  await adminLogin(page);
+  await page.evaluate(() => {
+    window.DustNet.sendRaw({ t: 'admin', cmd: 'ai_speed', pct: 10 });
+  });
+  const shotId = await page.evaluate(
+    () => window.dustValley.scene.scenes[0].locals[0].net.playerId,
+  );
+  // ---- place the shooter in the open west field (spawn heading: east —
+  // a heading-less teleport keeps it, and the aim geometry rides it) ----
+  await adminTeleport(page, shotId, 700, 1000);
+  const shot = await settleLocal(page);
+  expect(shot.x, 'the shooter settles at the muzzle').toBeCloseTo(700, 0);
+  expect(shot.y).toBeCloseTo(1000, 0);
+
+  // the target joins into the crawled world and waits on the spawn road
+  // until it is placed on the aim point
+  await joinGame(rival, 'CannonRival');
   await waitPlaying(rival);
 
   // each tab drives its own single local seat
@@ -199,19 +226,6 @@ test('cannon probe (§50): server-side projectile rows, blast broadcast incl. th
       null, { timeout: 60000 },
     );
   }
-
-  // ---- place the shooter in the open west field (spawn heading: east) ----
-  await adminLogin(page);
-  // park the traffic first: at 10% cruise the AI crawls, so no patrol can
-  // drift into the muzzle line or the blast ring while the probe runs
-  await page.evaluate(() => {
-    window.DustNet.sendRaw({ t: 'admin', cmd: 'ai_speed', pct: 10 });
-  });
-  const shot0 = await settleLocal(page);
-  await adminTeleport(page, shot0.id, 700, 1000);
-  const shot = await settleLocal(page);
-  expect(shot.x, 'the shooter settles at the muzzle').toBeCloseTo(700, 0);
-  expect(shot.y).toBeCloseTo(1000, 0);
 
   // the target rides 180 px down the muzzle line, 12 px to the side (the sim
   // fires along (sin h, -cos h); the perpendicular is (-fy, fx))
@@ -236,7 +250,7 @@ test('cannon probe (§50): server-side projectile rows, blast broadcast incl. th
       const row = window.dustValley.scene.scenes[0].remotes.row(id);
       return !!row && row.car === 'car_ridge';
     },
-    shot0.id, { timeout: 8000 },
+    shotId, { timeout: 8000 },
   );
 
   // belt and braces: no patroller anywhere near the muzzle line or the blast
@@ -260,13 +274,16 @@ test('cannon probe (§50): server-side projectile rows, blast broadcast incl. th
       }
     });
     window.DustNet.on('blast', (m) => window.__blasts.push(m));
-  }, shot0.id);
+  }, shotId);
   await rival.evaluate(() => {
     window.__blasts = [];
     window.DustNet.on('blast', (m) => window.__blasts.push(m));
   });
 
-  // pre-hit truth on the target's tab (settled spot + fresh tank)
+  // pre-hit truth: the target's settled spot + tank, and the shooter's own
+  // tank — the blast damage/knockback checks below are deltas on these
+  // baselines, so the probe proves the blast's contribution rather than
+  // betting on a perfectly clean join window
   const preHit = await rival.evaluate(() => {
     const l = window.dustValley.scene.scenes[0].locals[0];
     return {
@@ -275,6 +292,10 @@ test('cannon probe (§50): server-side projectile rows, blast broadcast incl. th
     };
   });
   expect(preHit.damage, 'the target starts undamaged').toBeLessThan(0.01);
+  const shooterPre = await page.evaluate(() => {
+    const l = window.dustValley.scene.scenes[0].locals[0];
+    return l.roster[l.current].damage;
+  });
 
   // ---- fire: the ability press rides the input stream like any key ----
   await page.evaluate(() => {
@@ -304,23 +325,28 @@ test('cannon probe (§50): server-side projectile rows, blast broadcast incl. th
   expect(rivalBlasts.length, 'the struck tab hears the blast too').
     toBeGreaterThan(0);
 
-  // the struck tab took the blast: damage climbed by the flat +0.22 and the
-  // gk field shoved the car > 15 px (a 120 px/s kick on an exp(-3.5 t)
-  // decay integrates to ~34 px)
-  await rival.waitForFunction(({ x, y }) => {
+  // the struck tab took the blast: damage climbed by the flat +0.22 ON TOP
+  // OF ITS PRE-HIT TANK and the gk field shoved the car > 15 px (a 120 px/s
+  // kick on an exp(-3.5 t) decay integrates to ~34 px). Baselined, not
+  // absolute — the blast's contribution is what the probe is proving.
+  await rival.waitForFunction(({ x, y, dmg0 }) => {
     const l = window.dustValley.scene.scenes[0].locals[0];
     const car = l.roster[l.current];
     const moved = Math.hypot(l.player.container.x - x, l.player.container.y - y);
-    return car.damage >= 0.2 && moved > 15;
-  }, preHit, { timeout: 8000 });
+    return car.damage >= dmg0 + 0.2 && moved > 15;
+  }, { x: preHit.x, y: preHit.y, dmg0: preHit.damage }, { timeout: 8000 });
 
   // the shooter is immune: 148 px from the burst, well past the 40 px blast
-  // radius, and the sim never hits its owner with the shell
+  // radius, and the sim never hits its owner with the shell — measured as a
+  // DELTA on the pre-trigger tank, so a join-window clip (the shooter's join
+  // is the one irreducible full-cruise moment) can't masquerade as blast
+  // damage
   const hostDamage = await page.evaluate(() => {
     const l = window.dustValley.scene.scenes[0].locals[0];
     return l.roster[l.current].damage;
   });
-  expect(hostDamage, 'the shooter took no blast damage').toBeLessThan(0.02);
+  expect(hostDamage - shooterPre,
+    'the blast added nothing to the shooter').toBeLessThan(0.02);
 
   expect(errors, 'no uncaught errors on either tab').toEqual([]);
 });
