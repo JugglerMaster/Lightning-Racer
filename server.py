@@ -1992,6 +1992,9 @@ ADMIN_MAX_STRIKES = 5
 
 
 VALID_CARS = frozenset(_c["key"] for _c in _ROSTER_MANIFEST)
+# §52: display names for the marshal's swap note ("swapped your car to
+# Blaze") — same manifest the validation set is derived from
+_CAR_NAMES = {c["key"]: c.get("name", c["key"]) for c in _ROSTER_MANIFEST}
 
 
 def clamp(value: float, low: float, high: float) -> float:
@@ -3140,7 +3143,7 @@ class Game:
             return
         cmd = data.get("cmd")
         if cmd not in ("set", "teleport", "repair", "refuel", "autopilot",
-                       "kick", "ai_speed", "mode", "ping"):
+                       "kick", "ai_speed", "mode", "ping", "car"):
             await self.send(player.ws, {
                 "t": "admin_error", "message": f"admin: unknown cmd {cmd!r}",
             })
@@ -3332,6 +3335,42 @@ class Game:
                 "fuel": round(target.fuel, 2),
                 "damage": round(target.dmg, 2),
                 "boost": round(target.boost, 2),
+            })
+            return
+
+        if cmd == "car":
+            # §52: marshal car swap — hand the target a different car from
+            # anywhere. The swap lands in the sim (the authority) with the
+            # booth's own call: per-car fuel/damage follow the new car, the
+            # ability state + paintway clear with it, position/velocity are
+            # untouched. The booth's nearMech/speed gate is deliberately
+            # bypassed — the same authority teleport/repair already carry.
+            key = data.get("car")
+            if not isinstance(key, str) or key not in VALID_CARS:
+                await self.send(player.ws, {
+                    "t": "admin_error", "message": "admin: unknown car",
+                })
+                return
+            loc = self._get_sim_local(target)
+            if loc is not None:
+                # same-car is a no-op here (switch_car returns False and
+                # changes nothing) — acked like any other swap, not refused
+                self.simmod.switch_car(self.sim_scene, loc,
+                                       self._sim_car_index(key))
+            else:
+                # belt-and-braces: every joined seat has a sim Local
+                # (add_player syncs one) — with no Local, write the Player
+                # mirror and let the next _sync_player_to_sim pick it up
+                target.car = key
+            print(f"[admin] CAR {log}: {key}", flush=True)
+            await self.send(target.ws, {
+                "t": "admin_note",
+                "text": "the marshals swapped your car to "
+                        + _CAR_NAMES.get(key, key),
+            })
+            await self.send(player.ws, {
+                "t": "admin_ack", "action": "car", "target": target.id,
+                "car": key,
             })
             return
 

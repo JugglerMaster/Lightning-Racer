@@ -14,8 +14,9 @@
 //                the local roster for the admin's own row) with per-player
 //                refuel / repair / kick, a target detail section (teleport
 //                coords / landmark, fuel / damage / boost apply, driver-mode
-//                set, teleport-to-me), a PING SPOT button (flag a map spot —
-//                the server watches it for the AI and files a bug report), a
+//                set, car swap, teleport-to-me), a PING SPOT button (flag a
+//                map spot — the server watches it for the AI and files a bug
+//                report), a
 //                room-wide AI traffic pace control
 //                (ai_speed — % of the fastest player car's top speed) and a
 //                six-line action log. The little
@@ -42,6 +43,7 @@
     pick: $('adPick'), ping: $('adPing'), pingNote: $('adPingNote'),
     fuel: $('adFuel'), damage: $('adDamage'), boost: $('adBoost'), apply: $('adApply'),
     drive: $('adDrive'), autopilot: $('adAutopilot'), tpMe: $('adTeleportMe'),
+    car: $('adCar'), carApply: $('adCarApply'),
     aiSpeed: $('adAiSpeed'), aiSpeedSet: $('adAiSpeedSet'),
     mode: $('adMode'), modeStart: $('adModeStart'),
     modeStop: $('adModeStop'), modeRestart: $('adModeRestart'),
@@ -157,7 +159,7 @@
     return '<div class="ad-prow' + sel + '" data-id="' + esc(p.id) + '">' +
       '<div class="ad-pname">' + name +
         (you ? ' <span class="you">(you)</span>' : '') +
-        ' <span style="color:#8a7a62">' + esc(car) + '</span></div>' +
+        ' <span class="ad-pcar" style="color:#8a7a62">' + esc(car) + '</span></div>' +
       '<div class="ad-pmeta">' +
         '<span class="ad-gauge" data-g="fu"><i style="transform:scaleX(' +
           (Number(p.fu) || 0) + ')"></i></span>' +
@@ -225,6 +227,13 @@
         if (bar2) bar2.style.transform = 'scaleX(' + (Number(p.dmg) || 0) + ')';
         const val2 = el.querySelector('[data-v="dmg"]');
         if (val2) val2.textContent = fmtPct(p.dmg);
+        // §52: the car tag follows the seat's current car — a marshal swap
+        // or a mechanic visit both ride the next snapshot round-trip
+        const carTag = el.querySelector('.ad-pcar');
+        if (carTag) {
+          const tag = String(p.car || '').replace(/^car_/, '');
+          if (carTag.textContent !== tag) carTag.textContent = tag;
+        }
       }
     }
 
@@ -261,13 +270,30 @@
     return p ? p.name : (id === selfId ? (net().name || id) : id);
   }
 
+  // §52: the CAR select follows the selected target's current car — the
+  // snapshot row carries it (the marshal's own row falls back to the local
+  // seat's net state). The options come from ROSTER, so an unrecognized
+  // key is ignored rather than blanking the select.
+  function syncCarSelect(id) {
+    const p = players.get(id);
+    const car = (p && p.car) ||
+      (id === selfId && net() ? net().car : null);
+    if (car && els.car.querySelector('option[value="' + car + '"]')) {
+      els.car.value = car;
+    }
+  }
+
   // delegated clicks on the player rows
   els.players.addEventListener('click', (e) => {
     const btn = e.target.closest('button[data-cmd]');
     const row = e.target.closest('.ad-prow');
     if (row) {
-      // a new target re-arms the live x/y sync unless the marshal had typed coords
-      if (row.dataset.id !== targetId) coordsDirty = false;
+      // a new target re-arms the live x/y sync unless the marshal had typed
+      // coords, and the CAR select follows the target's current car (§52)
+      if (row.dataset.id !== targetId) {
+        coordsDirty = false;
+        syncCarSelect(row.dataset.id);
+      }
       targetId = row.dataset.id;
     }
     render();
@@ -318,6 +344,13 @@
   els.autopilot.addEventListener('click', () => {
     if (!targetId) { addLog('pick a target first', true); return; }
     cmdFor(targetId, 'autopilot', { mode: els.drive.value });
+  });
+
+  // §52: the car swap — same shape, no confirmation (a swap is reversible
+  // at the booth and from the dock itself)
+  els.carApply.addEventListener('click', () => {
+    if (!targetId) { addLog('pick a target first', true); return; }
+    cmdFor(targetId, 'car', { car: els.car.value });
   });
 
   els.tpMe.addEventListener('click', () => {
@@ -610,6 +643,20 @@
           if (msg.mode === 'race' || msg.mode === 'tag' || msg.mode === 'dance') {
             els.mode.value = msg.mode;
           }
+          // §52: seed the CAR select from the client roster manifest — the
+          // same keys VALID_CARS validates server-side, so the list can
+          // never drift from what the server accepts (cars.js loads before
+          // this script; classic scripts share the global scope)
+          if (els.car.options.length === 0) {
+            const roster = typeof ROSTER !== 'undefined' ? ROSTER : [];
+            for (const c of roster) {
+              const opt = document.createElement('option');
+              opt.value = c.key;
+              opt.textContent = c.name;
+              els.car.appendChild(opt);
+            }
+          }
+          syncCarSelect(targetId);
           // unlocking came from the panel itself: the dock starts out owning
           // the keyboard until the marshal clicks back on the game screen
           dockPointerInside = true;
@@ -630,6 +677,12 @@
           // the server accepted the ping and opened its evidence watch
           addLog('watching the spot for ' +
                  Math.round(Number(msg.watch_s) || 0) + 's (' + msg.id + ')');
+        } else if (msg.action === 'car') {
+          // §52: the swap landed — keep the select on the car we asked for
+          // (the next snapshot round-trip confirms the seat's real car)
+          addLog('car → ' + nameOf(msg.target) + ' (' +
+                 String(msg.car || '').replace(/^car_/, '') + ')');
+          if (msg.target === targetId) els.car.value = msg.car;
         } else {
           addLog(msg.action + ' → ' + nameOf(msg.target));
           // a teleport landed: resume tracking the target's live position

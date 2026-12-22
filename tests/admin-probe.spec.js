@@ -21,6 +21,10 @@
 //      (kid/assist/manual), teleport-to-me, pick-spot-on-map click teleport,
 //      and the server-side validation errors (unknown cmd, missing target,
 //      out-of-range values, unknown landmark, bad mode)
+//   E. §52 car swap: dirty-then-swap happy path (the gauges follow the new
+//      car's per-car fuel/damage), invalid key refusal, same-car no-op ack,
+//      unknown-target refusal, and a mid-race stage swap (position kept,
+//      car key changed) — then the race stops and the world resets
 //
 // The victim is re-kicked/re-joined between tests; everything runs against
 // the dedicated :8240 world so the suite server's traffic can't interfere.
@@ -533,4 +537,166 @@ test('the open dock owns the keyboard and never rewrites typed coords', async ()
   await adminPage.keyboard.press('Space');
   await adminPage.waitForTimeout(500);
   expect(await refuels(), 'SPACE does not re-fire the refuel').toBe(1);
+});
+
+test('the marshal car swap hands a target a new car from anywhere', async () => {
+  await ensureDock(adminPage);
+
+  // dedicated capture for this test (the listener is additive — no dependence
+  // on earlier tests' bookkeeping)
+  await adminPage.evaluate(() => {
+    window.__carAcks = [];
+    window.__carErrs = [];
+    window.DustNet.on('admin-message', (m) => {
+      if (m.t === 'admin_ack' && m.action === 'car') window.__carAcks.push(m);
+      if (m.t === 'admin_error' &&
+          /unknown car|no such player/.test(String(m.message || ''))) {
+        window.__carErrs.push(m);
+      }
+    });
+  });
+  const len = (k) => adminPage.evaluate((key) => window[key].length, k);
+  const at = (k, i) => adminPage.evaluate((a) => window[a.k][a.i], { k, i });
+  const victimCar = () => victimPage.evaluate(() => {
+    const l = window.dustValley.scene.scenes[0].locals[0];
+    const car = l.roster[l.current];
+    return { key: car.key, fuel: car.fuel, damage: car.damage };
+  });
+
+  // select the victim (still joined from the command test)
+  const row = adminPage.locator('.ad-prow', { hasText: 'TuneVictim' });
+  await expect(row, 'the victim is still joined').toBeVisible({ timeout: 10000 });
+  await row.locator('.ad-pname').click();
+  const victimId = await row.getAttribute('data-id');
+
+  // ---- happy path: dirty the target, then swap it onto a fresh car ----
+  await adminPage.fill('#adFuel', '0.15');
+  await adminPage.fill('#adDamage', '0.9');
+  await adminPage.click('#adApply');
+  await victimPage.waitForFunction(() => {
+    const l = window.dustValley.scene.scenes[0].locals[0];
+    const car = l.roster[l.current];
+    return car.fuel < 0.2 && car.damage > 0.85;
+  }, null, { timeout: 15000 });
+
+  const before = await victimCar();
+  const fresh = before.key === 'car_blaze' ? 'car_comet' : 'car_blaze';
+  const freshName = fresh === 'car_blaze' ? 'Blaze' : 'Comet';
+  await adminPage.selectOption('#adCar', fresh);
+  const n0 = await len('__carAcks');
+  await adminPage.click('#adCarApply');
+
+  // the marshal's ack echoes the swap…
+  await adminPage.waitForFunction(
+    (n) => window.__carAcks.length > n, n0, { timeout: 8000 });
+  const ack = await at('__carAcks', n0);
+  expect(ack.target, 'the ack echoes the target').toBe(victimId);
+  expect(ack.car, 'the ack echoes the car key').toBe(fresh);
+
+  // …the target gets the note naming the new car…
+  await expect(victimPage.locator('#adminToast'),
+    'the target sees the swap note naming the car')
+    .toContainText('swapped your car to ' + freshName);
+
+  // …and really drives it: the gauges follow the new car's per-car state
+  // (fresh tank, no inherited damage — the dirty values stay with the old car)
+  await victimPage.waitForFunction((key) => {
+    const l = window.dustValley.scene.scenes[0].locals[0];
+    const car = l.roster[l.current];
+    return car.key === key && car.fuel > 0.95 && car.damage < 0.05;
+  }, fresh, { timeout: 15000 });
+
+  // ---- invalid key: refused, the car is untouched ----
+  const e0 = await len('__carErrs');
+  await adminPage.evaluate((id) => {
+    window.DustNet.sendRaw({
+      t: 'admin', cmd: 'car', target: id, car: 'car_hover',
+    });
+  }, victimId);
+  await adminPage.waitForFunction(
+    (n) => window.__carErrs.length > n, e0, { timeout: 8000 });
+  const refused = await at('__carErrs', e0);
+  expect(refused.message, 'an unknown car key is refused')
+    .toMatch(/unknown car/);
+  expect((await victimCar()).key, 'the refused swap leaves the car alone')
+    .toBe(fresh);
+
+  // ---- same-car request: a no-op ack, not an error ----
+  const n1 = await len('__carAcks');
+  await adminPage.selectOption('#adCar', fresh); // already the target's car
+  await adminPage.click('#adCarApply');
+  await adminPage.waitForFunction(
+    (n) => window.__carAcks.length > n, n1, { timeout: 8000 });
+  expect((await at('__carAcks', n1)).car, 'the no-op still acks').toBe(fresh);
+  expect((await victimCar()).key, 'and changes nothing').toBe(fresh);
+
+  // ---- unknown target: "no such player" ----
+  const e1 = await len('__carErrs');
+  await adminPage.evaluate(() => {
+    window.DustNet.sendRaw({
+      t: 'admin', cmd: 'car', target: 'no-such-player', car: 'car_comet',
+    });
+  });
+  await adminPage.waitForFunction(
+    (n) => window.__carErrs.length > n, e1, { timeout: 8000 });
+  expect((await at('__carErrs', e1)).message,
+    'an unknown target is refused').toMatch(/no such player/);
+
+  // ---- mid-race: a swap while the race runs keeps the seat on its line ----
+  await adminPage.selectOption('#adMode', 'race');
+  await adminPage.click('#adModeStart');
+  await victimPage.waitForFunction(() => {
+    const s = window.dustValley.scene.scenes[0];
+    return !!(s.modeInfo && s.modeInfo.kind === 'race');
+  }, null, { timeout: 15000 });
+
+  // the convoy driver parks the car on its grid slot first — wait for the
+  // stillness so "position kept" measures the swap, not the drive-in
+  await victimPage.waitForFunction(() => {
+    const p = window.dustValley.scene.scenes[0].locals[0].player;
+    const h = (window.__stageSettle = window.__stageSettle || []);
+    const now = performance.now();
+    h.push({ x: p.container.x, y: p.container.y, t: now });
+    while (h.length > 2 && h[0].t < now - 400) h.shift();
+    const a = h[0], b = h[h.length - 1];
+    return Math.hypot(b.x - a.x, b.y - a.y) < 2 && b.t - a.t >= 400;
+  }, null, { timeout: 20000 });
+
+  const pre = await victimPage.evaluate(() => {
+    const s = window.dustValley.scene.scenes[0];
+    const l = s.locals[0];
+    return {
+      x: l.player.container.x, y: l.player.container.y,
+      key: l.roster[l.current].key,
+      phase: s.modeInfo ? s.modeInfo.phase : null,
+    };
+  });
+  expect(['stage', 'countdown', 'racing'],
+    'the swap lands while the race is running').toContain(pre.phase);
+
+  const other = pre.key === 'car_comet' ? 'car_blaze' : 'car_comet';
+  await adminPage.selectOption('#adCar', other);
+  await adminPage.click('#adCarApply');
+  await victimPage.waitForFunction((key) => {
+    const l = window.dustValley.scene.scenes[0].locals[0];
+    return l.roster[l.current].key === key;
+  }, other, { timeout: 15000 });
+
+  const post = await victimPage.evaluate(() => {
+    const l = window.dustValley.scene.scenes[0].locals[0];
+    return { x: l.player.container.x, y: l.player.container.y };
+  });
+  expect(Math.hypot(post.x - pre.x, post.y - pre.y),
+    'the mid-race swap keeps the seat on its line').toBeLessThan(150);
+
+  // leave the world clean: the race stops and the client resets to free roam
+  await adminPage.click('#adModeStop');
+  await victimPage.waitForFunction(() => {
+    const s = window.dustValley.scene.scenes[0];
+    return s.modeInfo === null;
+  }, null, { timeout: 15000 });
+
+  // any uncaught exception on the marshal page during the run surfaces here
+  // instead of hiding behind a timeout
+  expect(pageErrors, 'the marshal page threw no uncaught errors').toEqual([]);
 });
