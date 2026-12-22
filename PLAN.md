@@ -3952,7 +3952,7 @@ bug report without being asked to watch.
 
 ---
 
-## 52. Marshal car swap — change a driver's car from the dock `[ ]`
+## 52. Marshal car swap — change a driver's car from the dock `[x]`
 
 The marshal dock can teleport, refuel, repair, re-drive and start/stop modes,
 but it cannot hand a driver a different car. Cars change only two ways today:
@@ -4059,6 +4059,12 @@ target's car from anywhere, plus a CAR row in the dock's TARGET section.
   5. Mid-race: START race from the dock, swap during stage, assert the seat
      keeps its position and the car key changed (and the stage-grace work —
      the paused claim above — is not disturbed by it).
+
+  (Shipped shape, commit 046cf66: cases 1 and 3 drive the real UI — the CAR
+  select + SWAP click — not raw sends, so the populate/follow/ack wiring is
+  covered too; the mid-race case waits for the convoy car to park on its
+  grid slot before measuring "position kept"; the invalid-key probe uses
+  `'car_hover'`.)
 - **Gates:** `tools/check-parity.mjs` (expect 17/17 untouched — no sim code
   touched), full Playwright suite, `node --check js/admin.js`,
   `python -m py_compile server.py`.
@@ -4343,7 +4349,7 @@ unless noted:
 
 ---
 
-## 55. Control-set assignment — a seat picks its input device `[ ]`
+## 55. Control-set assignment — a seat picks its input device `[x]`
 
 User decision (2026-12-18): §29's press-to-claim gamepad model goes — a pad
 should not grab whichever seat the allocator hands it on first press. Each
