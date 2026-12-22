@@ -33,6 +33,17 @@ instant boost engages (0→150 px/s: 0.70 s normal vs 0.48 s boosted).
 
 ### 0.2 New map — a second course `[ ]` (direction change 2026-12-10)
 
+**Status (2026-12-22): deferred by user decision** — the `[ ]` is a deliberate
+hold, not stale backlog. Every code-side prerequisite is shipped (§15 phases
+1–3): course registry + per-course rooms + map list at join, the
+`/editor.html` grid creator with live validation, `POST /api/publish`
+(strict, id-immutable, re-parsed before registration), and the editor/rooms
+probes. Building course #2 is now purely design + content: pick a name, world
+size, landmarks and road graph (EXPANSION-NOTES.md's east-fuel-farm /
+south-junkyard candidate layout is superseded reference only), draw or
+generate the course document, publish, then gate with
+`tools/check-parity.mjs --course <id>` + `tools/sim-ai.py`.
+
 - **Direction change**: the expansion ships as a **new map** — a second course
   with its own world, landmarks and road graph — not an in-place doubling of
   Dust Valley. The old "6400×4800 in place" coordinate plan in
