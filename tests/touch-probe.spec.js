@@ -220,12 +220,16 @@ for (const d of DEVICES) {
     await joinWithTouchOn(page);
     const { vw, vh, boxes } = await measure(page);
     // §18: the six car buttons collapsed into one CYCLE — the visible set is
-    // cycle + service (§54) + move + interact + handbrake + pause + stick +
-    // ability + boost
-    expect(boxes.length, 'touch controls measured').toBe(9);
+    // cycle + scheme (§58) + service (§54) + move + interact + handbrake +
+    // pause + stick + ability + boost
+    expect(boxes.length, 'touch controls measured').toBe(10);
     expect(
       boxes.some((b) => b.id === 'tcCycle'),
       'the CYCLE button is in the measured set',
+    ).toBe(true);
+    expect(
+      boxes.some((b) => b.id === 'tcScheme'),
+      'the SCHEME button (§58) is in the measured set',
     ).toBe(true);
 
     fs.mkdirSync(SHOT_DIR, { recursive: true });
@@ -463,13 +467,14 @@ for (const d of [
       null, { timeout: 5000 },
     );
     const { vw, vh, boxes } = await measure(page);
-    // seat 1's nine + seat 2's seven (§54 added each seat's SERVICE; its row
-    // has no MOVE / II — those are seat 0's; RESET only exists in edit mode)
-    expect(boxes.length, 'both clusters measured').toBe(16);
-    for (const id of ['tcCycle2', 'tcStick2']) {
+    // seat 1's ten + seat 2's eight (§58 added each seat's SCHEME beside
+    // CYCLE; §54 added each seat's SERVICE; seat 2's row has no MOVE / II —
+    // those are seat 0's; RESET only exists in edit mode)
+    expect(boxes.length, 'both clusters measured').toBe(18);
+    for (const id of ['tcCycle2', 'tcStick2', 'tcScheme2']) {
       expect(boxes.some((b) => b.id === id), `${id} is visible in 2P`).toBe(true);
     }
-    expect(boxes.filter((b) => b.seat === 1).length, 'seat 2 owns seven controls').toBe(7);
+    expect(boxes.filter((b) => b.seat === 1).length, 'seat 2 owns eight controls').toBe(8);
 
     const off = boxes.filter(
       (b) => b.x < 0 || b.y < 0 || b.right > vw || b.bottom > vh,

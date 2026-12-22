@@ -257,7 +257,15 @@ test('race laps: the fountain cycles the room total and the race honors it', asy
   const wire = (tag, p) => {
     p.on('pageerror', (e) => errors.push(`${tag} pageerror: ${e.message}`));
     p.on('console', (m) => {
-      if (m.type() === 'error' && !m.text().includes('favicon')) errors.push(`${tag} console: ${m.text()}`);
+      // The two intentional server restarts below (persistence round-trip +
+      // corrupt-file fallback) leave the page's reconnect dialing a dead port
+      // for a moment — the browser logs a connection-refused console error
+      // per attempt. That noise is the socket really having died; the
+      // round-trip assertions are what catch a server that never comes back.
+      const refused = m.text().includes('ERR_CONNECTION_REFUSED');
+      if (m.type() === 'error' && !m.text().includes('favicon') && !refused) {
+        errors.push(`${tag} console: ${m.text()}`);
+      }
     });
   };
   wire('host', page);

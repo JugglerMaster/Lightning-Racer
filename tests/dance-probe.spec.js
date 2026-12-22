@@ -290,19 +290,23 @@ test('dance probe: solo menu start, banner, music, strobe, sand handling, DANCE-
   expect(before.strobe, 'fountain strobe dark before the probe starts').toBe(false);
 
   // ---- phase 1: start DANCE through the fountain menu, solo ----
-  // the menu is the HUD strip now (§17): five entries with their number keys,
-  // blocked ones dimmed instead of vanishing
+  // the menu is the HUD strip now (§17): six entries with their number keys
+  // (§59 added LAPS), blocked ones dimmed instead of vanishing
   await parkAtFountain(page);
   const strip = await readStrip(page);
   expect(strip, 'the strip is the fountain menu').not.toBeNull();
   const entries = strip.filter((e) => e.text !== ' · ');
-  expect(entries.length, 'menu carries 5 entries (RACE/TAG/STOP/RESTART/DANCE)').toBe(5);
+  expect(entries.length, 'menu carries 6 entries (RACE/TAG/STOP/RESTART/DANCE/LAPS)').toBe(6);
   expect(entries[0].text, 'first entry carries its number key').toBe('1 RACE');
   expect(entries[4].text, 'the fifth entry is DANCE').toContain('DANCE');
-  // solo at the plaza: only DANCE is ready — the NEED 2+ DRIVERS refusal never
-  // fires for the party (§14), and STOP has no mode to end
+  expect(entries[5].text, 'the sixth entry is LAPS (§59)').toContain('LAPS');
+  // solo at the plaza: DANCE is the party item (§14) and §57/§59 made RACE
+  // and LAPS solo-legal for a joined driver; TAG keeps its 2+ rule and STOP
+  // has no mode to end
   expect(entries[4].ready, 'solo driver may start DANCE').toBe(true);
-  expect(entries[0].ready, 'RACE needs 2+ drivers').toBe(false);
+  expect(entries[0].ready, '§57: a solo driver may start RACE').toBe(true);
+  expect(entries[5].ready, '§59: a solo driver may set LAPS').toBe(true);
+  expect(entries[1].ready, 'TAG needs 2+ drivers').toBe(false);
   expect(entries[2].ready, 'STOP needs a running mode').toBe(false);
 
   // the number key IS the activation — DANCE (key 5) fires it directly;
