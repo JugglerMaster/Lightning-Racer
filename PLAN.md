@@ -3797,7 +3797,7 @@ unchanged; patrol green at 0.48 s). Parity 17/17.
 
 ---
 
-## 50. Netcode rework: server-authoritative simulation `[ ]`
+## 50. Netcode rework: server-authoritative simulation `[x]`
 
 The root problem behind the §47/§49 scar family is authority ambiguity:
 two simulations (JS client, Python server) each own a piece of the truth —
