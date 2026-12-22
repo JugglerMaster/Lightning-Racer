@@ -485,13 +485,24 @@ function updateHud(hud, local, traffic, dt, remotes, netInfo) {
     for (const lbl of hud.mapLabels || []) lbl.setVisible(mapOn);
 
     if (info && info.kind === 'race') {
+      // §60: enrollment is opt-in — an online seat off the grid gets the
+      // join banner through stage + countdown (the countdown digit rides
+      // countText); the POS line only reads for seats actually in the race
+      const online = !!local.net;
+      const enrolled = online && sc.isRaceEnrolled ? sc.isRaceEnrolled(local) : false;
       const row = local.net && local.net.playerId && remotes
         ? remotes.row(local.net.playerId) : null;
       if (info.phase === 'stage') {
         hud.stageText
-          .setText('SLOT ' + ((local.stageIndex || 0) + 1) + ' — WAITING FOR GRID')
+          .setText(online && !enrolled
+            ? 'PRESS E TO JOIN — RACE STARTING'
+            : 'SLOT ' + ((local.stageIndex || 0) + 1) + ' — WAITING FOR GRID')
           .setVisible(true);
-      } else if (row) {
+      } else if (info.phase === 'countdown' && online && !enrolled) {
+        hud.stageText
+          .setText('PRESS E TO JOIN — RACE STARTING')
+          .setVisible(true);
+      } else if (row && enrolled) {
         const total = sc.raceTotal || row.pos || 1;
         // §59: the lap line honors the room's race total (scene.raceLaps,
         // cached from the wire) instead of a hard-coded 3

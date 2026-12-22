@@ -2603,21 +2603,12 @@ class Game:
             loc = self.sim_locals.get(player.slot)
             if loc is not None:
                 loc.player.startGrace = STAGE_PHASE_GRACE
-        # mid-race joiner (§6.3): auto-marked arrived and handed a free grid
-        # slot when one exists, so they simply flow into the running race
-        if self.mode == "race" and self.stage_slots:
-            used = set(self.stage_slots.values())
-            free = [i for i in range(len(self.course.grid)) if i not in used]
-            if free:
-                self.stage_slots[player_id] = free[0]
-                player.arrived = True
-                player.gate = 1
-                player.lap = 1
-                player.last_gate_at = time.monotonic()
-                # §19: their lap 1 runs from the join moment — a mid-race
-                # joiner chases the record on their own clock, and the server
-                # (not the client) is the only place that measures it
-                player.lap_at = time.monotonic()
+        # §60: mid-race joiners are NOT auto-enrolled — the race is opt-in.
+        # A joiner during racing free-roams: no grid slot, no laps, no vote on
+        # the §37 finish quorum, absent from the raceEnd results (welcome
+        # still carries the live mode state, so their HUD shows the race —
+        # they just aren't in it). During the stage/countdown window they
+        # press E like everyone else (handle_race_enter).
         return player
 
     def remove_player(self, player: Player):
@@ -2805,9 +2796,11 @@ class Game:
     # ------------------------------------------------------- modes (§6 of PLAN)
 
     def _racers(self):
-        """Players taking part in the current mode (stage-assigned, or all
-        joined players while a tag round runs — tag has no staging)."""
-        if self.stage_slots:
+        """Players taking part in the current mode. Tag has no staging — every
+        joined player takes part in the round. A race (§60) is opt-in: only
+        enrolled stage-slot members take part, so an EMPTY grid during a race
+        means nobody has pressed E yet — not 'everyone'."""
+        if self.mode == "race":
             return [p for p in self.joined_players() if p.id in self.stage_slots]
         return self.joined_players()
 
@@ -2912,14 +2905,17 @@ class Game:
         # able to stage a race nobody is in.
         if not racers:
             return
-        indices = random.sample(range(len(self.course.grid)), len(racers))
-        self.stage_slots = {p.id: indices[i] for i, p in enumerate(racers)}
+        # §60: nobody is conscripted. The race stages an EMPTY grid — drivers
+        # opt in by pressing E during the stage/countdown window
+        # (handle_race_enter). A stage deadline with zero enrollees aborts
+        # (_tick_stage), and the §37 quorum / standings / results scope to the
+        # enrollees through _racers(). Enrollees get _reset_race_fields when
+        # they enter; the phase reset on mode end covers the rest.
+        self.stage_slots = {}
         self.mode = "race"
         self.mode_phase = "stage"
         self.mode_at = now
         self.stage_deadline = now + STAGE_TIMEOUT
-        for p in racers:
-            self._reset_race_fields(p, now)
         # §38 static mirror: arm the phase-through window on every seat's sim
         # Local — the client arms the same STAGE_PHASE_GRACE in onNetMode, but
         # online the client phase is inert (§50), so without this a staging car
@@ -2933,7 +2929,11 @@ class Game:
         # §56: hand every racer the board + the #1 splits up front — the
         # widget shows the target through stage/countdown/racing
         await self.broadcast_msg(self.ta_info_payload())
-        await self.broadcast_msg({"t": "stage", "slots": self.stage_slot_payload()})
+        # §60: the slot list carries the phase too — a re-broadcast sent on a
+        # mid-countdown enrollment must not knock the client back to the stage
+        # readout (the countdown digit rides its own broadcast)
+        await self.broadcast_msg({"t": "stage", "slots": self.stage_slot_payload(),
+                                  "phase": self.mode_phase})
 
     async def _start_tag(self, now: float):
         racers = self.joined_players()
@@ -2968,7 +2968,7 @@ class Game:
         self.mode_at = now
         await self.broadcast_msg({"t": "mode", "mode": "dance", "phase": "racing"})
 
-    async def _end_mode(self, now: float):
+    async def _end_mode(self, now: float, reason: str = None):
         self.mode = None
         self.mode_phase = None
         self.stage_slots = {}
@@ -2993,7 +2993,12 @@ class Game:
         # onNetModeEnd's zeroing on the client). GO re-arms the short grace.
         for loc in self.sim_locals.values():
             loc.player.startGrace = 0.0
-        await self.broadcast_msg({"t": "modeEnd"})
+        payload = {"t": "modeEnd"}
+        # §60: a mode that ended before GO can carry a reason — the client
+        # pops it on every seat (the zero-enrollment abort reads it)
+        if reason:
+            payload["reason"] = reason
+        await self.broadcast_msg(payload)
 
     async def _restart_mode(self, now: float):
         if self.mode == "race":
@@ -3029,6 +3034,58 @@ class Game:
         elif action == "restart":
             if self.mode is not None:
                 await self._restart_mode(now)
+
+    async def handle_race_enter(self, player: Player, data):
+        """§60: {t:'race_enter'} — the seat opts into the staged race. The
+        race stages an empty grid (nobody is conscripted); pressing E during
+        the stage/countdown window takes the first free grid slot, resets the
+        seat's race fields and arms the phase-through grace on its sim Local
+        (the same grace add_player mirrors on a stage join). The answer comes
+        back to the requester as race_enter_ack; on success the stage slot
+        list is re-broadcast, which arms this seat's convoy driver and leaves
+        every other seat alone (the roster is small — a full re-send is
+        idempotent). Refusals: not staging, already started, already in,
+        grid full."""
+        if not player.joined or not isinstance(data, dict):
+            return
+
+        async def refuse(reason: str):
+            await self.send(player.ws, {
+                "t": "race_enter_ack", "ok": False, "reason": reason,
+            })
+
+        if self.mode != "race":
+            await refuse("RACE NOT STAGING")
+            return
+        if self.mode_phase not in ("stage", "countdown"):
+            await refuse("RACE ALREADY STARTED")
+            return
+        if player.id in self.stage_slots:
+            await refuse("ALREADY RACING")
+            return
+        used = set(self.stage_slots.values())
+        free = [i for i in range(len(self.course.grid)) if i not in used]
+        if not free:
+            await refuse("GRID FULL")
+            return
+        now = time.monotonic()
+        self.stage_slots[player.id] = free[0]
+        self._reset_race_fields(player, now)
+        # §38 static mirror: the enrollee joins the phase-through window like
+        # everyone staged — without the grace a convoy car pins against the
+        # first static it crosses on the walk to the grid
+        loc = self.sim_locals.get(player.slot)
+        if loc is not None:
+            loc.player.startGrace = STAGE_PHASE_GRACE
+        await self.send(player.ws, {
+            "t": "race_enter_ack", "ok": True, "slot": free[0],
+        })
+        # the slot list re-broadcast arms the new seat's convoy (client
+        # onNetStage arms per-seat off the id list); phase rides along so a
+        # mid-countdown enrollment doesn't knock the readout back
+        await self.broadcast_msg({"t": "stage",
+                                  "slots": self.stage_slot_payload(),
+                                  "phase": self.mode_phase})
 
     async def handle_aidev(self, player: Player, data):
         """Dev-only probe hook (--dev): fast-forward the AI errand state
@@ -3557,6 +3614,15 @@ class Game:
             await self._tick_tag(now)
 
     async def _tick_stage(self, now: float):
+        # §60: an empty grid means nobody has pressed E yet. The window stays
+        # open until the deadline (a driver may still enroll), but at the
+        # deadline the race never had a driver — abort instead of counting
+        # down an empty grid (the pending==0 check below would trivially
+        # fire with nobody enrolled)
+        if not self.stage_slots:
+            if now >= self.stage_deadline:
+                await self._end_mode(now, reason="NO DRIVERS JOINED")
+            return
         racers = self._racers()
         pending = 0
         for p in racers:
@@ -5901,6 +5967,8 @@ async def websocket_handler(request):
                         await game.handle_input(player, data)
                     elif kind == "mode":
                         await game.handle_mode(player, data)
+                    elif kind == "race_enter":
+                        await game.handle_race_enter(player, data)
                     elif kind == "aidev":
                         await game.handle_aidev(player, data)
                     elif kind == "admin_login":

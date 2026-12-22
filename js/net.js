@@ -272,6 +272,12 @@ const DustNet = (() => {
           if (net.joined) emit('raceEnd', msg);
           break;
         }
+        // §60 race entry: the server's answer to a race_enter — ok carries
+        // the grid slot, a refusal carries a reason for the seat's popup
+        case 'race_enter_ack': {
+          if (net.joined) emit('race_enter_ack', msg);
+          break;
+        }
         // §19 best-lap record: a lap just beat the room's record for this
         // car — every tab hears the same server number
         case 'bestlap': {
@@ -556,6 +562,15 @@ const DustNet = (() => {
       return true;
     }
 
+    // §60 race entry: ask for a grid slot in the staged race — the seat is
+    // only enrolled if the server answers race_enter_ack ok (stage +
+    // countdown window only; the server refuses outside it)
+    function sendRaceEnter() {
+      if (!net.joined || !net.ws || net.ws.readyState !== WebSocket.OPEN) return false;
+      net.ws.send(JSON.stringify({ t: 'race_enter' }));
+      return true;
+    }
+
     function emitOfflineMode() {
       emit('offline-mode', {});
     }
@@ -568,6 +583,7 @@ const DustNet = (() => {
       reset,
       sendInput,
       sendMode,
+      sendRaceEnter,
       sendRaw,
       setCar,
       setScheme,

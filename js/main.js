@@ -1079,6 +1079,59 @@ function handleServicePress(scene, local) {
   if (note && scene.showPopup) scene.showPopup(note, local.seat);
 }
 
+// §60 race entry: during the stage/countdown window an online seat that isn't
+// on the staged grid presses E to take a slot. Returns true when the seat is
+// in the join window (prompt set, request possibly sent) so the caller can
+// stop; false leaves its normal flow alone. Called from the shared per-seat
+// substep loop right after handleServicePress — online seats never reach
+// handleInteractions (the server's sim owns interactions since §50), so the
+// join window is polled there instead. The helper carries its own service
+// priority: E inside a pump / shop / burger radius belongs to the service (the
+// seat drives off before it can join), while the fountain plaza is NOT an
+// exclusion — E is a dead key there (§17, the menu rides number keys), so the
+// marshal who fired RACE presses E right where they stand, like everyone else.
+// The request rides the interact HOLD's rising edge (one hold = one
+// race_enter); the server's ack arms the convoy via the stage re-broadcast.
+// Out-of-fuel tow keeps E too, so joining is suppressed while the tow is
+// callable. Offline seats never join (§60: a local game keeps the convoy) —
+// the joined guard makes the helper inert there.
+function raceJoinPrompt(scene, local, hud, interact) {
+  const info = scene.modeInfo;
+  const inWindow = !!(local.net && local.net.joined && info && info.kind === 'race'
+    && (info.phase === 'stage' || info.phase === 'countdown')
+    && !scene.isRaceEnrolled(local)
+    && !(INTERACT.gas && local.roster[local.current].fuel <= 0
+        && (local.player.speed || 0) < 10));
+  if (!inWindow) {
+    local.raceEnterLatch = false;
+    return false;
+  }
+  // service priority: E at the pump / shop / counter is the service's —
+  // joining waits until the seat drives off (the server re-checks its own
+  // room state on arrival; this keeps E honest client-side)
+  const px = local.player.container.x;
+  const py = local.player.container.y;
+  for (const key of ['gas', 'mechanic', 'burger']) {
+    const s = INTERACT[key];
+    if (s && Math.hypot(px - s.x, py - s.y) < s.r) {
+      local.raceEnterLatch = false;
+      return false;
+    }
+  }
+  if (interact) {
+    if (!local.raceEnterLatch) {
+      local.raceEnterLatch = true;
+      local.net.sendRaceEnter();
+    }
+    hud.prompt = 'JOINING THE RACE...';
+  } else {
+    local.raceEnterLatch = false;
+    const binds = DustKeys.bindsFor(local.seat);
+    hud.prompt = 'PRESS ' + prettyKeyName(binds.interact.code) + ' TO JOIN THE RACE';
+  }
+  return true;
+}
+
 function handleInteractions(scene, local, dt) {
   const player = local.player;
   const inp = local.input;
@@ -1806,7 +1859,7 @@ class DustValleyScene extends Phaser.Scene {
       net.on('tagged', (msg) => this.onNetTagged(msg));
       net.on('raceEnd', (msg) => this.onNetRaceEnd(msg));
       net.on('bestlap', (msg) => this.onNetBestlap(msg));
-      net.on('modeEnd', () => this.onNetModeEnd());
+      net.on('modeEnd', (msg) => this.onNetModeEnd(msg));
       net.on('laps', (msg) => this.onNetLaps(msg));
       // §56: the board messages are room-wide — seat 0's connection is
       // canonical for the shared scene state (same rule as mode/stage)
@@ -1819,6 +1872,9 @@ class DustValleyScene extends Phaser.Scene {
     net.on('ta_run', (msg) => this.onNetTaRun(seat, msg));
     net.on('ta_split', (msg) => this.onNetTaSplit(seat, msg));
     net.on('ta_finish', (msg) => this.onNetTaFinish(seat, msg));
+    // §60: the enrollment answer rides the asker's own connection too —
+    // either seat may press E, so both connections carry the handler
+    net.on('race_enter_ack', (msg) => this.onNetRaceEnterAck(seat, msg));
     net.on('offline', () => this.onNetOffline(seat));
     if (seat === 0) net.on('offline-mode', () => this.enterOfflineMode());
     // admin channel (§16): the marshal dock handles admin_ack/admin_error/
@@ -1940,7 +1996,11 @@ class DustValleyScene extends Phaser.Scene {
   }
 
   onNetStage(msg) {
-    this.modeInfo = { kind: 'race', phase: 'stage' };
+    // §60: the slot list can be re-broadcast mid-countdown when a seat
+    // enrolls — the phase rides along so the readout doesn't knock back to
+    // the stage line (the countdown digit keeps its own broadcast)
+    const phase = msg && msg.phase === 'countdown' ? 'countdown' : 'stage';
+    this.modeInfo = { kind: 'race', phase };
     this.raceSlots = (Array.isArray(msg && msg.slots) ? msg.slots : [])
       .filter((s) => s && typeof s.id === 'string')
       .map((s) => ({
@@ -1950,7 +2010,7 @@ class DustValleyScene extends Phaser.Scene {
         heading: Number.isFinite(Number(s.heading)) ? Number(s.heading) : 0,
       }));
     this.raceTotal = this.raceSlots.length;
-    this.countdown = null;
+    this.countdown = phase === 'countdown' ? this.countdown : null;
     this.goFlash = 0;
     this.raceResults = null;
     for (const local of this.locals) local.raceTrack = null;
@@ -1958,6 +2018,29 @@ class DustValleyScene extends Phaser.Scene {
     for (const local of this.locals) this.armStaging(local);
     this.updateGateFx();
     if (window.DustAudio) DustAudio.blip(440, { level: 0.2, duration: 0.15 });
+  }
+
+  // §60: is this seat on the staged grid? Enrollment is opt-in and the slot
+  // list is the server's roster — raceSlots survives GO (onNetGo disarms
+  // staging but keeps the roster), so this also answers "in the race" for
+  // the HUD's POS line. Offline seats have no playerId: never enrolled.
+  isRaceEnrolled(local) {
+    const id = local && local.net && local.net.playerId;
+    if (!id) return false;
+    return (this.raceSlots || []).some((s) => s && s.id === id);
+  }
+
+  // §60: the server's answer to this seat's race_enter. A refusal pops the
+  // reason (not staging / already started / grid full); success needs no
+  // action here — the stage re-broadcast that follows arms the convoy.
+  onNetRaceEnterAck(seat, msg) {
+    if (!msg || !msg.ok) {
+      const reason = String((msg && msg.reason) || 'CANNOT JOIN');
+      if (this.showPopup) this.showPopup(reason, seat);
+      if (window.DustAudio) DustAudio.blip(300, { level: 0.2, duration: 0.15 });
+      return;
+    }
+    if (window.DustAudio) DustAudio.blip(740, { level: 0.25, duration: 0.12 });
   }
 
   onNetCountdown(msg) {
@@ -2109,7 +2192,7 @@ class DustValleyScene extends Phaser.Scene {
     if (window.DustAudio) DustAudio.blip(784, { level: 0.3, duration: 0.4 });
   }
 
-  onNetModeEnd() {
+  onNetModeEnd(msg) {
     this.modeInfo = null;
     this.tagIt = null;
     this.raceSlots = null;
@@ -2129,6 +2212,12 @@ class DustValleyScene extends Phaser.Scene {
     }
     renderRaceResults(this);
     this.updateGateFx();
+    // §60: a mode that ended before GO can carry a reason — the zero-
+    // enrollment abort ("NO DRIVERS JOINED") pops on every seat
+    const reason = msg && typeof msg.reason === 'string' ? msg.reason : null;
+    if (reason && this.showPopup) {
+      for (const local of this.locals) this.showPopup(reason, local.seat);
+    }
     // §14: the party's over — fade the disco loop out (strobe and roof lamps
     // follow modeInfo on the next frame)
     if (window.DustAudio) DustAudio.stopMusic();
@@ -2144,6 +2233,15 @@ class DustValleyScene extends Phaser.Scene {
     local.stageIndex = slot ? (this.raceSlots || []).indexOf(slot) : 0;
     local.stageStuck = 0;
     local.player.ghost = false;
+    // §60: a seat that isn't on the grid must not keep a stale convoy fold —
+    // sendInput replaces the player's pedals with aiCmd whenever it exists,
+    // so a de-enrolled seat (mid-race RESTART) would sit frozen on its old
+    // parked command until it presses E again
+    if (!slot) {
+      local.aiCmd = null;
+      local.ai = null;
+      local.aiFull = false;
+    }
   }
 
   disarmStaging(local) {
@@ -3620,6 +3718,16 @@ class DustValleyScene extends Phaser.Scene {
         // online and offline alike — before the staging/autopilot branch so a
         // request made during stage/countdown queues and waits for GO
         handleServicePress(this, local);
+        // §60 race entry: online seats never reach handleInteractions (the
+        // server's sim owns interactions since §50), so the join window is
+        // polled here too — the helper's own service-priority check keeps E at
+        // the pump / shop / burger, and the joined guard leaves offline seats
+        // alone (a local game keeps the convoy)
+        if (local.net && local.net.joined && local.input) {
+          raceJoinPrompt(this, local, this.huds[local.seat],
+            local.input.down('interact') || local.input.down('interactAlt')
+            || !!(local.aiCmd && local.aiCmd.interact));
+        }
         // Offline seats never join (§50), so local.net exists but is not
         // joined — the guard must test joined or offline free-roam loses
         // its physics entirely (collision probes caught this)
