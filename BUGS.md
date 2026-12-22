@@ -650,8 +650,8 @@ Running list of known bugs and fix notes. Add new items at the top.
 - **Marshal-ping triage queue** — the 2026-12-17 batch of 12 user-reported
   pings. The ring is RAM-only (bounded per room) and the :8000 restart
   wiped the live records, so this list is the surviving copy; triage from
-  the top (the batch is fully triaged except the id-lost ping, which needs
-  a re-ping before it can be triaged):
+  the top (the batch is fully triaged and now closed — the one id-lost ping
+  was dropped 2026-12-22 by user decision, no re-ping wanted):
   - **fixed** ping-f3b6bb — fountain menu missing (three parts: online seats
     never got the strip rendered, the server's fountain dispatch branched on
     the pre-flip action vocabulary, and `sim_scene.modeInfo` was never synced
@@ -757,8 +757,10 @@ Running list of known bugs and fix notes. Add new items at the top.
     x, and the halo's bottom row measured off the baked pixels lands within
     3 px of the roofline — verified red at sink 0, green at 8. Details in
     the AGENT_NOTES claim row)
-  - **open** (id lost in the restart wipe) — one earlier ping from the same
-    batch; needs a re-ping to triage
+  - **dropped** (id lost in the restart wipe) — one earlier ping from the
+    same batch; user decision 2026-12-22: no re-ping wanted, entry closed
+    without triage (the ring record was already gone in the wipe, so there
+    was nothing live to delete)
   - **fixed** ping-34cafd — AI stuck / cars hitting each other (the
     fuel-out pileup entry above, now in Fixed): the busy-hold queue had
     no spacing rule, the release fired 128 px short of the mouth, and the
