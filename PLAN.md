@@ -4169,7 +4169,7 @@ debug-mcp-probe:662 contention flake that is 12/12 green standalone.
 
 ---
 
-## 54. One-touch service — a button sends the AI to the shop `[~]`
+## 54. One-touch service — a button sends the AI to the shop `[x]`
 
 **Motivation (user ask 2026-12-18):** a kid presses one button and the AI
 drives their car to the shop and fills the tank. Two halves: **(a)** the

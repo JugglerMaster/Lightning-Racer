@@ -1,9 +1,11 @@
 # MCP-DEBUG-PLAN.md — live race debug + incident reporting (proposal)
 
-Status: **in progress** — §50 steps 1–7 shipped; `race_debug.py`, the
-`/api/debug/*` routes and the server-side record hooks have landed and
-smoke-tested on a scratch port. The CLI, the MCP adapter, the marshal ping and
-the :8256 probe are next.
+Status: **done** — all steps shipped: `race_debug.py` + the `/api/debug/*`
+routes and record hooks (§50 steps 1-7), `diagnose`/`dry_run`/guarded `act`,
+incident capture + redaction + report drafts, the marshal ping surface
+(dock `PING SPOT`, pings ring, native spot watch, `GET /api/debug/pings` /
+`ping-evidence`, `file_local_report`), `tools/dvctl.mjs` + the `dvdebug` MCP
+adapter, and the :8256 probe (PLAN.md §51, commit f410b8a).
 Owner: opencode (Qwen4-35B-A3B) — the AGENT_NOTES.md claim table tracks this.
 
 ## Goal
