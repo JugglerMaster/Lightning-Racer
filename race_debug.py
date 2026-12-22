@@ -1267,8 +1267,12 @@ async def _act_control_mode(game, command, dry_run):
     if mode not in ("race", "tag", "dance"):
         return {"ok": False, "error": "start needs mode race|tag|dance"}
     racers = game.joined_players()
-    if mode != "dance" and len(racers) < 2:
-        return {"ok": False, "error": f"{mode} needs 2+ players",
+    # §57: race starts solo — one driver is enough (the same tag-only rule as
+    # the admin dock handler in server.py); only tag keeps the 2+ requirement.
+    # A race start with zero joined players is a no-op downstream (_start_race
+    # refuses an empty room), mirroring the dock.
+    if mode == "tag" and len(racers) < 2:
+        return {"ok": False, "error": "tag needs 2+ players",
                 "joined": len(racers)}
     if game.mode is not None:
         await game._end_mode(now)
