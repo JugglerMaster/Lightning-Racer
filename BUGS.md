@@ -4,6 +4,24 @@ Running list of known bugs and fix notes. Add new items at the top.
 
 ## Fixed
 
+- **"Two players on one PC: missing mini map + seat order by first key
+  press"** (reported in play 2026-12-18 via marshal ping ping-97c22e; closed
+  2026-12-22 — superseded by §55 + user decision, no code change): three
+  items, all resolved. **(1) mini map** — intentional, not a regression:
+  split-screen HUDs go compact and the map only draws when not compact ("no
+  room for it in split-screen", `js/hud.js:585` / `js/main.js:2271`); a
+  design call, no action taken. **(2) seat order** — first-press-wins no
+  longer exists: §55 (commit f410b8a, user decision 2026-12-18) removed
+  press-to-claim entirely; each seat declares its input device at login
+  (join-overlay INPUT DEVICE toggle — KEYBOARD default, GAMEPAD optional)
+  and a pad drives only its assigned seat (the CONTROLS GAMEPAD ASSIGNMENT
+  row), so no stray press can take a seat. **(3) persist the player→seat
+  order** — decided against by that same decision: §55 made the wiring
+  session-only by design ("nothing about pairing survives a reload"; the
+  per-seat button table keeps persisting as §29 built it); the user
+  confirmed the close on 2026-12-22. Evidence:
+  `reports/20261218-inc-20261218-202932-144619.md` + its addendum.
+
 - **"Move car 4,5,6 to the right and handle the road under"** (marshal ping
   ping-62e032, 2026-12-18 batch, layout request; fixed 2026-12-21): the user
   pointed at car 4 (Ridge) — parked at x 1345, y 1584, half-on the mechanic
@@ -607,25 +625,8 @@ Running list of known bugs and fix notes. Add new items at the top.
     readings: (a) he wants the showroom cars knockable/destructible rather than
     solid, (b) he's trying to hit the other player's car, (c) seat-0 input not
     registering — cross-ref the first-press-wins seat-order bug above
-    (ping-97c22e). The watch ring shows no AI cars near him, so it's not
-    traffic.
-
-- **Two players on one PC: missing mini map + seat order by first key press**
-  (reported in play 2026-12-18 via marshal ping ping-97c22e; evidence:
-  `reports/20261218-inc-20261218-202932-144619.md` + its addendum).
-  Client-side UI/input, not physics — the capture-time auto-diagnosis
-  ("sand_speed_cap") was just Dad's car parked on sand at 0 px/s. Two
-  observations + one request: **(1)** split-screen has no mini map for either
-  seat — the map draws only when the HUD is not compact (`js/hud.js:585`) and
-  every seat's HUD goes compact once a second local seat exists
-  (`js/main.js:2271`, `js/hud.js:80`); the comment calls it intentional ("no
-  room for it in split-screen"), so the fix is a design call, not a regression.
-  **(2)** seat order is first-press-wins — gamepads claim seats press-to-claim
-  (`js/gamepad.js:21-23`, `claim()` :116-130) with no persistence, so whoever
-  presses first is "PLAYER 1" every session (and `claim()` only skips seats
-  taken by other pads, not ones the keyboard/touch drives). **(3)** request:
-  persist the player→seat order in the browser (precedents: `dv_local_players`
-  `js/net.js:24-42`, `dv_course`, per-seat keybinds).
+    (ping-97c22e — superseded by §55, entry closed 2026-12-22). The watch
+    ring shows no AI cars near him, so it's not traffic.
 
 - **Driving view judders; worse since the §50 server-authoritative rewrite**
   (reported in play 2026-12-17): the user sees a jittery screen while driving
