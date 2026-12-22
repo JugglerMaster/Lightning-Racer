@@ -4850,7 +4850,7 @@ before a race starts.
 
 ---
 
-## 60. Race entry — press E to join, nobody is conscripted `[~]`
+## 60. Race entry — press E to join, nobody is conscripted `[x]`
 
 User ask (2026-12-21, after the ping-5033db "Race mode still has lots of
 circling for players" triage): race mode must not force players to the start.
@@ -4979,6 +4979,170 @@ check-parity.mjs are not touched.
    `js/hud.js` (banner text).
 3. Probe + commit pattern as §56-§59: feature commit → docs commit → push.
    Server-side lands on the next :8000 restart; client after a hard refresh.
+
+---
+
+## 61. AI routing redesign — drive the road, not the nodes `[ ]`
+
+User ask (2026-12-22, after the course #2 design discussion): "Let's redesign
+the routing. I want it dynamic based on the road and handle the jump… Since
+it's driving towards the corners of the map, it will frequently drive on the
+dirt and go slow and gradually get back on the road. If we simply have it try
+to drive on the road instead, it would get back on track faster. I want the
+nodes on the corner re-thought." Agreed process (2026-12-22): **measure
+first, then spec**; jump policy = **always commit**. This spec is the
+prerequisite for course #2 (§62: figure-8 map, per-course spawn layer,
+NASCAR pits) — the derived route and local lane frame are what make
+non-rectangular loop topologies and angled bands possible at all.
+
+### Measurement first (2026-12-22)
+
+New headless probe, `tools/corner-measure.py` (no server/browser/player; steps
+the real `server.Game.update_ai` — the same tick the live room runs — and
+attributes every dirt exit to the mechanisms live at the exit tick). Isolation
+mode: fuel topped, damage zeroed, all four cars at full cruise. Baseline
+(600 s, dust-valley, 63 laps; the numbers below are the durable record —
+re-run the tool for a fresh dump):
+
+- **228 dirt exits = 3.62/lap.** Per car: a0 3.74/lap (10.4% of the run
+  off-road, 20.7% in adhesion merge crawl), a2 5.20, a3 3.94, a1 1.23 —
+  exits scale with speed.
+- **88.2% of exits happen at the four map corners** (BL 60 / TL 58 / BR 57 /
+  TR 53, evenly split). Mean heading error at exit 0.65-0.74 rad (37-42°);
+  80% leave from the ring's OUTSIDE edge — understeer overshoot, not drift.
+- **The corner brake never fires: 0/228 exits.** The brake is gated on
+  `ai["cruise"] > AI_CORNER_SPEED` (330 px/s, server.py:4329) but the roster
+  cruises at 184-280. All 199 exits inside the brake zone were ineligible —
+  and even if it fired, its target interpolates cruise→330, a no-op below
+  330. Cars enter every corner at ~full cruise (exit/cruise p50 = 1.00,
+  200/228 exits ≥ 0.90).
+- **The frame-flip hypothesis is dead**: the nearest-band frame switch
+  coincides with 2.2% of exits. Avoidance bulge: 11% of exits, 9.3% of dirt
+  time. (Both measured, not assumed — this is why we measured.)
+- Recovery is individually fast (1.5-1.8 s per exit) but relentless: at
+  3.6 exits/lap the fastest car spends a fifth of its run inside the
+  ≤170 px/s adhesion crawl. That is the visible "gradually get back on the
+  road".
+
+Root-cause chain: no brake for this roster → full-speed corner entry → 1.9
+rad/s turn rate can't rotate in time → 40° heading error → plow off the
+outside edge → adhesion crawl → repeat. Prevention beats recovery, exactly as
+the user's instinct said — but the fix is curvature-aware speed control plus
+road-following pursuit, not a faster recovery.
+
+### Current state (verified against the code)
+
+- Patrol is pure pursuit on sparse hand-placed loop nodes: steer at
+  `waypoints[wp]`, switch within 60 px (server.py:4309-4320). Dust Valley's
+  loop is 9 nodes on a 3200×2400 map; the four corners carry the whole of
+  corner handling.
+- Corner braking (server.py:4327-4339) is gated on cruise > 330 and targets
+  330 — dead for the current roster (measured above).
+- Lane following measures the lateral offset in the frame of the NEAREST ring
+  band (`_ring_frame`, server.py:4411-4424) — a global ring frame, not local
+  to the road being driven.
+- Road adhesion (server.py:4341-4397, 4595-4605) is the recovery backstop:
+  sticky latch, 140 px loop-lookahead merge aim, AI_ADHERE_SPEED cap, strict
+  release (lat < 18, align < 0.55, on-road).
+- Client mirrors: js/roadgraph.js (`RoadGraph.compile`), js/trafficbrain.js
+  (TRAF_CORNER_* patrol), js/cars.js (`updateTraffic`, TRAF_ADHERE_SPEED).
+  Parity: tools/check-parity.mjs compares effective geometry.
+- Jumps: the course file carries a `ramps` layer — point entities
+  (x, y, angle), §6.4 corner-jump ramp physics (launch cooldown + rampFly
+  flight), parsed server-side (server.py:802-812) and client-side. Nothing
+  routes to them; they are obstacles the AI happens to roll over.
+
+### Design
+
+**1. The route IS the road — a dense centerline derived at compile time.**
+Both parsers (the server's course compile, `_course_ldtk` → `Course`, and
+js/roadgraph.js `RoadGraph.compile`) derive an ordered route polyline from
+the ring bands' centerlines: walk each band's centerline in the traffic
+direction, sample every S px, keep band-end vertices (corners), order the
+bands into the cycle. The route is derived, never stored — the course file
+format is unchanged and parity is automatic (both sides derive from the same
+band list).
+
+**2. Pure pursuit with speed-scaled lookahead.** Patrol steers at the route
+point L(v) = L0 + k·v px ahead of the car's projection (defaults L0 = 40 px,
+k = 0.35 s — tuned via corner-measure). Lookahead grows with speed → smooth
+arcs through corners instead of chords; shrinks at low speed → tight control.
+Node-to-node chord steering is gone.
+
+**3. Curvature speed profile replaces the dead brake gate.** At compile time
+each route sample carries its curvature κ (heading change per px). Per tick,
+the car's speed cap is min(cruise, margin·ω/κ) — ω the AI's turn rate
+(1.9 rad/s; margin default 0.9). Brake where the road bends, proportional to
+the bend, per car — no absolute-330 gate, no binary sharp-node brake. The
+existing brake-zone easing shape is kept (the cap eases over the remaining
+brake distance) so deceleration stays gradual.
+
+**4. Local lane frame.** The lane offset / lane-keeper measures against the
+nearest ROUTE segment (local right frame), not the nearest global band. Kills
+the corner frame-flip class outright (minor today — 2.2% — but it is the
+prerequisite for figure-8/theta topologies and angled bands) and makes lane
+following valid on any loop shape.
+
+**5. Jumps: commit segments.** A ramp pad within the approach corridor of a
+route segment marks that segment a commit segment: the AI maintains ≥ the
+§6.4 launch speed through the approach (never brakes inside it), launches,
+and the existing rampFly physics plays out — the adhesion backstop covers the
+landing. Always-commit (user decision 2026-12-22): the AI never routes around
+a ramp and never brakes for one. Compile-time validation: the landing point
+must sit on-route and be reachable at cruise (unlandable pads fail loudly at
+compile, same style as the graph validator). Player cars are untouched —
+§6.4 physics already handles players.
+
+**6. The graph keeps its real jobs.** Single-cycle validation, service
+anchors + errand BFS (`route_from_name`), spawn attachments, gate order and
+the no-pass/merge windows are unchanged. Service errands ride the route for
+their ring leg; driveways stay spur edges. Adhesion stays exactly as-is —
+cannon knocks, spin-outs and gusts still need a recovery backstop; it just
+stops being routine.
+
+**7. Corner nodes, re-thought.** The measured data says the nodes were never
+the root cause — the dead brake gate and the missing curvature control were.
+They leave the steering path (the route replaces them) but stay in the graph
+as service/errand/spawn anchors, and the no-pass corner radius keeps keying
+off them (lane decisions, not speed). "Driving towards the corners" stops
+being a dirt event: the speed profile slows the car where the road bends and
+the pursuit arc follows the bend.
+
+### Open questions (defaults recommended)
+
+- **Sample spacing S?** Default 120 px (corners carry vertices regardless).
+- **Lookahead law?** Default L = 40 + 0.35·v px (tuned via corner-measure).
+- **Curvature margin?** Default 0.9·ω/κ.
+- **Commit-segment approach corridor width?** Default: band half-width +
+  40 px.
+- **AI_CORNER_* constants?** Default: the brake gate/target goes;
+  AI_CORNER_HOLD_DIST / AI_NO_PASS_CORNER stay (lane decisions — working as
+  measured). Client TRAF_CORNER_* mirrors move with them.
+
+### Test plan
+
+- **corner-measure before/after (the instrument built for this):** baseline
+  numbers above; targets after: exits ≤ 1.0/lap, off-road time ≤ 2% per car,
+  adhesion-crawl share ≤ 5%, heading error at any exit < 0.3 rad. Re-run at
+  600 s isolation + a --live pass.
+- **sim-ai all four scenarios green** (patrol/damaged/convoy/fuelout) —
+  errand/queue/merge behaviour must not regress.
+- **check-parity** with the route dump added (the route is effective geometry
+  — client and server samples must match exactly).
+- **RED/GREEN:** before, 3.62 exits/lap with 0% brake eligibility; after, the
+  curvature profile demonstrably caps corner speed (corner-measure exit-speed
+  ratio distribution shifts down at the four corners).
+
+### Rollout
+
+1. `server.py`: route derivation in the course compile; `update_ai`
+   pursuit/speed-profile/local-frame/commit segments; ramp commit-segment
+   marking. `_graph_validate` untouched.
+2. `js/roadgraph.js` + `js/trafficbrain.js` + `js/cars.js` mirrors;
+   `tools/check-parity.mjs` route dump.
+3. `tools/corner-measure.py` re-run (baseline recorded above), sim-ai suite,
+   parity gate. Headless-only verification — no new probe port; live-room
+   confirmation on the user's next :8000 restart.
 
 ---
 
