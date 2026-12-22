@@ -4850,6 +4850,138 @@ before a race starts.
 
 ---
 
+## 60. Race entry — press E to join, nobody is conscripted `[~]`
+
+User ask (2026-12-21, after the ping-5033db "Race mode still has lots of
+circling for players" triage): race mode must not force players to the start.
+They press **E** to join before the race starts, and the win conditions take
+into account only the players in the active race.
+
+### Current state (verified against the code)
+
+- `_start_race` (server.py:2907) conscripts **every joined player**: a random
+  grid slot each (`stage_slots`), phase `stage`, STAGE_TIMEOUT 20 s.
+- Every seat gets a convoy driver: the `{"t":"stage","slots":...}` broadcast
+  (server.py:2936) arms `local.stageTarget` for every seat (js/main.js:2143)
+  and the point-to-point convoy driver (js/main.js:737-796) walks each car to
+  the grid — the player's pedals are replaced (§50 input generator).
+- A mid-race joiner (§6.3, server.py:2606-2620) is **auto-enrolled**: handed a
+  free grid slot, `arrived=True` — they flow into the running race unprompted.
+- `_racers()` (server.py:2807-2812) already scopes everything that matters —
+  the §37 finish quorum (server.py:3693-3696, `needed = max(1, min(3,
+  len(racers) - 1))`), live standings and the `raceEnd` results — to
+  `stage_slots` members during a race. The win-condition plumbing is already
+  enrollment-shaped; what's wrong is that enrollment is compulsory.
+- **E** is service-only today (refuel / eat / repair, js/main.js:1090-1260);
+  no join wire message exists.
+
+### Design
+
+**1. Enrollment, not conscription.** `_start_race` starts with
+`stage_slots = {}` — the mode/phase broadcast, the §56 TA board hand-off and
+the stage deadline are unchanged. Nobody holds a slot until they ask.
+Unenrolled seats get no `stageTarget`: they free-roam on their own pedals,
+exactly like the pre-race town.
+
+**2. E to join — stage + countdown window only.** A new client→server message
+`{"t":"race_enter"}`. The client sends it when the mode is race, the phase is
+`stage`/`countdown`, the seat is unenrolled, and E isn't being consumed by a
+service interaction (pump / burger / mechanic keep priority — E at the gas
+station still refuels). It rides the existing `interact` action, so
+keyboard / touch / gamepad all work with **no new keybind** (§59's no-new-
+keybind philosophy).
+
+Server handler (`race_enter`):
+
+- not racing / phase outside stage+countdown → refusal ack with the reason
+  (`RACE NOT STAGING` / `RACE ALREADY STARTED`);
+- grid full → refusal (`GRID FULL`);
+- otherwise: first free slot (the same free scan as the §6.3 block),
+  `_reset_race_fields`, `arrived=False`, `STAGE_PHASE_GRACE` armed on that
+  seat's sim Local (the add_player:2602-2605 mirror), ack
+  `{"t":"race_enter_ack","ok":true,"slot":n}`, and the `{"t":"stage","slots":...}`
+  broadcast re-sent — the existing `onNetStage` handler arms the new seat's
+  convoy driver and leaves everyone else alone (idempotent full re-broadcast;
+  the roster is small).
+
+**3. A stage deadline with zero enrollees aborts the race.** `_tick_stage`
+(server.py:3559-3576) counts pending arrivals among `_racers()` — with an
+empty grid that count is trivially 0 and `pending == 0` would fire the
+countdown with nobody on it. New rule: at STAGE_TIMEOUT, empty `stage_slots`
+→ `_end_mode` + a `NO DRIVERS JOINED` broadcast; non-empty → countdown as
+today (the arrival check is enrollment-scoped through `_racers()` already).
+Enrolling mid-countdown stays allowed — the window is "before the race
+starts" and GO closes it. Solo (§57) still works: one enrollee is a race;
+zero is an abort, consistent with §57's "the race needs its own driver".
+
+**4. Win conditions count the active race only.** `_racers()` already filters
+by `stage_slots`, so the quorum, standings and results scope to enrollees
+automatically. The real change is removing auto-enrollment:
+
+- the §6.3 mid-race auto-slot block (server.py:2606-2620) comes out — a
+  late joiner during `racing` free-roams: no slot, no laps, no quorum vote,
+  absent from `raceEnd`. (Welcome still carries the mode state, so their HUD
+  shows a live race — they just aren't in it.)
+- disconnects unchanged: `remove_player` pops `stage_slots` and the quorum
+  recomputes live (§37 behavior preserved).
+
+**5. Client UX.** During stage/countdown, unenrolled → a HUD banner
+"RACE STARTING — PRESS E TO JOIN" with the countdown digit (the §37 standings
+roster's pooled-Text treatment); enrolled → the banner confirms ("YOU'RE IN")
+and the convoy engages via the stage re-broadcast. The results screen needs no
+change — `raceEnd` results are already enrollment-scoped.
+
+**6. Untouched.** Tag (no staging) and dance (no staging) — `_start_tag` /
+`_start_dance` clear `stage_slots` and never read enrollment. The offline sim
+keeps the convoy (a local game has no room to opt out of; this is an online-
+room feature). §56 TA runs arm per-enrolled-racer at GO — code unchanged,
+scope narrowed by enrollment. **Parity untouched**: enrollment is room
+bookkeeping plus a wire message, no physics — tools/sim.py and
+check-parity.mjs are not touched.
+
+### Open questions (defaults recommended)
+
+- **Does START auto-enroll the initiator?** Default **no** — pure E-enrollment;
+  whoever fires the start presses E like everyone else. (Alternative:
+  auto-enroll the seat that fired it — kinder for solo play, but it muddies
+  "the race needs its own driver".)
+- **Enrolling during countdown?** Default **yes** — the window covers
+  stage + countdown.
+- **Re-enrollment after a disconnect/rejoin inside the same race?** Default
+  **yes** — a new joiner presses E within the window like anyone else.
+
+### Test plan
+
+- **tests/race-enter-probe.spec.js (new — dedicated :8273):** two tabs join;
+  the marshal starts the race. Seat B does not enroll → stays put (no
+  `stageTarget`, its position moves only under its own inputs) while seat A's
+  convoy walks to the grid; seat B presses E (virtual interact) → ack, slot
+  assigned, convoy engages, the `stage` re-broadcast observed. Zero-enrollment
+  race → the stage deadline aborts with `NO DRIVERS JOINED` (mode ends, no
+  countdown broadcast). Mid-race joiner → roams, absent from the `raceEnd`
+  results, and the §37 bar doesn't move (two enrollees + one roamer end on the
+  second finisher). E at the pump during the window still refuels (service
+  priority).
+- **RED/GREEN:** before, every joiner is conscripted (stageTarget armed at
+  stage, mid-race joiners auto-slotted); after, enrollment is opt-in and the
+  quorum/results see enrollees only.
+- **Gates:** `node --check` on touched js, `py_compile` on server.py; parity +
+  roadlines golden untouched (no geometry/sim edits); full suite deferred
+  while the user plays.
+
+### Rollout
+
+1. `server.py`: the `race_enter` message case + handler, `_start_race`'s
+   empty-grid start, `_tick_stage`'s zero-enrollment abort, the §6.3 block
+   removal, the ack + stage re-broadcast.
+2. `js/net.js` (the `race_enter_ack` case), `js/main.js` (the enrollment
+   branch on the interact path + banner + `stageTarget` from the re-broadcast),
+   `js/hud.js` (banner text).
+3. Probe + commit pattern as §56-§59: feature commit → docs commit → push.
+   Server-side lands on the next :8000 restart; client after a hard refresh.
+
+---
+
 ## Build order
 
 1. ~~**0.1 boost**~~ — done (verified: browser probes + user driving test)
