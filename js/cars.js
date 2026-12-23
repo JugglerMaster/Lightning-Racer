@@ -165,9 +165,15 @@ const HANDBRAKE_TURN = 1.5;        // turn-authority multiplier, handbrake down
 // pass, and only returns once both lanes ahead are clear.
 const AI_LANE_OFF = 26;       // lateral lane offset from the band centerline
 const AI_LANE_COMMIT = 2.5;   // s a lane change is committed before reconsidering
-const AI_LANE_RANGE = 60;     // |lat| within which lane logic applies (band half 50)
 const AI_LANE_DIFF = 34;      // lateral gap that counts as "same lane"
 const AI_LANE_SLOW = 0.85;    // leader slower than this share of my cruise = blocker
+// Per-band lane geometry (mirror of server.py _lane_off/_lane_range): the
+// standard AI_LANE_OFF lane, pulled in on narrow bands so car + margin fit
+// inside, and the |lat| window where lane logic applies. §61 reads the band
+// half-width from the route sample under the car, so any loop shape (figure-8,
+// angled bands, service roads) gets proportionate lanes.
+const AI_LANE_MARGIN = 4;       // px kept between a lane-keeper's edge and the band edge
+const AI_LANE_RANGE_PAD = 10;   // px past the band half-width where lane logic still applies
 
 // Phase C no-pass windows (mirror of server.py AI_NO_PASS_*): lane changes
 // are frozen near a merge point (a spur road meets the loop — exiting
@@ -2104,6 +2110,9 @@ function createTraffic(scene) {
       aimX: spawn.x,
       aimY: spawn.y,
       cap: 1,
+      // §61 route projection, set by the patrol brain every frame (the lane
+      // frame in updateTraffic reads it) — null until the first brain tick
+      routeProj: null,
       brain: trafficBrainFresh(),
       // Lane-indexed following (Phase A): preferred lateral lane, signed in
       // the ring band's traffic frame (+ = right of travel = ring-inside).
@@ -2266,12 +2275,24 @@ function updateTraffic(scene, traffic, locals, dt) {
     if (ai.laneTimer == null) ai.laneTimer = 0;
     let frame = null;
     let lat = 0;
+    let laneOff = AI_LANE_OFF;
     if (!adhering && ai.brain.mode === 'patrol') {
-      const fr = ringFrame(ai.container.x, ai.container.y);
-      if (fr && fr.d <= AI_LANE_RANGE) {
-        frame = fr;
-        lat = (ai.container.x - fr.cx) * -fr.dirY
-            + (ai.container.y - fr.cy) * fr.dirX;
+      // §61 local lane frame: the ROUTE segment under the car, not the
+      // nearest global band (ringFrame) — kills the corner frame-flip class
+      // and makes lane following valid on any loop shape (figure-8, angled
+      // bands). proj comes from the patrol brain this frame (trafficbrain.js),
+      // mirroring the server's svc-is-None branch; the anchor is the segment's
+      // start sample + its direction, lat the signed right-of-travel offset
+      // from the projected foot point.
+      const proj = ai.routeProj;
+      const half = proj.half;
+      laneOff = Math.min(AI_LANE_OFF,
+                         Math.max(0, half - CAR_HALF_DEFAULT.hw - AI_LANE_MARGIN));
+      if (proj.dist <= half + AI_LANE_RANGE_PAD) {
+        const a = AI_ROUTE.samples[proj.idx];
+        const dir = AI_ROUTE.segDir(proj.idx);
+        frame = { cx: a.x, cy: a.y, dirX: dir[0], dirY: dir[1], d: proj.dist };
+        lat = proj.lat;
       }
     }
     let blockedHome = false;  // slower car in the +lane (ring-inside)
@@ -2312,8 +2333,8 @@ function updateTraffic(scene, traffic, locals, dt) {
       // converging on still blocks it (the old position-gated check let
       // merge-ins clip exactly that tail).
       if (speed < ai.cruise * AI_LANE_SLOW) {
-        if (Math.abs(lat_o - AI_LANE_OFF) < AI_LANE_DIFF) blockedHome = true;
-        if (Math.abs(lat_o + AI_LANE_OFF) < AI_LANE_DIFF) blockedAway = true;
+        if (Math.abs(lat_o - laneOff) < AI_LANE_DIFF) blockedHome = true;
+        if (Math.abs(lat_o + laneOff) < AI_LANE_DIFF) blockedAway = true;
       }
       // Following drag is position-centric AND role-based: only a leader
       // physically in my lane drags my speed. An adjacent-lane car I am
@@ -2383,10 +2404,10 @@ function updateTraffic(scene, traffic, locals, dt) {
         const here = ai.laneTarget > 0 ? blockedHome : blockedAway;
         const there = ai.laneTarget > 0 ? blockedAway : blockedHome;
         if (here && !there) {
-          ai.laneTarget = ai.laneTarget > 0 ? -AI_LANE_OFF : AI_LANE_OFF;
+          ai.laneTarget = ai.laneTarget > 0 ? -laneOff : laneOff;
           ai.laneTimer = AI_LANE_COMMIT;
         } else if (!here && !blockedHome && ai.laneTimer <= 0) {
-          ai.laneTarget = AI_LANE_OFF;
+          ai.laneTarget = laneOff;
         }
       }
       // Proportional lane-keeper: steer toward laneTarget in the band's

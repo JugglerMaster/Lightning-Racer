@@ -1087,21 +1087,45 @@ AI_NO_PASS_CORNER = 110.0
 # the lanes are back at full separation. Mirrored by updateTraffic (js/cars.js).
 AI_CORNER_HOLD_DIST = 270.0
 
-# Corner braking (patrol): a 90-degree ring corner taken at pace-increased
-# cruise speed outruns the 60 px waypoint arrival radius in a fraction of a
-# second and the turning circle (speed / 1.9 rad/s) carries the car straight
-# off the 100 px band onto the sand — the bottom-left / top-right corner
-# overshoot traced at 150% pace (a 525 px/s car entered BL at 432 and milled
-# in the sand pocket for 40+ s). The brake zone is AI_CORNER_BRAKE_T seconds
-# of travel (a fixed zone at 500 px/s is over in half a second and the speed
-# easing cannot shed the speed in time); inside it the target ramps from
-# cruise at the zone edge to AI_CORNER_SPEED at the corner, where the turning
-# circle (~174 px) fits inside the corner box from either lane. Cruises at or
-# below the corner speed (the default pace) are never braked.
-# Mirrored by trafficbrain.js (TRAF_CORNER_*).
-AI_CORNER_SPEED = 330.0    # px/s: corner-safe speed (turning circle fits)
-AI_CORNER_BRAKE_MIN = 240.0  # px: shortest brake zone
-AI_CORNER_BRAKE_T = 1.1    # s of travel: brake zone scales with speed
+# Curvature speed profile (§61): patrol no longer gates on a binary
+# sharp-node brake (the old AI_CORNER_* block — dead for the whole roster:
+# gated on cruise > 330 px/s, the cars cruise 184-280, 0/228 measured dirt
+# exits were brake-eligible). Every route sample carries its curvature κ
+# (heading change per px, _derive_route); per tick the cap is
+# min(cruise, MARGIN*OMEGA/κ) over the sharpest point inside the brake
+# window — brake where the road bends, proportional to the bend, per car.
+# The easing keeps the old brake-zone shape: the target ramps linearly from
+# cruise at the zone edge to the corner speed at the corner (the zone is
+# AI_CURV_BRAKE_T seconds of travel, the same 1.1 s law as the old brake).
+# Mirrored by trafficbrain.js (TRAF_CURV_*).
+AI_CURV_MARGIN = 0.9       # turn-rate margin: cap = margin * omega / kappa
+AI_CURV_OMEGA = 1.9        # rad/s: the patrol turn rate (update_ai steering)
+AI_CURV_BRAKE_T = 1.1      # s of travel: brake window scales with speed
+
+# §61 route pursuit: the patrol steer point is the route point L(v) px ahead
+# of the car's projection onto the derived centerline route (AI_ROUTE_S
+# samples, _derive_route) — pure pursuit, no waypoint chords. The lookahead
+# grows with speed so corners arc instead of cutting chords, and shrinks at
+# low speed for tight control. Commit corridor: a ramp strip box within
+# (band half-width + this pad) of a sample marks it a commit segment — the
+# cap reads committed samples as kappa=0, so the car never brakes for a jump
+# (§6.4 always-commit). Mirrored by trafficbrain.js (TRAF_ROUTE_*).
+AI_ROUTE_LOOK_L0 = 40.0      # px: lookahead at a standstill
+AI_ROUTE_LOOK_K = 0.35       # s: lookahead growth per px/s of speed
+AI_ROUTE_S = 120.0           # px: route sample spacing
+AI_ROUTE_COMMIT_PAD = 40.0   # px past the band half-width: commit corridor
+
+# §6.4 launch physics, ported verbatim from the client for the compile-time
+# landing validation (an unlandable ramp pad fails loudly at compile, same
+# style as the graph validator): js/world.js RAMPS_KICK_MULT / RAMPS_KICK_MIN
+# / RAMPS_FLY_DUR and js/cars.js FLIGHT_DRAG. The client integrates flight
+# drag-then-move per frame (js/cars.js:613-617); the closed form below
+# matches that loop to well under a pixel over the flight, so validation
+# uses the closed form.
+AI_RAMP_KICK_MULT = 1.3    # js/world.js RAMPS_KICK_MULT (mirror)
+AI_RAMP_KICK_MIN = 340.0   # js/world.js RAMPS_KICK_MIN (mirror)
+AI_RAMP_FLY_DUR = 1.5      # js/world.js RAMPS_FLY_DUR (mirror)
+AI_RAMP_DRAG = 0.18        # js/cars.js FLIGHT_DRAG (mirror)
 
 # Road-adhesion recovery speed: an absolute cap, not a share of cruise. The
 # diff-proportional term alone limit-cycles a fast car: every time it happens
@@ -1172,7 +1196,48 @@ def _service_route(x: float, y: float, course, goal: str = "repair"):
     if not stop:
         return []
     r = course.graph["route"](x, y, stop["name"])
-    pts = [(p["x"], p["y"]) for p in r["route"][:-1]]
+    raw = [(p["x"], p["y"]) for p in r["route"][:-1]]
+    if not raw:
+        return [stop["mouth"]]
+
+    # §61: ring legs (both endpoints loop nodes) ride the derived route —
+    # uniform k*AI_ROUTE_S samples walked from the first node's route-s, so
+    # an errand car follows the centerline instead of cutting chords between
+    # nodes. Spur legs and the car->first-node leg stay straight (off-route
+    # by definition); no corner detection needed — the route samples carry
+    # the corners. The last point is preserved, so the queue/to_bay/exit
+    # semantics are unchanged.
+    route = course.route
+    nodes = course.graph["nodes"]
+
+    def loop_s(pt):
+        """route-s if pt is a loop node (within 1e-6), else None."""
+        for n in nodes:
+            if abs(n["x"] - pt[0]) < 1e-6 and abs(n["y"] - pt[1]) < 1e-6:
+                return route.project(n["x"], n["y"])["s"]
+        return None
+
+    pts = [raw[0]]
+    for i in range(1, len(raw)):
+        sa, sb = loop_s(raw[i - 1]), loop_s(raw[i])
+        if sa is not None and sb is not None:
+            fwd = (sb - sa) % route.total
+            for k in range(1, int(fwd // AI_ROUTE_S) + 1):
+                pts.append(route.ahead(sa, k * AI_ROUTE_S))
+            # Land exactly on the node — but only when the k*S samples did
+            # not already: a leg whose length is an exact multiple of
+            # AI_ROUTE_S (BL->mouth is 120 px = 1x S) would otherwise get
+            # the node twice, and the duplicate pushes it off the LAST
+            # index. The errand's `last`/in_bay adhesion suppression then
+            # never fires, and a car that overshoots the corner onto the
+            # sand fights ring adhesion (which merges it along the ring,
+            # AWAY from the errand) for a mouth it can no longer reach —
+            # traced: a0 stuck weaving at the BL mouth for 13 s, 38 exits
+            # in the live corner-measure run.
+            if fwd % AI_ROUTE_S > 1e-6:
+                pts.append(route.ahead(sa, fwd))
+        else:
+            pts.append(raw[i])
     return pts or [stop["mouth"]]
 
 
@@ -1579,6 +1644,332 @@ def _ring_frame(course, x, y):
     dir_y = 0 if horiz else (-1 if bx < course.w / 2 else 1)
     return best, cx, cy, dir_x, dir_y, best_d
 
+
+# ---------------------------------------------------------------------------
+# §61 the route IS the road: a dense centerline polyline derived at compile
+# time from the four ring bands. Both parsers derive it from the same band
+# list (server: _derive_route below; client: deriveRoute in js/roadgraph.js)
+# — the course file format is unchanged and parity is automatic.
+# tools/check-parity.mjs diffs the samples + the query probes on both sides.
+# Uses ONLY _graph_wrap_angle + math: Course objects are built at import
+# time (COURSE_BY_ID), before clamp/wrap_angle are defined lower in the file.
+# ---------------------------------------------------------------------------
+
+
+def _line_intersection(p0, p1, q0, q1):
+    """Intersection of the INFINITE lines through p0-p1 and q0-q1, as the
+    (t, u) parameters on each segment (p0 + t*(p1-p0) = q0 + u*(q1-q0)), or
+    None when parallel. Bands overshoot the corner vertices by half the band
+    width, so the true corner sits slightly past one band's end — the caller
+    accepts t/u a little outside [0, 1] (the 80 px overshoot tolerance)."""
+    rx, ry = p1[0] - p0[0], p1[1] - p0[1]
+    sx, sy = q1[0] - q0[0], q1[1] - q0[1]
+    denom = rx * sy - ry * sx
+    if abs(denom) < 1e-9:
+        return None
+    t = ((q0[0] - p0[0]) * sy - (q0[1] - p0[1]) * sx) / denom
+    u = ((q0[0] - p0[0]) * ry - (q0[1] - p0[1]) * rx) / denom
+    return t, u
+
+
+def _point_box_dist(px, py, box):
+    """Distance from (px, py) to the oriented box {..., angle, hl, hw} — 0
+    when inside. Slab method, same geometry as the ramp trigger in
+    js/cars.js: project onto the box's long/short axes, clamp each axis's
+    overshoot, hypot the two overshoots."""
+    ca, sa = math.cos(box["angle"] or 0.0), math.sin(box["angle"] or 0.0)
+    dx, dy = px - box["x"], py - box["y"]
+    u = dx * ca + dy * sa          # along the strip's long axis
+    v = -dx * sa + dy * ca         # across it
+    du = max(abs(u) - box["hl"], 0.0)
+    dv = max(abs(v) - box["hw"], 0.0)
+    return math.hypot(du, dv)
+
+
+class _Route:
+    """The derived centerline route (§61): the road as an ordered polyline
+    the patrol brain drives. Samples are dicts (x, y, s, kappa, commit,
+    half, band) in traffic order: arc-length s px along the loop, per-sample
+    curvature kappa (rad of heading change per px), the commit flag (ramp
+    approach corridor — the cap reads it as kappa 0, §6.4 always-commit) and
+    the band's lateral half-width at that sample (feeds _lane_off/_lane_range).
+
+    Derived at compile time, NEVER stored: js/roadgraph.js deriveRoute mirrors
+    this class op-for-op."""
+
+    def __init__(self, samples, total):
+        self.samples = samples
+        self.total = total
+        # segment table: (arc start, length, unit dir, anchor x/y). The
+        # segments tile [0, total) exactly; the last one wraps onto the first
+        self._segs = []
+        n = len(samples)
+        for i in range(n):
+            a = samples[i]
+            b = samples[(i + 1) % n]
+            dx, dy = b["x"] - a["x"], b["y"] - a["y"]
+            seglen = math.hypot(dx, dy)
+            if seglen < 1e-9:
+                raise ValueError("route: degenerate segment (duplicate samples)")
+            self._segs.append((a["s"], seglen, dx / seglen, dy / seglen,
+                               a["x"], a["y"]))
+        # per-sample curvature: |heading change| over a 200 px central-
+        # difference window centered on the sample. A 90-degree corner lands
+        # inside the window of the corner sample AND of the sample 80 px
+        # before it (its window still contains the full turn) — on Dust
+        # Valley exactly 8 high-kappa samples, kappa = (pi/2)/200.
+        for sm in samples:
+            h0 = self._heading_at(sm["s"] - 100.0)
+            h1 = self._heading_at(sm["s"] + 100.0)
+            sm["kappa"] = abs(_graph_wrap_angle(h1 - h0)) / 200.0
+
+    def _heading_at(self, s):
+        """Route heading at arc length s (forward = (sin h, -cos h), the
+        server's convention), mod-wrapped."""
+        target = s % self.total
+        for s0, seglen, ux, uy, _ax, _ay in self._segs:
+            if (target - s0) % self.total < seglen:
+                return math.atan2(ux, -uy)
+        return math.atan2(1.0, 0.0)  # unreachable: segments tile the loop
+
+    def project(self, x, y):
+        """Nearest point on the route: {idx, s, lat, dist, half}. lat is the
+        signed offset to the RIGHT of travel (right = (-dir_y, dir_x) — for a
+        clockwise ring that is ring-inside on every band), the same convention
+        as the old _ring_frame lane offsets. half is the band half-width at
+        the segment start."""
+        best = None
+        n = len(self.samples)
+        for i in range(n):
+            a = self.samples[i]
+            b = self.samples[(i + 1) % n]
+            dx, dy = b["x"] - a["x"], b["y"] - a["y"]
+            seglen = math.hypot(dx, dy)
+            t = ((x - a["x"]) * dx + (y - a["y"]) * dy) / (seglen * seglen)
+            t = max(0.0, min(1.0, t))
+            fx = a["x"] + dx * t
+            fy = a["y"] + dy * t
+            d = math.hypot(x - fx, y - fy)
+            if best is None or d < best["dist"]:
+                ux, uy = dx / seglen, dy / seglen
+                best = {
+                    "idx": i,
+                    "s": (a["s"] + seglen * t) % self.total,
+                    "lat": (x - fx) * -uy + (y - fy) * ux,
+                    "dist": d,
+                    "half": a["half"],
+                }
+        return best
+
+    def ahead(self, s, dist):
+        """The route point dist px ahead of arc length s (walking the samples,
+        wrapping) — the pure-pursuit steer point."""
+        target = (s + dist) % self.total
+        for s0, seglen, ux, uy, ax, ay in self._segs:
+            rel = (target - s0) % self.total
+            if rel < seglen:
+                return ax + ux * rel, ay + uy * rel
+        a = self.samples[0]
+        return a["x"], a["y"]
+
+    def seg_dir(self, idx):
+        """Unit direction of segment idx (the one starting at samples[idx])."""
+        a = self.samples[idx]
+        b = self.samples[(idx + 1) % len(self.samples)]
+        seglen = math.hypot(b["x"] - a["x"], b["y"] - a["y"])
+        if seglen < 1e-9:
+            return 1.0, 0.0
+        return (b["x"] - a["x"]) / seglen, (b["y"] - a["y"]) / seglen
+
+    def curv_cap(self, proj, speed, cruise):
+        """§61 curvature speed cap: the sharpest kappa inside the brake window
+        [s, s + speed*AI_CURV_BRAKE_T] sets vmax = MARGIN*OMEGA/kappa, eased
+        linearly from cruise at the zone edge down to vmax at the corner (the
+        old brake-zone shape, so deceleration stays gradual). Committed
+        samples read as kappa 0 — the AI never brakes for a ramp (§6.4
+        always-commit). Returns a multiplier on cruise in (0, 1]; 1.0 when
+        nothing bends inside the window or the corner already fits the car's
+        turning budget (vmax >= cruise)."""
+        win = speed * AI_CURV_BRAKE_T
+        best_k, best_d = 0.0, 0.0
+        for sm in self.samples:
+            d = (sm["s"] - proj["s"]) % self.total
+            if d > win:
+                continue
+            k = 0.0 if sm["commit"] else sm["kappa"]
+            if k > best_k:
+                best_k, best_d = k, d
+        if best_k <= 0.0:
+            return 1.0
+        vmax = AI_CURV_MARGIN * AI_CURV_OMEGA / best_k
+        if vmax >= cruise:
+            return 1.0
+        t = clamp(best_d / win, 0.0, 1.0)
+        return (vmax + (cruise - vmax) * t) / cruise
+
+
+def _derive_route(bands4, world_w, world_h, ramps=(), cruises=()):
+    """Derive the dense centerline route from the four ring bands (§61).
+
+    Each band's centerline runs in its canonical traffic direction (the
+    _ring_frame rule: top->east, bottom->west, left->north, right->south).
+    The four lines are chained into the cycle starting at the top band: at
+    each step the remaining band whose infinite-line intersection lies
+    FURTHEST along the current band wins, accepting t_cur in [-0.001,
+    1 + 80/len_a] and t_next in [-80/len_b, 1.001] — the 80 px overshoot
+    tolerance, because the bands overshoot the corner vertices by half the
+    band width. Each band's stretch then runs previous-corner ->
+    next-corner, sampled every AI_ROUTE_S px FROM ITS START CORNER (the
+    corner is the first sample of the stretch it opens; across a corner the
+    spacing is the leftover — 80 px on Dust Valley, where every corner-to-
+    corner length is 80 mod 120).
+
+    Fails loudly (raise) on any geometric failure — the route IS the road:
+    an unchainable ring or an unlandable ramp pad is a broken course, not a
+    fallback (the graph validator's style, PLAN.md §61)."""
+    # ---- directed centerlines: the _ring_frame traffic rule, per band ----
+    lines = []
+    for bx, by, bw, bh in bands4:
+        if bw >= bh:
+            y = by + bh / 2
+            if by < world_h / 2:
+                lines.append(((bx, y), (bx + bw, y)))    # top band: east
+            else:
+                lines.append(((bx + bw, y), (bx, y)))    # bottom band: west
+        else:
+            x = bx + bw / 2
+            if bx < world_w / 2:
+                lines.append(((x, by + bh), (x, by)))    # left band: north
+            else:
+                lines.append(((x, by), (x, by + bh)))    # right band: south
+
+    # ---- chain the four lines into the cycle, starting at the top band ----
+    start = None
+    for i, (bx, by, bw, bh) in enumerate(bands4):
+        if bw >= bh and (start is None or by < bands4[start][1]):
+            start = i
+    if start is None:
+        raise ValueError("route: ring has no horizontal band to start from")
+    order, used = [start], {start}
+    over = 80.0
+    while len(order) < 4:
+        a0, a1 = lines[order[-1]]
+        la = math.hypot(a1[0] - a0[0], a1[1] - a0[1])
+        best = None
+        for j in range(4):
+            if j in used:
+                continue
+            b0, b1 = lines[j]
+            lb = math.hypot(b1[0] - b0[0], b1[1] - b0[1])
+            hit = _line_intersection(a0, a1, b0, b1)
+            if hit is None:
+                continue
+            t_cur, t_next = hit
+            if (-1e-3 <= t_cur <= 1 + over / la
+                    and -over / lb <= t_next <= 1 + 1e-3):
+                if best is None or t_cur > best[0]:
+                    best = (t_cur, j)
+        if best is None:
+            raise ValueError(
+                f"route: ring cannot be chained past band {order[-1]} "
+                f"(no remaining band meets it ahead)")
+        order.append(best[1])
+        used.add(best[1])
+
+    # ---- corners: band order[k]'s stretch runs corner[k-1] -> corner[k],
+    # corner[k] = intersection of order[k]'s line with order[k+1]'s line ----
+    corners = []
+    for k in range(4):
+        a0, a1 = lines[order[k]]
+        b0, b1 = lines[order[(k + 1) % 4]]
+        hit = _line_intersection(a0, a1, b0, b1)
+        if hit is None:
+            raise ValueError("route: parallel bands cannot form a ring")
+        t = hit[0]
+        corners.append((a0[0] + (a1[0] - a0[0]) * t,
+                        a0[1] + (a1[1] - a0[1]) * t))
+
+    # ---- sample every stretch from its start corner ----
+    samples = []
+    s_acc = 0.0
+    for k in range(4):
+        bi = order[k]
+        bx, by, bw, bh = bands4[bi]
+        half = (bh if bw >= bh else bw) / 2  # lateral half-width
+        x0, y0 = corners[(k - 1) % 4]        # previous corner
+        x1, y1 = corners[k]                  # next corner
+        stretch = math.hypot(x1 - x0, y1 - y0)
+        if stretch < 1e-9:
+            raise ValueError(f"route: degenerate stretch on band {bi}")
+        for j in range(int(stretch // AI_ROUTE_S) + 1):
+            t = j * AI_ROUTE_S / stretch
+            samples.append({
+                "x": x0 + (x1 - x0) * t,
+                "y": y0 + (y1 - y0) * t,
+                "s": s_acc + j * AI_ROUTE_S,
+                "half": half,
+                "band": bi,
+                "commit": False,
+            })
+        s_acc += stretch
+    route = _Route(samples, s_acc)
+
+    # ---- commit segments: ramp approach corridors (§6.4 always-commit). A
+    # sample within (band half-width + AI_ROUTE_COMMIT_PAD) of a ramp strip
+    # box is a commit segment — the cap reads it as kappa 0, so the AI never
+    # brakes into a jump. Over-committing is the safe direction.
+    boxes = _ramp_strip_boxes(ramps)
+    if boxes:
+        for sm in samples:
+            pad = sm["half"] + AI_ROUTE_COMMIT_PAD
+            sm["commit"] = any(
+                _point_box_dist(sm["x"], sm["y"], box) <= pad
+                for box in boxes)
+
+    # ---- compile-time landing validation (§6.4): every ramp pad must launch
+    # a car far enough to land on a DIFFERENT ring band's road. Ports the
+    # client launch physics (js/cars.js:755-763 — momentum kick along the
+    # heading, at least RAMPS_KICK_MIN; js/cars.js:613-617 — FLIGHT_DRAG
+    # glide): closed form D = v0 * (1 - e^(-drag*T)) / drag, which matches
+    # the client's per-frame drag-then-move loop to well under a pixel over
+    # the flight. Speeds: every roster cruise at 100% and at the default-pace
+    # scale ((AI_SPEED_DEFAULT/100) * AI_SPEED_REF / max_base_cruise, 1.6 on
+    # Dust Valley) — the knob's extremes are a live user choice, not a course
+    # defect (at 200% D ~ 1196 px lands every course off-route, so the full
+    # 10-200% range is deliberately out of scope).
+    kick_span = ((1.0 - math.exp(-AI_RAMP_DRAG * AI_RAMP_FLY_DUR))
+                 / AI_RAMP_DRAG)
+    max_base = max(cruises, default=0.0)
+    pace = ((AI_SPEED_DEFAULT / 100.0) * AI_SPEED_REF / max_base
+            if max_base > 0 else 1.0)
+    for rx, ry, _rangle in ramps:
+        # fly from the pad along the route direction at the pad: the nearest
+        # sample's segment direction (a car on the route arrives pointing
+        # that way — the client kicks along the heading, never re-aims)
+        near = min(range(len(samples)),
+                   key=lambda i: (samples[i]["x"] - rx) ** 2
+                                 + (samples[i]["y"] - ry) ** 2)
+        a = samples[near]
+        b = samples[(near + 1) % len(samples)]
+        seglen = math.hypot(b["x"] - a["x"], b["y"] - a["y"])
+        ux = (b["x"] - a["x"]) / seglen if seglen else 1.0
+        uy = (b["y"] - a["y"]) / seglen if seglen else 0.0
+        for v in (c * s for c in cruises for s in (1.0, pace)):
+            v0 = max(v * AI_RAMP_KICK_MULT, AI_RAMP_KICK_MIN)
+            dist = v0 * kick_span
+            lx = rx + ux * dist
+            ly = ry + uy * dist
+            if any(k != a["band"] and bx <= lx <= bx + bw
+                   and by <= ly <= by + bh
+                   for k, (bx, by, bw, bh) in enumerate(bands4)):
+                continue
+            raise ValueError(
+                f"route: ramp at ({rx:.0f}, {ry:.0f}) lands off-road at "
+                f"({lx:.0f}, {ly:.0f}) — unlandable pad")
+
+    return route
+
+
 # Built-in staging grid (§6.3): a 2x5 formation on the top road facing east
 # (the race direction). Rows sit inside the road band (y 350..450), columns
 # are 35 px apart so staged cars never overlap each other's collision radius.
@@ -1715,6 +2106,13 @@ class Course:
             else _DEFAULT_GRAPH
         self.graph_source = "file" if parsed and parsed["graph"] else "default"
         self.waypoints = [(n["x"], n["y"]) for n in self.graph["nodes"]]
+        # §61 the route IS the road: the dense centerline route derived from
+        # the ring bands (never stored — parity is automatic). Fails loudly
+        # on an unchainable ring or an unlandable ramp pad: a course without
+        # a valid route cannot boot (no fallback, PLAN.md §61).
+        self.route = _derive_route(
+            self.bands[:4], self.w, self.h, self.ramps,
+            [float(d["cruise"]) for d in self.ai_defs])
         self.service = {
             "repair": _service_geometry(self, "repair"),
             "refuel": _service_geometry(self, "refuel"),
@@ -4062,7 +4460,38 @@ class Game:
                                             break
                             else:
                                 tx, ty = svc["qslot"]
-                            dx, dy = tx - ai["x"], ty - ai["y"]
+                            # §61 follow-up (exit cluster, mechanism 2):
+                            # the final-index flip fires ~170 px out, but a
+                            # rank>=1 slot stands STANDOFF+rank*GAP (215+ px)
+                            # behind the mouth — a car that cruised the last
+                            # straight into the zone is ALREADY PAST its slot
+                            # along the queue axis when this branch first
+                            # fires (measured: flip at 168 px out, car 47 px
+                            # past the rank-1 slot). Steering at it is a
+                            # full-rate U-turn at residual speed — the
+                            # ~v/OMEGA arc swings the car north off the band
+                            # edge (136 deg left at 34 px/s, 0.5 px clip,
+                            # exit counted). Queue IN PLACE instead: snap
+                            # the hold target to the car's own position.
+                            # d=0 zeroes the cap stack below (the d-CONV and
+                            # d*OMEGA/2 terms), `held` fires with the pre-
+                            # align facing the mouth, and the car stops
+                            # where it stands instead of backing up. When
+                            # the leaders promote it releases from there
+                            # and walks the last stretch to the mouth. The
+                            # projection is direction-agnostic, so it holds
+                            # on both service stops (the repair queue axis
+                            # points the other way). The snap goes to a
+                            # separate steer target (sx/sy) — tx/ty stays
+                            # the stable slot point, because svc["qslot"]
+                            # below re-stores it and the taken-slot check
+                            # keys off it.
+                            sx, sy = tx, ty
+                            over = ((ai["x"] - tx) * qax
+                                    + (ai["y"] - ty) * qay)
+                            if over > 0.0:
+                                sx, sy = ai["x"], ai["y"]
+                            dx, dy = sx - ai["x"], sy - ai["y"]
                             d = math.hypot(dx, dy)
                             # Bearing error to the slot — the orbit guard
                             # below reads it.
@@ -4094,6 +4523,25 @@ class Game:
                                       AI_QUEUE_CREEP
                                       / max(ai["cruise"], 60.0),
                                       max(d - AI_QUEUE_CONV, 0.0) / 0.4
+                                      / max(ai["cruise"], 60.0),
+                                      # Turn-in radius (§61 follow-up): a
+                                      # car needs v/OMEGA of radius to point
+                                      # at the slot, so d*OMEGA/2 is the most
+                                      # speed it may carry and still turn in
+                                      # inside its own distance. The fixed
+                                      # tangential halving above only
+                                      # approximates this near the crawl;
+                                      # measured: a car crossing the 40-px
+                                      # hold disc at 88 px/s (the braking
+                                      # term above allowed ~90) blew through
+                                      # the slot and donuted it (dqs 8<->18
+                                      # px, ~4 s of full-heading swing)
+                                      # before the walk servo settled. This
+                                      # term makes the bleed continuous:
+                                      # ~42 px/s at the disc edge, ~16 px/s
+                                      # at d=17 — the radius shrinks with
+                                      # the distance and the car walks in.
+                                      d * AI_CURV_OMEGA / 2.0
                                       / max(ai["cruise"], 60.0))
                             # Tangential-capture guard (ping-34cafd): the
                             # braking cap above still lets a car carrying
@@ -4153,20 +4601,58 @@ class Game:
                         elif d < 50:
                             svc["phase"] = "to_bay"
                             svc.pop("qslot", None)
-                        elif ("qslot" in svc
-                              and math.hypot(ai["x"] - svc["qslot"][0],
-                                             ai["y"] - svc["qslot"][1])
-                              < 60.0):
-                            # Released while standing at the slot: head
-                            # straight for the bay from here. Routing the
-                            # last stretch to the mouth first would add a
-                            # full acceleration cycle for the same 90-degree
-                            # driveway turn; the diagonal stays off the
-                            # slots (they run away to the west-northwest).
-                            svc["phase"] = "to_bay"
-                            svc.pop("qslot", None)
+                        # §61 follow-up (exit cluster, mechanism 1): the
+                        # old "released while standing at the slot: cut the
+                        # diagonal to the bay" branch is gone. The diagonal
+                        # left the band at the slot's x — the slots run
+                        # west-northwest of the driveway, so a car released
+                        # from one crossed the top band's south edge
+                        # (measured: y=450 at x=1122-1144, heading locked
+                        # ~152-155 deg, exit counted). A released car now
+                        # falls through to route-following: it crawls the
+                        # last ~150-215 px to the mouth under the dend-bleed
+                        # cap (~3 s extra per service cycle) and flips to
+                        # to_bay at d<50 — on sealed ground the whole way.
                     elif d < 60:
                         svc["i"] = i + 1
+                    # §61 follow-up: errand cars corner at patrol speed too.
+                    # No cap touched the to_mech demand before, so a car ran
+                    # 90-degree corners at full cruise (261 px/s), overshot
+                    # into the sand, and the adhesion/errand tug-of-war then
+                    # pinned the waypoint: the ring-adhesion merge aims along
+                    # the loop while the errand target sits behind the car,
+                    # and the car cannot U-turn (every turn attempt leaves the
+                    # band, re-latching adhesion). Traced: a0 stuck 62 s at
+                    # index 9, weaving a full extra lap before the pin freed.
+                    # Same curvature law as patrol — brake where the route
+                    # bends. Applied after the queue branch so it can only
+                    # tighten that branch's braking-aware cap, never loosen
+                    # it; min() with curv_cap=1.0 on a straight band is a
+                    # no-op.
+                    cap = min(cap, self.course.route.curv_cap(
+                        self.course.route.project(ai["x"], ai["y"]),
+                        ai["speed"], ai["cruise"]))
+                    # §61 follow-up (queue-zone bleed): the queue slot stands
+                    # AI_QUEUE_STANDOFF+ px BEHIND the mouth, but the final-
+                    # index flip fires ~140 px out — a car that cruises the
+                    # last straight into the queue zone arrives PAST its slot
+                    # at 130+ px/s and must U-turn. A 180-degree pivot
+                    # displaces ~2v/OMEGA px sideways (~140 px at 132 px/s):
+                    # measured, a hot U-turn at the gas mouth carved a 62-px
+                    # northward arc off the band edge (off-road ~1 s) and
+                    # handed the slot a 5-s underdamped orbit. Bleed with
+                    # distance-to-route-end so the car walks into the queue
+                    # zone at ~40-50 px/s and the turn-around (2*45/1.9 ~ 47
+                    # px) stays on the band. Same shape as the slot cap:
+                    # distance-scaled with a crawl floor, saturating to 1.0
+                    # by ~410 px out so the 0.4-s speed lag has room to bite
+                    # early. The mid-route branch is unaffected (dend is
+                    # thousands of px there); the unqueued final leg gets a
+                    # gentler mouth approach too, which the merge zone wants
+                    # anyway.
+                    dend = math.hypot(route[-1][0] - ai["x"],
+                                      route[-1][1] - ai["y"])
+                    cap = min(cap, clamp((dend - 90.0) / 320.0, 0.16, 1.0))
                     # The mouth leg is tight: a knock into the sand there is
                     # recovered by steering back at the mouth point, not by
                     # ring adhesion — which would merge the car along the ring
@@ -4307,36 +4793,33 @@ class Game:
                         # Leg 1 runs along the ring: adhesion stays on there.
                         in_bay = svc["i"] == 0
             if svc is None:
-                # Patrol the derived loop node by node (mod guards a bad
-                # hand-edited wp field instead of crashing the tick)
+                # §61 pure pursuit on the derived route: steer at the route
+                # point L(v) = AI_ROUTE_LOOK_L0 + AI_ROUTE_LOOK_K * v px
+                # ahead of the car's projection onto the centerline. The
+                # lookahead grows with speed, so corners arc instead of
+                # cutting chords; node-to-node chord steering is gone.
+                route = self.course.route
+                proj = route.project(ai["x"], ai["y"])
+                look = AI_ROUTE_LOOK_L0 + AI_ROUTE_LOOK_K * ai["speed"]
+                ax, ay = route.ahead(proj["s"], look)
+                dx = ax - ai["x"]
+                dy = ay - ai["y"]
+                # Graph-node waypoint bookkeeping stays (mod guards a bad
+                # hand-edited wp field): corner-measure's lap count, the
+                # service rejoin (ai["wp"] = geom["rejoinWp"]) and the
+                # sim-ai convoy setup all key off it — steering no longer
+                # does, and the old sharp-node diff damping is gone.
                 waypoints = self.course.waypoints
                 wp = waypoints[ai["wp"] % len(waypoints)]
-                dx = wp[0] - ai["x"]
-                dy = wp[1] - ai["y"]
-                if math.hypot(dx, dy) < 60:
+                if math.hypot(wp[0] - ai["x"], wp[1] - ai["y"]) < 60:
                     ai["wp"] = (ai["wp"] + 1) % len(waypoints)
-                    wp = waypoints[ai["wp"]]
-                    dx = wp[0] - ai["x"]
-                    dy = wp[1] - ai["y"]
-                # Corner braking (mirror of trafficbrain.js patrol): ease the
-                # target down approaching a sharp corner node so the turning
-                # circle fits inside the corner instead of overshooting onto
-                # the sand at pace. Past the corner the next waypoint is a
-                # straight and the cap returns to 1; cruises at or below
-                # AI_CORNER_SPEED are never braked.
-                sharp = self.course.graph.get("sharp") or []
-                wi = ai["wp"] % len(waypoints)
-                if (wi < len(sharp) and sharp[wi]
-                        and ai["cruise"] > AI_CORNER_SPEED):
-                    d_wp = math.hypot(dx, dy)
-                    zone = max(AI_CORNER_BRAKE_MIN,
-                               ai["speed"] * AI_CORNER_BRAKE_T)
-                    if d_wp < zone:
-                        t = clamp((d_wp - 60.0) / max(1.0, zone - 60.0),
-                                  0.0, 1.0)
-                        corner_target = (AI_CORNER_SPEED
-                                         + (ai["cruise"] - AI_CORNER_SPEED) * t)
-                        cap = min(cap, corner_target / ai["cruise"])
+                # Curvature speed profile (§61): brake where the road bends,
+                # proportional to the bend, per car — replaces the dead
+                # AI_CORNER_* brake gate (0/228 measured brake-eligible).
+                # Committed (ramp) segments read as straight: the AI never
+                # brakes for a jump (§6.4 always-commit).
+                cap = min(cap, route.curv_cap(proj, ai["speed"],
+                                              ai["cruise"]))
 
             # Road adhesion (mirrors the client): an avoidance bulge near a
             # corner, or a cannon knock, can push the car onto sand, and a
@@ -4412,16 +4895,22 @@ class Game:
             lat = 0.0
             lane_off = AI_LANE_OFF
             if svc is None and not adhering:
-                fr = _ring_frame(self.course, ai["x"], ai["y"])
-                if fr is not None:
-                    _bx, _by, bw, bh = fr[0]
-                    half = (bh if bw >= bh else bw) / 2  # lateral half-width
-                    lane_off = _lane_off(half)
-                    if fr[5] <= _lane_range(half):
-                        frame = fr
-                        _, fcx, fcy, fdir_x, fdir_y, _ = fr
-                        lat = ((ai["x"] - fcx) * -fdir_y
-                               + (ai["y"] - fcy) * fdir_x)
+                # §61 local lane frame: the ROUTE segment under the car, not
+                # the nearest global band. Kills the corner frame-flip class
+                # (2.2% of baseline dirt exits) and makes lane following valid
+                # on any loop shape (figure-8, angled bands). proj/route come
+                # from the patrol block above — svc is None means it ran this
+                # tick. The 6-tuple shape keeps check()/the lane decision
+                # unchanged; slot 0 (the old band rect) is unused. lat is the
+                # signed right-of-travel offset, same convention as before.
+                half = proj["half"]
+                lane_off = _lane_off(half)
+                if proj["dist"] <= _lane_range(half):
+                    a = route.samples[proj["idx"]]
+                    fdir_x, fdir_y = route.seg_dir(proj["idx"])
+                    frame = (None, a["x"], a["y"], fdir_x, fdir_y,
+                             proj["dist"])
+                    lat = proj["lat"]
 
             blocked_home = False   # slower car in the +lane (ring-inside)
             blocked_away = False   # slower car in the -lane (ring-outside)

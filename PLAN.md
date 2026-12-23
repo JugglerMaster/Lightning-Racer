@@ -4982,7 +4982,7 @@ check-parity.mjs are not touched.
 
 ---
 
-## 61. AI routing redesign — drive the road, not the nodes `[ ]`
+## 61. AI routing redesign — drive the road, not the nodes `[x]`
 
 User ask (2026-12-22, after the course #2 design discussion): "Let's redesign
 the routing. I want it dynamic based on the road and handle the jump… Since
@@ -5143,6 +5143,86 @@ the pursuit arc follows the bend.
 3. `tools/corner-measure.py` re-run (baseline recorded above), sim-ai suite,
    parity gate. Headless-only verification — no new probe port; live-room
    confirmation on the user's next :8000 restart.
+
+### Follow-up: the service-errand exit cluster (same day, 2026-12-22)
+
+The first `corner-measure --live` pass after the build fixed the baseline
+corner class but the gas-station exit cluster survived: 5 of 21 exits inside
+x 1050-1250, y 330-470 (the top band's south edge + the queue zone). Traced
+to two mechanisms in the service-errand queue code, both fixed:
+
+1. **Release-at-slot diagonal (4/5 exits).** A car released from a queue slot
+   had a branch that cut the diagonal straight to the bay from wherever it
+   stood; the slots run west-northwest of the driveway, so the diagonal left
+   the band at the slot's x (measured: y=450 at x=1122-1144, heading locked
+   ~152-155 deg, exit counted). Fix: the branch is gone — a released car
+   falls through to route-following, crawls the last ~150-215 px to the mouth
+   under the dend-bleed cap (~3 s extra per service cycle) and flips to
+   to_bay at `d < 50`, on sealed ground the whole way.
+2. **Overshoot U-turn at the north edge (1/5 exits).** The final-index flip
+   fires ~170 px out, but a rank≥1 slot stands 215+ px behind the mouth — a
+   car that cruised the last straight into the zone is ALREADY PAST its slot
+   when the queue branch first fires (measured: flip at 168 px out, car 47 px
+   past the rank-1 slot). Steering at it is a full-rate U-turn at residual
+   speed; the ~v/OMEGA arc swung the car north off the band edge. Fix: queue
+   IN PLACE — snap the hold target to the car's own position. The snap goes
+   to separate steer vars (`sx, sy`), NOT `tx, ty`: `svc["qslot"] = (tx, ty)`
+   re-stores the stable slot every tick and the taken-slot proximity check
+   keys off it. `d=0` zeroes the cap stack (the d-CONV and d·OMEGA/2 terms),
+   `held` fires with the pre-align facing the mouth, the projection is
+   direction-agnostic (holds on both service stops), and the car is
+   self-correcting on leader promotion.
+
+Three earlier errand fixes ride in the same package: the `_service_route`
+dedup tail, the curvature cap applied to the to_mech demand on every tick (a
+car ran 90-degree corners at full cruise — 261 px/s — overshot into the sand,
+and the adhesion/errand tug-of-war then pinned the waypoint: traced a0 stuck
+62 s weaving a full extra lap), and the queue-zone dend bleed + turn-in
+radius cap (a hot U-turn at the gas mouth carved a 62-px northward arc off
+the band edge).
+
+**Final numbers (600 s, final code).** Live: 21 exits = **0.36/lap**
+(baseline 3.62, target ≤ 1.0); cluster zone **5 → 0**; a1 0 exits; off-road
+≤ 0.50 %/car (target ≤ 2 %); adhesion ≤ 1.6 % (target ≤ 5 %); heading error
+med 0.43 / p90 0.55 / max 0.83 rad (pre-fix live pass: med 0.43, p90 1.13,
+max 2.29 — the U-turn outlier is gone; > 0.5 rad 19 % vs 36.4 %); exit speed
+mean 0.93 of cruise; 58 laps (a0 17, a1 10, a2 15, a3 16). Isolation:
+2 exits = 0.03/lap, gate PASSED — the errand fixes are isolation-immune
+(isolation resets fuel/damage every tick, so errands never run).
+
+**Open items surfaced to the user, not silently passed:**
+
+- **Heading-error target interpretation.** The < 0.3 rad-at-any-exit target
+  reads: live median 0.43 (mid-turn corner readings — the car is still
+  rotating through the corner at the exit instant), isolation 0.81 on both
+  exits. Both readings presented; the interpretation is the user's call.
+- **Spec wording vs implementation — ramps.** The spec's "maintains ≥ the
+  launch speed … launches, and the existing rampFly physics plays out" has
+  no implementation counterpart: there is no AI launch physics (the client
+  ramp trigger is player-only, `ai_public` carries no flight bit, the
+  `AI_RAMP_*` constants are compile-time landing validation only). What
+  shipped is the "never brakes / never routes around" half — commit segments
+  read as kappa 0. `tests/ramp-jump-probe.spec.js` phase D was updated to
+  the implemented invariant (no launch physics in `update_ai`, no flight
+  state in `ai_public`, the runtime "AI never lifts off" check kept as the
+  real guarantee). The user confirms this matches intent or commissions AI
+  launch physics.
+- **sim-ai harness staleness.** All four scenarios were already red at HEAD
+  (pre-build): patrol contact 2.07 s, damaged 0.65 s, convoy 2.55 s,
+  fuelout starve 40.1 s > 30 s cap. Post-fix: patrol 3.02 s, damaged
+  10.10 s, convoy 11.18 s, fuelout FAIL (starve 61.5 s, crush 1 — the crush
+  number itself is fine, one car at a time at the bay; the starvation cap is
+  what trips). The errand-heavy scenarios got worse — the errand fix's
+  slower pump approach, the in-lane following that replaced the diagonals,
+  and in-place queuing all extend close-quarters exposure; the thresholds
+  predate the §61 architecture. User decision: re-baseline the harness,
+  keep and accept the reds, or commission a close-quarters follow-up.
+
+Suite note: full suite 145/148 on the final run — the three reds
+(admin-probe ×2, service-probe happy path) are parallel-load flakes, all
+re-verified green standalone (admin 5/5, service 7/7 with the happy path at
+19.5 s, start-grace 3/3). The service-probe 45 s errand window has less
+margin now that the dend bleed legitimately adds ~3-5 s to a solo errand.
 
 ---
 

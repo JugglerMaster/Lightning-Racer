@@ -140,6 +140,37 @@ print(json.dumps({
           b[4] if len(b) > 4 else None, b[5] if len(b) > 5 else 0.0]
          for b in course.band_full[:6]],
     ),
+    # §61 the derived centerline route — the line both patrol brains drive.
+    # Samples (x, y, s, kappa, commit, half, band) plus query probes at fixed
+    # inputs (project / ahead / curv_cap, deterministic and identical both
+    # sides): check-parity diffs them against the client's RoadGraph.deriveRoute
+    # mirror, so the two AI must steer identically or the gate fails.
+    "route": {
+        "total": course.route.total,
+        "samples": [
+            [sm["x"], sm["y"], sm["s"], sm["kappa"], sm["commit"],
+             sm["half"], sm["band"]]
+            for sm in course.route.samples
+        ],
+        "project": [
+            [course.route.project(sm["x"] + 37.0, sm["y"] - 21.0),
+             course.route.project(sm["x"] - 19.0, sm["y"] + 53.0)]
+            for sm in course.route.samples
+        ],
+        "ahead": [
+            list(course.route.ahead(sm["s"], 150.0))
+            for sm in course.route.samples
+        ],
+        "curv_cap": [
+            [course.route.curv_cap(
+                course.route.project(sm["x"] + 37.0, sm["y"] - 21.0),
+                80.0, 115.0),
+             course.route.curv_cap(
+                 course.route.project(sm["x"] - 19.0, sm["y"] + 53.0),
+                 175.0, 175.0)]
+            for sm in course.route.samples
+        ],
+    },
     "fountain": list(course.fountain),
     # §50 server-side geometry for the player physics. Buildings and parked
     # cars are sorted by (x, y) so check-parity compares them as multisets —

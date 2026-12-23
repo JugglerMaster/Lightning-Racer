@@ -35,12 +35,17 @@ const TRAF_MERGE_R = 130;         // loop traffic within this of the mouth = yie
 const TRAF_MERGE_ZONE = 170;      // px from the mouth: the car is still merging
 const TRAF_MERGE_MAX = 4;         // s: bounded yield — the merge always happens
 const TRAF_MERGE_CRAWL = 0.12;    // speed cap while yielding
-// Corner braking (mirror of server.py AI_CORNER_*): ease the target speed
-// down approaching a sharp loop node so the turning circle fits inside the
-// corner instead of overshooting onto the sand at pace.
-const TRAF_CORNER_SPEED = 330;      // px/s: corner-safe speed (circle fits)
-const TRAF_CORNER_BRAKE_MIN = 240;  // px: shortest brake zone
-const TRAF_CORNER_BRAKE_T = 1.1;    // s of travel: brake zone scales with speed
+// §61 route pursuit (mirror of server.py AI_ROUTE_LOOK_*): the patrol steer
+// point is the route point L(v) px ahead of the car's projection onto the
+// derived centerline route (AI_ROUTE — RoadGraph.deriveRoute, js/world.js).
+// The lookahead grows with speed so corners arc instead of cutting chords,
+// and shrinks at low speed for tight control. The old corner brake gate
+// (TRAF_CORNER_*, gated on cruise > 330 px/s — dead for the whole roster,
+// 0/228 measured dirt exits brake-eligible) is replaced by the route's
+// per-sample curvature cap, which lives next to deriveRoute in js/roadgraph.js
+// (TRAF_CURV_*).
+const TRAF_ROUTE_LOOK_L0 = 40;  // px: lookahead at a standstill
+const TRAF_ROUTE_LOOK_K = 0.35; // s: lookahead growth per px/s of speed
 
 function trafficBrainFresh() {
   return {
@@ -249,33 +254,32 @@ function trafficBrainUpdate(ai, scene, traffic, dt) {
     }
 
     case 'patrol': {
+      // §61 pure pursuit on the derived route: steer at the route point
+      // L(v) = TRAF_ROUTE_LOOK_L0 + TRAF_ROUTE_LOOK_K * v px ahead of the
+      // car's projection onto the centerline. The lookahead grows with speed,
+      // so corners arc instead of cutting chords; node-to-node chord steering
+      // is gone. The projection rides on the car so updateTraffic (js/cars.js)
+      // reuses it for the local lane frame instead of re-deriving one.
+      const proj = AI_ROUTE.project(x, y);
+      const look = TRAF_ROUTE_LOOK_L0 + TRAF_ROUTE_LOOK_K * speed;
+      const aim = AI_ROUTE.ahead(proj.s, look);
+      ai.aimX = aim.x;
+      ai.aimY = aim.y;
+      ai.routeProj = proj;
+      // Graph-node waypoint bookkeeping stays (the mod guard covers a bad
+      // hand-edited wp field): corner-measure's lap count and the service
+      // rejoin key off it — steering no longer does.
       const wp = AI_WAYPOINTS[ai.wpIndex % AI_WAYPOINTS.length];
       if (Math.hypot(wp.x - x, wp.y - y) < TRAF_ARRIVE) {
         ai.wpIndex = (ai.wpIndex + 1) % AI_WAYPOINTS.length;
       }
-      const cur = AI_WAYPOINTS[ai.wpIndex % AI_WAYPOINTS.length];
-      ai.aimX = cur.x;
-      ai.aimY = cur.y;
-      ai.cap = 1;
-      // Corner braking (mirror of server.py update_ai patrol): ease the
-      // target down approaching a sharp corner node so the turning circle
-      // fits inside the corner instead of overshooting onto the sand at
-      // pace. Past the corner the next waypoint is a straight and the cap
-      // returns to 1; cruises at or below TRAF_CORNER_SPEED are never
-      // braked.
-      const sharp = AI_GRAPH.sharp || [];
-      const wi = ai.wpIndex % AI_WAYPOINTS.length;
-      if (wi < sharp.length && sharp[wi] && ai.cruise > TRAF_CORNER_SPEED) {
-        const dWp = Math.hypot(cur.x - x, cur.y - y);
-        const zone = Math.max(TRAF_CORNER_BRAKE_MIN,
-                              ai.speed * TRAF_CORNER_BRAKE_T);
-        if (dWp < zone) {
-          const t = Phaser.Math.Clamp((dWp - 60) / Math.max(1, zone - 60), 0, 1);
-          const cornerTarget = TRAF_CORNER_SPEED
-            + (ai.cruise - TRAF_CORNER_SPEED) * t;
-          ai.cap = Math.min(ai.cap, cornerTarget / ai.cruise);
-        }
-      }
+      // Curvature speed profile (§61): brake where the road bends,
+      // proportional to the bend, per car — cap = min(1, MARGIN*OMEGA/κ) over
+      // the sharpest point in the brake window. Committed (ramp) segments read
+      // as straight: the AI never brakes for a jump (§6.4 always-commit).
+      // curvCap returns a multiplier in (0, 1] — the server's cap = min(cap,
+      // curv_cap(...)) with cap initialized to 1.0.
+      ai.cap = AI_ROUTE.curvCap(proj, speed, ai.cruise);
       break;
     }
 

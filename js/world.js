@@ -429,6 +429,19 @@ let AI_SPAWN = [
   { x: 350, y: 1200, heading: 0, key: 'ai_ridge', name: 'Ridge', cruise: 150, wp: AI_GRAPH.nearestIdx(350, 1200) },
 ];
 
+// §61 the route IS the road: the dense centerline polyline the patrol brain
+// drives (RoadGraph.deriveRoute — mirror of server.py _derive_route, derived
+// at course load and NEVER stored: the server derives the same route from the
+// same file and tools/check-parity.mjs diffs the samples + query probes).
+// Derived from the built-in constants at load and re-derived by applyCourse()
+// whenever the bands, ramps or spawn cruises swap. Fails loudly on an
+// unchainable ring or an unlandable ramp pad — a course without a valid route
+// cannot boot (no fallback, PLAN.md §61): the boot gate's catch logs the
+// error and the built-in constants stand.
+let AI_ROUTE = RoadGraph.deriveRoute(
+  [ROAD.top, ROAD.bottom, ROAD.left, ROAD.right],
+  WORLD.width, WORLD.height, RAMPS, AI_SPAWN.map((s) => s.cruise));
+
 // ---------------------------------------------------------------- LDtk course
 // The course file (assets/courses/*.ldtk, §15 registry) is the source of
 // truth for the geometry above; js/ldtk.js parses it and main.js calls
@@ -556,6 +569,13 @@ function applyCourse(c) {
     // to the loop node nearest the spawn point
     wp: Number.isInteger(s.wp) ? s.wp : AI_GRAPH.nearestIdx(s.x, s.y),
   }));
+  // §61 re-derive the route from the swapped geometry — bands (ROAD above),
+  // ramps and spawn cruises all updated by now. Same failure style as the
+  // rest of applyCourse: a throw fails the course and the boot gate falls
+  // back to the built-in constants.
+  AI_ROUTE = RoadGraph.deriveRoute(
+    [ROAD.top, ROAD.bottom, ROAD.left, ROAD.right],
+    WORLD.width, WORLD.height, RAMPS, AI_SPAWN.map((s) => s.cruise));
   if (c.fountain) {
     FOUNTAIN.x = c.fountain.x;
     FOUNTAIN.y = c.fountain.y;
@@ -579,7 +599,7 @@ function world() {
   return {
     WORLD, ROAD, DRIVEWAYS, FOUNTAIN_ROAD, FOUNTAIN, BUILDINGS, INTERACT,
     RACE_GATES, GATE_LINES, GATE_POSTS, FINISH_BAND, PARKED_CARS, DESERT_PROPS,
-    RAMPS, RAMPS_CLIPS, AI_GRAPH, AI_WAYPOINTS, AI_SPAWN,
+    RAMPS, RAMPS_CLIPS, AI_GRAPH, AI_WAYPOINTS, AI_SPAWN, AI_ROUTE,
     terrainAt, roadBands,
   };
 }

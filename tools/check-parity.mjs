@@ -334,6 +334,53 @@ function compare({ parsed, geometry, applied, error }, server) {
   add('graph', graphProblems,
     `source ${cSource}, loop ${cg.nodes.length}, services ${cServices.length}, exits ${Object.keys(server.exits || {}).length}, merges ${sMerges.length}, sharp ${sSharp.filter(Boolean).length}`);
 
+  // ---- §61 derived centerline route: the line both patrol brains drive.
+  // Samples (x, y, s, kappa, commit, half, band) + query probes at fixed
+  // inputs (project / ahead / curv_cap — deterministic, identical both sides).
+  // Divergence means the two AI steer the cars differently: one braking where
+  // the other doesn't, one lane-keeping off a different centerline. ----
+  const routeProblems = [];
+  const croute = geometry.AI_ROUTE;
+  const sroute = server.route || {};
+  if (!croute || !sroute.samples) {
+    routeProblems.push(`route missing: client ${croute ? 'has one' : 'none'} vs server ${sroute.samples ? 'has one' : 'none'}`);
+  } else {
+    if (!close(croute.total, sroute.total)) routeProblems.push(`total: client ${show(croute.total)} vs server ${show(sroute.total)}`);
+    if (croute.samples.length !== sroute.samples.length) {
+      routeProblems.push(`samples: client ${croute.samples.length} vs server ${sroute.samples.length}`);
+    }
+    for (let i = 0; i < Math.min(croute.samples.length, sroute.samples.length); i++) {
+      const c = croute.samples[i], s = sroute.samples[i];
+      if (!close(c.x, s[0]) || !close(c.y, s[1]) || !close(c.s, s[2])
+          || !close(c.kappa, s[3]) || !!c.commit !== !!s[4]
+          || !close(c.half, s[5]) || c.band !== s[6]) {
+        routeProblems.push(`sample #${i}: client ${show([c.x, c.y, c.s, c.kappa, c.commit, c.half, c.band])} vs server ${show(s)}`);
+      }
+    }
+    // query probes at the dump's fixed inputs (offsets from each sample)
+    for (let i = 0; i < Math.min(croute.samples.length, sroute.samples.length); i++) {
+      const sm = croute.samples[i];
+      for (const [k, px, py] of [[0, sm.x + 37, sm.y - 21], [1, sm.x - 19, sm.y + 53]]) {
+        const c = croute.project(px, py), s = sroute.project[i][k];
+        if (c.idx !== s.idx || !close(c.s, s.s) || !close(c.lat, s.lat)
+            || !close(c.dist, s.dist) || !close(c.half, s.half)) {
+          routeProblems.push(`project[${i}][${k}] at ${fmtPt([px.toFixed(1), py.toFixed(1)])}: client ${show([c.idx, c.s, c.lat, c.dist, c.half])} vs server ${show([s.idx, s.s, s.lat, s.dist, s.half])}`);
+        }
+      }
+      const ca = croute.ahead(sm.s, 150), sa = sroute.ahead[i];
+      if (!close(ca.x, sa[0]) || !close(ca.y, sa[1])) {
+        routeProblems.push(`ahead[${i}] s=${show(sm.s)} +150: client ${fmtPt([ca.x, ca.y])} vs server ${fmtPt(sa)}`);
+      }
+      const cc0 = croute.curvCap(croute.project(sm.x + 37, sm.y - 21), 80, 115);
+      const cc1 = croute.curvCap(croute.project(sm.x - 19, sm.y + 53), 175, 175);
+      if (!close(cc0, sroute.curv_cap[i][0]) || !close(cc1, sroute.curv_cap[i][1])) {
+        routeProblems.push(`curv_cap[${i}]: client (${show(cc0)}, ${show(cc1)}) vs server (${show(sroute.curv_cap[i][0])}, ${show(sroute.curv_cap[i][1])})`);
+      }
+    }
+  }
+  add('route', routeProblems,
+    croute && sroute.samples ? `${croute.samples.length} samples, total ${show(croute.total)}` : 'missing');
+
   // ---- road bands: multiset of (x, y, w, h, size, dir) rows — the server
   // drops the band names, but size/dir (road-paving plan §4) must agree:
   // the client derives them in toBand() (explicit file value else the

@@ -523,9 +523,17 @@ test('corner-jump ramp probe: launch, hidden-pad clip, flight, cooldown, AI, air
     return !!(row && !row.fly);
   }, null, { timeout: 10000 });
 
-  // ---- phase D: AI traffic ignores the ramps ----
-  // server.py is the only AI authority in multiplayer: its update_ai and
-  // ai_public bodies must carry no ramp token at all
+  // ---- phase D: AI commits through the ramp mouth, never launches (§61) ----
+  // server.py is the only AI authority in multiplayer. §61 changed the old
+  // "AI ignores the ramps" invariant: ramp approach corridors are now commit
+  // segments — the curvature cap reads them as straight and the AI never
+  // brakes for a jump — so the route code legitimately mentions ramps inside
+  // update_ai. What must still never reach the AI is launch PHYSICS: the
+  // AI_RAMP_* kick constants belong to the compile-time landing validation
+  // only, ramp-flight state (rampFly/rampCd) is a player-only field, and
+  // ai_public carries no flight bit — an AI car can never lift off on any
+  // client. The runtime checks below are the real guarantee; these static
+  // checks catch a launch path being wired into the AI authority.
   const src = fs.readFileSync(path.join(__dirname, '..', 'server.py'), 'utf8');
   const fnBody = (name) => {
     const start = src.indexOf(`def ${name}(`);
@@ -534,8 +542,8 @@ test('corner-jump ramp probe: launch, hidden-pad clip, flight, cooldown, AI, air
     const m = rest.match(/\n    (?:async )?def /);
     return rest.slice(0, m ? m.index : rest.length);
   };
-  expect(fnBody('update_ai'), 'update_ai never touches the ramps').not.toMatch(/ramp/);
-  expect(fnBody('ai_public'), 'ai_public never touches the ramps').not.toMatch(/ramp/);
+  expect(fnBody('update_ai'), 'update_ai never applies ramp launch physics').not.toMatch(/AI_RAMP_|rampFly|rampCd/);
+  expect(fnBody('ai_public'), 'ai_public never carries ramp/flight state').not.toMatch(/ramp|fly/);
   // runtime: AI dots keep rolling, and no AI proxy ever lifts off (flight is
   // the only thing that scales a car sprite, and AI have no such path)
   const aiBefore = await page.evaluate(() => window.dustValley.scene.scenes[0].remotes.aiDots().map((a) => ({ x: a.x, y: a.y })));

@@ -26,7 +26,7 @@
 #
 # Every dirt exit (on a band last tick, off all bands this tick) is captured
 # with the mechanisms that were live at the exit tick: corner context
-# (brake zone / no-pass / hold radii, which corner), the band frame flip,
+# (curvature cap / no-pass / hold radii, which corner), the band frame flip,
 # avoidance bulge + lane-keeper (recomputed with update_ai's own formulas),
 # the adhesion latch, exit speed vs cruise, heading error, and which ring
 # side the car left from. Recovery episodes (exit -> settled on-road) get
@@ -140,8 +140,6 @@ def measure(seconds, live=False):
     wps = course.waypoints
     n_wp = len(wps)
     corners = sharp_nodes(course)
-    brake_min = server.AI_CORNER_BRAKE_MIN
-    brake_t = server.AI_CORNER_BRAKE_T
     hold_d = server.AI_CORNER_HOLD_DIST
     nopass_c = server.AI_NO_PASS_CORNER
     nopass_m = server.AI_NO_PASS_MERGE
@@ -194,7 +192,15 @@ def measure(seconds, live=False):
                     ((i, cx, cy, math.hypot(cx - x, cy - y))
                      for i, cx, cy in corners),
                     key=lambda t: t[3], default=(None, None, None, 1e9))
-                zone = max(brake_min, post["speed"] * brake_t)
+                # §61 attribution: the curvature cap replaced the old
+                # AI_CORNER_* brake gate — was this car curvature-limited at
+                # the exit tick? Window = v * AI_CURV_BRAKE_T px of route
+                # ahead; cap < 1 means a sharp-kappa (uncommitted) sample
+                # sat inside it and the target was being pulled down.
+                proj = course.route.project(x, y)
+                curv_cap = course.route.curv_cap(
+                    proj, post["speed"], a["cruise"])
+                curv_win = post["speed"] * server.AI_CURV_BRAKE_T
                 fr = post["fr"]
                 herr = None
                 edge = None
@@ -224,8 +230,9 @@ def measure(seconds, live=False):
                     "corner_d": round(cdist, 1),
                     "corner_dx": round(x - ccx, 1) if ci is not None else None,
                     "corner_dy": round(y - ccy, 1) if ci is not None else None,
-                    "brake_zone": round(zone, 1),
-                    "in_brake": sharp_d < zone,
+                    "curv_cap": round(curv_cap, 3),
+                    "curv_win": round(curv_win, 1),
+                    "in_brake": curv_cap < 0.999,
                     "in_nopass_corner": sharp_d < nopass_c,
                     "in_hold": sharp_d < hold_d,
                     "in_nopass_merge": merge_d < nopass_m,
@@ -327,7 +334,7 @@ def report(res):
 
     corner = lambda e: e["in_brake"] or e["in_nopass_corner"] or e["in_hold"]
     print("\nattribution (share of exits; categories overlap):")
-    print(f"  at a corner (brake/no-pass/hold radius): {share(corner)}")
+    print(f"  at a corner (curv-cap/no-pass/hold):     {share(corner)}")
     print(f"  ring band frame flipped this tick:       {share(lambda e: e['band_flip'])}")
     print(f"  avoidance bulge live (>0.02):            {share(lambda e: e['bulge'] > 0.02)}")
     print(f"  lane-keeper active (|lk|>0.05):          {share(lambda e: abs(e['lane_keeper']) > 0.05)}")
