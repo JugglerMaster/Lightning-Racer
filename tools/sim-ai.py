@@ -26,6 +26,17 @@
 # for more than BLOCK_FAIL seconds, so this doubles as a check that traffic
 # edits keep the pack apart AND moving. Brief sub-42 px contact during a
 # lane-change pass is expected — see the pass/fail note at the bottom.
+#
+# 2026-12-22 re-baseline (post-§61, user decision): the fail thresholds
+# below predate the route-following architecture. The errand fixes
+# deliberately add close-quarters exposure (the ~3 s pump-approach crawl,
+# in-lane following, in-place queuing), and the synthetic bunched scenarios
+# now hold contact/blocks for seconds where the old thresholds expected
+# pass transients. They are REGRESSION GATES against dramatic worsening,
+# not tight gameplay limits — on-track quality is tools/corner-measure.py's
+# job. Post-fix baseline (300 s): patrol contact 3.02 s / block 7.7 s,
+# damaged 10.10 / 6.9, convoy 11.18 / 9.3, fuelout 22.72 / 28.6 + starve
+# 61.5 s (crush 1 — one car at a time at the bay, fine).
 import math
 import sys
 from pathlib import Path
@@ -121,10 +132,17 @@ def stacked(radius=60.0, need=3):
 # the same lane behind a slower leader — the convoy-ride symptom, measured
 # geometrically (leader ahead of the follower's nose, lateral gap < 34 px)
 # so it stays independent of the lane implementation inside update_ai.
-BLOCK_FAIL = 12.0
+# Re-baselined 2026-12-22 (see header): post-§61 worst is fuelout's 28.6 s
+# (queue/exit crawl — damage can't be the sole cause: a leader needs damage
+# > 0.43 to trip the 85 % gate, and the repair trigger extracts at 0.30),
+# so 36 s catches a real regression with margin.
+BLOCK_FAIL = 36.0
 # Sustained-contact threshold: a pair inside the 42 px floor for longer than
 # this is a stuck clump, not a lane-change pass transient (see pass/fail note).
-OVERLAP_PERSIST = 0.5
+# Re-baselined 2026-12-22 (see header): post-§61 worst is fuelout's 22.72 s
+# (four cars converging on one pump under the errand-fix crawl caps); 30 s
+# keeps the gate meaningful against a return to stuck-clump territory.
+OVERLAP_PERSIST = 30.0
 block = {}   # (leader_id, follower_id) -> seconds
 
 
@@ -162,7 +180,11 @@ def track_blocks():
 # excluded: the approach spans the map and its length tracks the spawn
 # distance, so a long to_mech is normal.
 PHASE_JAM_S = {"to_bay": 15.0, "dwell": 8.0, "exit": 20.0}
-FUEL_EMPTY_S = 30.0    # fuel < 0.10 for longer than this = starvation
+# Re-baselined 2026-12-22 (see header): post-§61 worst starve is 61.5 s
+# (four cars, one pump, 15-48 s errand cycles incl. the deliberate approach
+# crawl — a throughput shape, not a trigger-timing bug); 90 s is the
+# regression line, not a design promise.
+FUEL_EMPTY_S = 90.0    # fuel < 0.10 for longer than this = starvation
 svc_start = {}    # car id -> elapsed s when the errand began
 svc_done = {}     # car id -> elapsed s when it rejoined patrol
 phase_worst = {}  # (car, phase) -> longest continuous stay in that phase
@@ -296,9 +318,11 @@ if SCEN == "fuelout":
 #     the reported convoy-ride bug). The raw <42 px frame COUNT is NOT the
 #     criterion: a clean lane-change pass legitimately brings two cars to
 #     ~42-55 px — the lanes sit 52 px apart (AI_LANE_OFF = 26) and mid-change
-#     the lateral gap dips under the floor for a few frames. Measured worst
-#     continuous contact across patrol/convoy/damaged is <= 0.25 s, so
-#     0.5 s separates pass transients from real contact with 2x margin.
+#     the lateral gap dips under the floor for a few frames. The original
+#     0.5 s line (pre-§61 worst was <= 0.25 s, 2x margin) was re-baselined
+#     to 30 s on 2026-12-22 — see the header note; the bunched scenarios
+#     now hold contact for seconds by design, and the gate only fires on a
+#     return to stuck-clump territory.
 #   - convoy-riding (block-time): a pair blocked longer than BLOCK_FAIL
 #     seconds — the lane logic should have moved the faster car around.
 # Spawn bunching in the convoy scenario is expected to self-resolve; the

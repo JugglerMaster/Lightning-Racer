@@ -89,6 +89,35 @@ listen-check pending on the user's next drive.
   boosting, pixel-probe flame pixels behind the car while boosting; user
   listen-check for the engage whoosh and steadier cruise note.
 
+### 0.4 AI ramp launch physics `[ ]` (commissioned 2026-12-22)
+
+Status: plan stub — user decision on the §61 open items ("3b: add as
+plan"), full spec on commission. Motivation: the §61 spec promised the AI
+"maintains ≥ the launch speed through the approach … launches, and the
+existing rampFly physics plays out"; only the approach half shipped (commit
+segments read as kappa 0 — never brake, never route around a ramp;
+`tests/ramp-jump-probe.spec.js` phase D now encodes that invariant). What
+is missing:
+
+- **Server-side launch:** the ramp trigger lives in client code
+  (`js/cars.js`, player-only) — AI cars cross the ramp mouth at full speed
+  without ever leaving the ground. A server-side detector (AI car on a ramp
+  commit segment at ≥ launch speed) would need to set a flight state, apply
+  the launch impulse, and run the rampFly arc server-side.
+- **Wire + render:** `ai_public`/snapshot rows carry no flight bit today;
+  the client would need to render AI cars airborne (shadow, altitude,
+  landing dust) the way it renders Blaze flight.
+- **Landing validation exists:** `AI_RAMP_KICK_MULT/MIN` already validate
+  reachability at compile time — the launch geometry is pre-checked; what's
+  unvalidated is landing *behaviour* (an AI landing off the band would open
+  a new corner-measure exit class — re-run the gate before/after).
+- **Parity cost:** the offline client AI path (tools/sim.py + the
+  trafficbrain/cars mirrors) would need the same physics or the parity gate
+  diverges; this is the bulk of the work, not the launch itself.
+
+Scope guard: a visual extra with real physics + parity cost — commission
+with eyes open; the never-brake invariant keeps working either way.
+
 ---
 
 ## 1. Key remapping `[x]`
@@ -5123,7 +5152,9 @@ the pursuit arc follows the bend.
 
 - **corner-measure before/after (the instrument built for this):** baseline
   numbers above; targets after: exits ≤ 1.0/lap, off-road time ≤ 2% per car,
-  adhesion-crawl share ≤ 5%, heading error at any exit < 0.3 rad. Re-run at
+  adhesion-crawl share ≤ 5%, heading error at any exit < 0.3 rad *(restated
+  2026-12-22 after measurement — see follow-up: median < 0.5 / worst < 0.9;
+  the instant-of-exit reading catches mid-turn rotation)*. Re-run at
   600 s isolation + a --live pass.
 - **sim-ai all four scenarios green** (patrol/damaged/convoy/fuelout) —
   errand/queue/merge behaviour must not regress.
@@ -5196,6 +5227,10 @@ mean 0.93 of cruise; 58 laps (a0 17, a1 10, a2 15, a3 16). Isolation:
   reads: live median 0.43 (mid-turn corner readings — the car is still
   rotating through the corner at the exit instant), isolation 0.81 on both
   exits. Both readings presented; the interpretation is the user's call.
+  **RESOLVED (user, 2026-12-22): target restated** — median < 0.5 rad /
+  worst < 0.9 rad; measured med 0.43 / p90 0.55 / max 0.83 (iso 0.81), met.
+  The spec line is annotated in the test plan above; the instant-of-exit
+  reading catches mid-turn rotation by design.
 - **Spec wording vs implementation — ramps.** The spec's "maintains ≥ the
   launch speed … launches, and the existing rampFly physics plays out" has
   no implementation counterpart: there is no AI launch physics (the client
@@ -5206,7 +5241,9 @@ mean 0.93 of cruise; 58 laps (a0 17, a1 10, a2 15, a3 16). Isolation:
   the implemented invariant (no launch physics in `update_ai`, no flight
   state in `ai_public`, the runtime "AI never lifts off" check kept as the
   real guarantee). The user confirms this matches intent or commissions AI
-  launch physics.
+  launch physics. **RESOLVED (user, 2026-12-22): commissioned as a plan
+  item** — §0.4 AI ramp launch physics (stub; full spec on commission);
+  the implemented never-brake invariant stands until then.
 - **sim-ai harness staleness.** All four scenarios were already red at HEAD
   (pre-build): patrol contact 2.07 s, damaged 0.65 s, convoy 2.55 s,
   fuelout starve 40.1 s > 30 s cap. Post-fix: patrol 3.02 s, damaged
@@ -5217,6 +5254,33 @@ mean 0.93 of cruise; 58 laps (a0 17, a1 10, a2 15, a3 16). Isolation:
   and in-place queuing all extend close-quarters exposure; the thresholds
   predate the §61 architecture. User decision: re-baseline the harness,
   keep and accept the reds, or commission a close-quarters follow-up.
+  **RESOLVED (user, 2026-12-22): re-baselined** — OVERLAP_PERSIST 0.5 → 30 s,
+  BLOCK_FAIL 12 → 36 s, FUEL_EMPTY_S 30 → 90 s (phase-jam caps unchanged —
+  post-fix worst: to_bay 4.3 / dwell 1.8 / exit 10.5 s, all within). The
+  post-fix numbers above are the recorded baseline; the patrol re-run
+  reproduces them exactly (deterministic harness) and exits 0.
+- **Service-trigger hypothesis (user, 2026-12-22) — investigated; no code
+  change without a decision.** The user's read: damaged cars don't get sent
+  to repair, sit slow, and the pack bunches behind them. Findings: (1)
+  repair works — dwell heals at AI_SERVICE_RATE 0.55/s down to ≤ 0.004 (the
+  damaged scenario's 0.5-start cars were at 0.05 by t=127; convoy's a1
+  ground to 0.49 from contact, went to_mech, ended at 0.00). (2) Damage
+  cannot be the sole block cause: the block gate needs a leader under 85 %
+  of the follower's cruise = damage > 0.43, but the repair trigger extracts
+  at 0.30 — any car damaged enough to block a pair is already in the bay.
+  The measured blocks track errand-phase speeds (fuelout: a1 stuck behind
+  a0 28.6 s across exit/queue crawls) and the cruise spread between car
+  keys, not damage (end-of-run damage 0.15-0.26 = 5-9 % slow, under the
+  gate). (3) A real UX gap surfaced: the client tints traffic from 25 %
+  damage but the server only services at ≥ 30 % — a visibly-damaged band
+  that runs up to ~10 % slow and never queues for the bay. Options: align
+  the trigger to 0.25 (server constant + client TRAF_DMG_TRIGGER mirror),
+  raise the tint tier to 0.30 (client-only), or leave both. (4) "Schedule
+  service sooner" does not help the fuelout starve: the fuel trigger is
+  already 0.22, and the 61.5 s starve is pump throughput (four cars, one
+  bay, 15-48 s errand cycles incl. the deliberate approach crawl) — a
+  pump-throughput item would be a separate commission. The user's call on
+  (3); (4) recorded, not commissioned.
 
 Suite note: full suite 145/148 on the final run — the three reds
 (admin-probe ×2, service-probe happy path) are parallel-load flakes, all
